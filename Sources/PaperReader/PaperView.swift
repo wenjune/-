@@ -52,7 +52,7 @@ struct HeaderView: View {
         if let d = state.detail, let pid = state.currentID {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(d.meta.title).font(.title2.weight(.semibold)).lineLimit(3).textSelection(.enabled)
+                    Text(d.meta.title).font(.system(size: 21, weight: .bold, design: .serif)).lineLimit(3).textSelection(.enabled)
                     Spacer()
                     Button { state.toggleStar(pid) } label: { Image(systemName: d.meta.starred == true ? "star.fill" : "star") }
                         .buttonStyle(.borderless).foregroundStyle(d.meta.starred == true ? .yellow : .secondary).help("星标")
@@ -76,7 +76,8 @@ struct HeaderView: View {
                 else if let run = state.engine.activeRun(pid, "fetch") ?? state.engine.activeRun(pid, "openreview") { FetchLine(run: run) }
                 if !d.meta.note.isEmpty { Text(d.meta.note).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
             }
-            .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 8)
+            .padding(.horizontal, 22).padding(.top, 16).padding(.bottom, 10)
+            .background(LinearGradient(colors: [Color.accentColor.opacity(0.07), .clear], startPoint: .top, endPoint: .bottom))
         }
     }
 
@@ -107,15 +108,24 @@ struct FetchLine: View {
 
 struct StepBar: View {
     @EnvironmentObject var state: AppState
+    static let primary = ["brief", "method", "experiments", "weaknesses", "review"]
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 2) {
-                    ForEach(state.modules) { m in step(m.id, "\(m.order). \(m.title)", icon(m.id)) }
+                HStack(spacing: 4) {
+                    // 常用的几步直接显示，其余收进"更多"
+                    ForEach(state.modules.filter { Self.primary.contains($0.id) }) { m in step(m.id, m.title, icon(m.id)) }
+                    Menu {
+                        ForEach(state.modules.filter { !Self.primary.contains($0.id) }) { m in
+                            Button { state.setTab(m.id) } label: { Label(m.title, systemImage: state.detail?.results[m.id] != nil ? "checkmark.circle" : "circle") }
+                        }
+                    } label: {
+                        Text(state.modules.first { $0.id == state.tab && !Self.primary.contains($0.id) }?.title ?? "更多").font(.callout)
+                    }.menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 6)
                     Divider().frame(height: 16).padding(.horizontal, 4)
                     ForEach(AppState.extraTabs, id: \.0) { id, title in step(id, title + badge(id), nil) }
-                }.padding(.horizontal, 14).padding(.vertical, 6)
+                }.padding(.horizontal, 16).padding(.vertical, 8)
             }
             .onChange(of: state.tab) { _, t in withAnimation { proxy.scrollTo(t, anchor: .center) } }
         }
@@ -145,8 +155,8 @@ struct StepBar: View {
                 if let icon { Image(systemName: icon.0).font(.system(size: 9)).foregroundStyle(on ? .white : icon.1) }
                 Text(title).font(.callout)
             }
-            .padding(.horizontal, 9).padding(.vertical, 4)
-            .background(on ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .background(on ? AnyShapeStyle(Color.accentColor.gradient) : AnyShapeStyle(Color.primary.opacity(0.06)), in: Capsule())
             .foregroundStyle(on ? .white : .primary)
             .contentShape(Rectangle())
         }.buttonStyle(.plain).id(id)

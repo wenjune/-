@@ -295,6 +295,11 @@ public final class Store: @unchecked Sendable {
                 cfg.roles["fast"] = f
             }
             cfg.configVersion = 3
+        }
+        if cfg.configVersion < 4 {
+            // 流程再精简：精读只保留方法、实验、不足
+            cfg.modes = AppConfig.defaultModes
+            cfg.configVersion = 4
             saveConfig(cfg)
         }
         for (k, v) in AppConfig().roles where cfg.roles[k] == nil { cfg.roles[k] = v }

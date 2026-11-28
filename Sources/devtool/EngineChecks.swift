@@ -110,7 +110,7 @@ extension Checks {
         await run.wait()
         check("一键带读完成", run.status == .done, run.error)
         let done = store.doneModules(m.id)
-        check("精读模式生成 6 个模块", done.count == 6 && done.contains("brief") && done.contains("weaknesses"), "\(done.sorted())")
+        check("精读模式生成 4 个模块", done.count == 4 && done.contains("brief") && done.contains("weaknesses"), "\(done.sorted())")
         let prof = store.moduleResult(m.id, "brief"), meth = store.moduleResult(m.id, "method")
         check("速读用快速模型、方法用主力模型", prof?.meta.model == "mock-fast" && meth?.meta.model == "mock-strong", "\(prof?.meta.model ?? "") \(meth?.meta.model ?? "")")
         check("思考过程单独保存，不混进正文", meth?.meta.think.contains("推理") == true && meth?.text.contains("<think>") == false)
@@ -199,7 +199,7 @@ extension Checks {
         check("全库搜索命中笔记", hits.contains { $0.place == "notes" && $0.paperID == m.id })
         check("全库搜索命中分析内容和标签", !LibrarySearch.search("模拟输出", store: store, modules: eng.modules()).isEmpty && LibrarySearch.search("测试", store: store, modules: eng.modules()).contains { $0.place == "title" })
         let est = eng.estimate([m2.id], modeID: "deep")
-        check("批量前估算调用次数和 token", est.calls == 6 && est.inputTokens > 50_000, "\(est)")
+        check("批量前估算调用次数和 token", est.calls == 4 && est.inputTokens > 50_000, "\(est)")
 
         // 取消
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "fail500")

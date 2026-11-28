@@ -209,7 +209,7 @@ public struct AppConfig: Codable, Equatable {
     public var modes: [ReadingMode] = AppConfig.defaultModes
     public var defaultMode: String = "quick"
     /// 配置格式的版本，用于升级旧配置
-    public var configVersion: Int = 3
+    public var configVersion: Int = 4
     /// 实验审查时附带实验章节的页面截图（需要多模态模型）
     public var attachPageImages: Bool = false
     public var maxPageImages: Int = 8
@@ -230,8 +230,8 @@ public struct AppConfig: Codable, Equatable {
 
     public static let defaultModes: [ReadingMode] = [
         ReadingMode(id: "quick", name: "速读", modules: ["brief"]),
-        ReadingMode(id: "deep", name: "精读", modules: ["brief", "motivation", "method", "experiments", "novelty", "weaknesses"]),
-        ReadingMode(id: "review", name: "审稿", modules: ["method", "experiments", "novelty", "weaknesses", "review", "realreview"]),
+        ReadingMode(id: "deep", name: "精读", modules: ["brief", "method", "experiments", "weaknesses"]),
+        ReadingMode(id: "review", name: "审稿", modules: ["method", "experiments", "weaknesses", "review", "realreview"]),
     ]
 
     public func role(_ name: String) -> RoleConfig {
