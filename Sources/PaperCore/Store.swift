@@ -1,0 +1,322 @@
+import Foundation
+
+/// App 自带资源（提示词、网页渲染文件）的位置。
+/// 打包后在 .app/Contents/Resources；开发期（swift run）从可执行文件往上找仓库里的 Resources 目录。
+public enum Resources {
+    public static let root: URL = {
+        let fm = FileManager.default
+        if let env = ProcessInfo.processInfo.environment["PAPER_RESOURCES"], !env.isEmpty {
+            return URL(fileURLWithPath: env)
+        }
+        if let r = Bundle.main.resourceURL, fm.fileExists(atPath: r.appendingPathComponent("prompts").path) {
+            return r
+        }
+        var dir = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent()
+        for _ in 0..<8 {
+            let c = dir.appendingPathComponent("Resources")
+            if fm.fileExists(atPath: c.appendingPathComponent("prompts").path) { return c }
+            dir = dir.deletingLastPathComponent()
+        }
+        return URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Resources")
+    }()
+
+    public static var prompts: URL { root.appendingPathComponent("prompts") }
+    public static var web: URL { root.appendingPathComponent("web") }
+}
+
+/// 所有数据都在一个目录里：
+///   library.json            论文索引
+///   config.json             设置（不含 API Key）
+///   prompts/                用户改过的提示词（覆盖自带的同名文件）
+///   papers/<id>/            paper.pdf、text.json、analysis/<模块>.md+.json、chat.json、notes.md、reviews.md、figures/
+public final class Store: @unchecked Sendable {
+    public static var shared = Store()
+
+    public let root: URL
+    private let lock = NSRecursiveLock()
+    private let fm = FileManager.default
+
+    public init(root: URL? = nil) {
+        if let root {
+            self.root = root
+        } else if let env = ProcessInfo.processInfo.environment["PAPER_DATA_DIR"], !env.isEmpty {
+            self.root = URL(fileURLWithPath: env)
+        } else {
+            let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+            self.root = base.appendingPathComponent("PaperReader", isDirectory: true)
+        }
+        for d in [self.root, papersDir, userPromptsDir, compareDir, exportsDir] {
+            try? fm.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+    }
+
+    public var papersDir: URL { root.appendingPathComponent("papers") }
+    public var userPromptsDir: URL { root.appendingPathComponent("prompts") }
+    public var compareDir: URL { root.appendingPathComponent("compare") }
+    public var exportsDir: URL { root.appendingPathComponent("exports") }
+    var libraryURL: URL { root.appendingPathComponent("library.json") }
+    var configURL: URL { root.appendingPathComponent("config.json") }
+
+    public func paperDir(_ id: String) -> URL { papersDir.appendingPathComponent(id, isDirectory: true) }
+    public func pdfURL(_ id: String) -> URL { paperDir(id).appendingPathComponent("paper.pdf") }
+
+    // MARK: 基础读写
+
+    func write(_ data: Data, to url: URL) {
+        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
+    }
+
+    func writeJSON<T: Encodable>(_ value: T, to url: URL) {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        if let d = try? enc.encode(value) { write(d, to: url) }
+    }
+
+    func readJSON<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
+        guard let d = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(type, from: d)
+    }
+
+    // MARK: 论文索引
+
+    public func library() -> Library {
+        lock.lock(); defer { lock.unlock() }
+        return readJSON(Library.self, from: libraryURL) ?? Library()
+    }
+
+    public func saveLibrary(_ lib: Library) {
+        lock.lock(); defer { lock.unlock() }
+        writeJSON(lib, to: libraryURL)
+    }
+
+    public func meta(_ id: String) -> PaperMeta? { library().papers[id] }
+
+    public func updateMeta(_ id: String, _ change: (inout PaperMeta) -> Void) {
+        lock.lock(); defer { lock.unlock() }
+        var lib = library()
+        guard var m = lib.papers[id] else { return }
+        change(&m)
+        lib.papers[id] = m
+        saveLibrary(lib)
+    }
+
+    /// 新增或合并：同一篇再次导入只更新非空字段，不动已有分析
+    @discardableResult
+    public func upsert(_ rows: [PaperMeta]) -> (added: Int, updated: Int, ids: [String]) {
+        lock.lock(); defer { lock.unlock() }
+        var lib = library()
+        var added = 0, updated = 0, ids: [String] = []
+        for r in rows {
+            ids.append(r.id)
+            if var old = lib.papers[r.id] {
+                if !r.title.isEmpty, !r.title.hasPrefix("http") { old.title = r.title }
+                if !r.url.isEmpty { old.url = r.url }
+                if !r.pdfURL.isEmpty { old.pdfURL = r.pdfURL }
+                if !r.tags.isEmpty { old.tags = r.tags }
+                if !r.note.isEmpty { old.note = r.note }
+                if !r.venue.isEmpty { old.venue = r.venue }
+                if !r.score.isEmpty { old.score = r.score }
+                for (k, v) in r.extra { old.extra[k] = v }
+                lib.papers[r.id] = old
+                updated += 1
+            } else {
+                lib.papers[r.id] = r
+                lib.order.append(r.id)
+                added += 1
+            }
+            try? fm.createDirectory(at: paperDir(r.id), withIntermediateDirectories: true)
+        }
+        saveLibrary(lib)
+        return (added, updated, ids)
+    }
+
+    public func deletePaper(_ id: String) {
+        lock.lock(); defer { lock.unlock() }
+        var lib = library()
+        lib.papers[id] = nil
+        lib.order.removeAll { $0 == id }
+        saveLibrary(lib)
+        try? fm.removeItem(at: paperDir(id))
+    }
+
+    // MARK: 单篇论文的文件
+
+    public func readString(_ id: String, _ name: String) -> String {
+        (try? String(contentsOf: paperDir(id).appendingPathComponent(name), encoding: .utf8)) ?? ""
+    }
+
+    public func writeString(_ id: String, _ name: String, _ text: String) {
+        write(Data(text.utf8), to: paperDir(id).appendingPathComponent(name))
+    }
+
+    public func textInfo(_ id: String) -> TextInfo? {
+        readJSON(TextInfo.self, from: paperDir(id).appendingPathComponent("text.json"))
+    }
+
+    public func hasText(_ id: String) -> Bool {
+        fm.fileExists(atPath: paperDir(id).appendingPathComponent("text.json").path)
+    }
+
+    public func saveTextInfo(_ id: String, _ info: TextInfo) {
+        writeJSON(info, to: paperDir(id).appendingPathComponent("text.json"))
+    }
+
+    public func moduleResult(_ id: String, _ mid: String) -> ModuleResult? {
+        let dir = paperDir(id).appendingPathComponent("analysis")
+        guard let text = try? String(contentsOf: dir.appendingPathComponent("\(mid).md"), encoding: .utf8) else { return nil }
+        let meta = (try? Data(contentsOf: dir.appendingPathComponent("\(mid).json"))).map { lenientDecode($0, default: ModuleMeta()) } ?? ModuleMeta()
+        return ModuleResult(text: text, meta: meta)
+    }
+
+    public func saveModule(_ id: String, _ mid: String, text: String, meta: ModuleMeta) {
+        let dir = paperDir(id).appendingPathComponent("analysis")
+        write(Data(text.utf8), to: dir.appendingPathComponent("\(mid).md"))
+        writeJSON(meta, to: dir.appendingPathComponent("\(mid).json"))
+    }
+
+    public func deleteModule(_ id: String, _ mid: String) {
+        let dir = paperDir(id).appendingPathComponent("analysis")
+        try? fm.removeItem(at: dir.appendingPathComponent("\(mid).md"))
+        try? fm.removeItem(at: dir.appendingPathComponent("\(mid).json"))
+    }
+
+    /// 已生成的模块 id（只看文件名，不读内容，供列表快速统计）
+    public func doneModules(_ id: String) -> Set<String> {
+        let dir = paperDir(id).appendingPathComponent("analysis")
+        let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+        return Set(names.filter { $0.hasSuffix(".md") }.map { String($0.dropLast(3)) })
+    }
+
+    public func chat(_ id: String) -> [ChatMsg] {
+        readJSON([ChatMsg].self, from: paperDir(id).appendingPathComponent("chat.json")) ?? []
+    }
+
+    public func saveChat(_ id: String, _ msgs: [ChatMsg]) {
+        writeJSON(msgs, to: paperDir(id).appendingPathComponent("chat.json"))
+    }
+
+    public func progress(_ id: String) -> Progress {
+        readJSON(Progress.self, from: paperDir(id).appendingPathComponent("progress.json")) ?? Progress()
+    }
+
+    public func saveProgress(_ id: String, _ p: Progress) {
+        writeJSON(p, to: paperDir(id).appendingPathComponent("progress.json"))
+    }
+
+    // MARK: 设置
+
+    public func loadConfig() -> AppConfig {
+        guard let d = try? Data(contentsOf: configURL) else { return AppConfig() }
+        var cfg = lenientDecode(d, default: AppConfig())
+        for (k, v) in AppConfig().roles where cfg.roles[k] == nil { cfg.roles[k] = v }
+        if cfg.modes.isEmpty { cfg.modes = AppConfig.defaultModes }
+        cfg.concurrency = min(max(cfg.concurrency, 1), 8)
+        cfg.maxChars = max(cfg.maxChars, 20_000)
+        return cfg
+    }
+
+    public func saveConfig(_ cfg: AppConfig) {
+        writeJSON(cfg, to: configURL)
+    }
+
+    // MARK: 对比记录
+
+    public struct CompareRecord: Codable, Identifiable, Hashable {
+        public var id: String
+        public var pids: [String]
+        public var titles: [String]
+        public var question: String
+        public var model: String
+        public var time: Double
+        public var text: String
+    }
+
+    public func compares() -> [CompareRecord] {
+        let files = ((try? fm.contentsOfDirectory(at: compareDir, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "json" }
+        return files.compactMap { readJSON(CompareRecord.self, from: $0) }.sorted { $0.time > $1.time }
+    }
+
+    public func saveCompare(_ r: CompareRecord) {
+        writeJSON(r, to: compareDir.appendingPathComponent("\(r.id).json"))
+    }
+}
+
+// MARK: - 提示词
+
+/// 提示词 = App 自带的 Resources/prompts/*.md，用户在 App 里改过的存到数据目录 prompts/ 下，同名覆盖。
+public struct PromptLibrary {
+    public let store: Store
+    public init(store: Store = .shared) { self.store = store }
+
+    func url(_ name: String) -> (url: URL, customized: Bool) {
+        let user = store.userPromptsDir.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: user.path) { return (user, true) }
+        return (Resources.prompts.appendingPathComponent(name), false)
+    }
+
+    public func raw(_ name: String) -> String {
+        (try? String(contentsOf: url(name).url, encoding: .utf8)) ?? ""
+    }
+
+    public func builtin(_ name: String) -> String {
+        (try? String(contentsOf: Resources.prompts.appendingPathComponent(name), encoding: .utf8)) ?? ""
+    }
+
+    public func isCustomized(_ name: String) -> Bool { url(name).customized }
+
+    public func save(_ name: String, _ text: String) {
+        try? text.write(to: store.userPromptsDir.appendingPathComponent(name), atomically: true, encoding: .utf8)
+    }
+
+    public func reset(_ name: String) {
+        try? FileManager.default.removeItem(at: store.userPromptsDir.appendingPathComponent(name))
+    }
+
+    /// 不带文件头的提示词正文（_system.md 这类辅助文件）
+    public func text(_ name: String) -> String {
+        raw(name).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func allFiles() -> [String] {
+        let fm = FileManager.default
+        let a = (try? fm.contentsOfDirectory(atPath: Resources.prompts.path)) ?? []
+        let b = (try? fm.contentsOfDirectory(atPath: store.userPromptsDir.path)) ?? []
+        return Array(Set(a + b)).filter { $0.hasSuffix(".md") }.sorted()
+    }
+
+    /// 带读模块：文件名以数字开头的 .md，文件头（--- 之前）声明 id、title、order、role、deps、focus 等
+    public func modules() -> [ModuleDef] {
+        var out: [ModuleDef] = []
+        for name in allFiles() where name.first?.isNumber == true {
+            let raw = self.raw(name)
+            guard let sep = raw.range(of: "\n---\n") else { continue }
+            var m = ModuleDef(id: "", title: "", order: 99, role: "strong", deps: [], focus: ["all"], needsReviews: false,
+                              desc: "", body: String(raw[sep.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines),
+                              pageImages: "", fileName: name, customized: isCustomized(name))
+            for line in raw[..<sep.lowerBound].split(separator: "\n") {
+                guard let c = line.firstIndex(of: ":") else { continue }
+                let k = line[..<c].trimmingCharacters(in: .whitespaces)
+                let v = line[line.index(after: c)...].trimmingCharacters(in: .whitespaces)
+                let list = { v.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+                switch k {
+                case "id": m.id = v
+                case "title": m.title = v
+                case "order": m.order = Int(v) ?? 99
+                case "role": m.role = v
+                case "deps": m.deps = list()
+                case "focus": m.focus = list()
+                case "needs_reviews": m.needsReviews = v.lowercased() == "true"
+                case "desc": m.desc = v
+                case "page_images": m.pageImages = v
+                default: break
+                }
+            }
+            if !m.id.isEmpty { out.append(m) }
+        }
+        return out.sorted { $0.order < $1.order }
+    }
+}

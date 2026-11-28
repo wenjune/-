@@ -1,0 +1,3 @@
+import PaperCore
+
+print("placeholder")
