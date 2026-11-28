@@ -435,7 +435,7 @@ final class AppState: ObservableObject {
         nc.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 self?.idleTimer?.invalidate()
-                self?.idleTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: false) { _ in Task { @MainActor in self?.trimMemory(suspendPDF: true) } }
+                self?.idleTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: false) { [weak self] _ in Task { @MainActor in self?.trimMemory(suspendPDF: true) } }
             }
         }
         nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in

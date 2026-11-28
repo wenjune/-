@@ -83,6 +83,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         try? out.write(to: URL(fileURLWithPath: dir).appendingPathComponent("window\(i).png"))
                     }
                 }
+                // 记录原文面板的状态，确认引文跳转真的生效了
+                func find(_ v: NSView) -> ReaderPDFView? { (v as? ReaderPDFView) ?? v.subviews.lazy.compactMap(find).first }
+                if let pv = NSApp.windows.compactMap({ $0.contentView.flatMap(find) }).first, let doc = pv.document {
+                    let page = pv.currentPage.map { doc.index(for: $0) + 1 } ?? 0
+                    let hl = pv.highlightedSelections?.first?.string ?? ""
+                    try? "pdf_pages=\(doc.pageCount) current_page=\(page) highlight=\(hl.prefix(60))\n".write(to: URL(fileURLWithPath: dir).appendingPathComponent("pdf.txt"), atomically: true, encoding: .utf8)
+                }
                 NSApp.terminate(nil)
             }
         }
