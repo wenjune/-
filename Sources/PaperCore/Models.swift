@@ -13,6 +13,19 @@ public struct PaperMeta: Codable, Identifiable, Hashable, Sendable {
     public var score: String = ""
     public var extra: [String: String] = [:]
     public var added: Double = Date().timeIntervalSince1970
+    /// 论文文件夹名（"标题 [id]"）。创建后保持不变，改标题不会移动文件夹。
+    public var folder: String?
+    /// PDF 的状态：nil 或 local = 在本地；archived = 已归档到云端；released = 已释放，可按来源重新下载
+    public var pdfState: String?
+    public var pdfBytes: Int?
+    /// PDF 的来源：http 链接表示可以重新下载；其他（手动上传等）表示本地是唯一副本
+    public var pdfSource: String?
+    /// 归档后的文件名
+    public var archiveName: String?
+    /// 在 PDF 里做过高亮等修改：这时不能靠重新下载恢复，只能归档
+    public var pdfEdited: Bool?
+    public var lastOpened: Double?
+    public var starred: Bool?
 
     public init(id: String, title: String) {
         self.id = id
@@ -153,6 +166,15 @@ public struct RoleConfig: Codable, Hashable, Sendable {
     }
 }
 
+public struct ArchiveConfig: Codable, Equatable, Sendable {
+    /// none = 不归档；folder = 一个文件夹（iCloud 云盘、同步盘、移动硬盘、NAS）；webdav = WebDAV 网盘
+    public var kind: String = "none"
+    public var path: String = ""
+    public var url: String = ""
+    public var user: String = ""
+    public init() {}
+}
+
 public struct ReadingMode: Codable, Identifiable, Hashable {
     public var id: String
     public var name: String
@@ -188,6 +210,13 @@ public struct AppConfig: Codable, Equatable {
     /// 订阅额度用尽时自动等待重置后继续
     public var waitForQuota: Bool = true
     public var notify: Bool = true
+    /// PDF 归档位置
+    public var archive: ArchiveConfig = ArchiveConfig()
+    /// 本地 PDF 的总大小上限（MB），0 表示不限制。超出后把最久没打开的自动归档或释放。
+    public var pdfCapMB: Int = 2048
+    /// 追问时的快捷问题
+    public var quickAsks: [String] = ["用最通俗的话解释核心方法", "最关键的公式里每一项是什么意思？", "这篇论文最大的漏洞是什么？",
+                                      "如果要复现，最难的是哪一步？", "和最接近的工作相比，到底新在哪？", "如果用到建筑或城市场景，需要改什么？"]
 
     public init() {}
 

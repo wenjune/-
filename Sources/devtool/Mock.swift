@@ -3,7 +3,10 @@ import PaperCore
 
 /// 进程内的模拟模型服务：拦截 URLSession 请求，按路径和模型名返回 OpenAI / Anthropic 格式的流式响应。
 final class MockLLM: URLProtocol {
-    struct Seen { var path: String; var headers: [String: String]; var body: [String: Any] }
+    struct Seen { var method: String; var path: String; var headers: [String: String]; var body: [String: Any] }
+    /// 模拟的文件服务（WebDAV 和 PDF 下载）
+    nonisolated(unsafe) static var files: [String: Data] = [:]
+    nonisolated(unsafe) static var failPut = false
     private static let lock = NSLock()
     private static var _seen: [Seen] = []
     private static var counters: [String: Int] = [:]
@@ -11,6 +14,12 @@ final class MockLLM: URLProtocol {
 
     static var seen: [Seen] { lock.lock(); defer { lock.unlock() }; return _seen }
     static func reset() { lock.lock(); _seen = []; counters = [:]; quotaExhausted = false; lock.unlock() }
+    func data(_ code: Int, _ d: Data, _ type: String = "application/octet-stream") {
+        let resp = HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": type])!
+        client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: d)
+        client?.urlProtocolDidFinishLoading(self)
+    }
     /// 某次请求里最后一条用户消息的文字
     static func userText(_ s: Seen?) -> String {
         let last = (s?.body["messages"] as? [[String: Any]])?.last?["content"]
@@ -25,7 +34,7 @@ final class MockLLM: URLProtocol {
         return URLSession(configuration: c)
     }
 
-    override class func canInit(with request: URLRequest) -> Bool { (request.url?.host ?? "").hasSuffix("mock.test") }
+    override class func canInit(with request: URLRequest) -> Bool { (request.url?.host ?? "").hasSuffix("mock.test") || request.url?.host == "arxiv.org" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
 
@@ -56,10 +65,25 @@ final class MockLLM: URLProtocol {
 
     override func startLoading() {
         let path = request.url!.path
-        let body = (try? JSONSerialization.jsonObject(with: bodyData()) as? [String: Any]) ?? [:]
+        let raw = bodyData()
+        let method = request.httpMethod ?? "GET"
+        let body = (try? JSONSerialization.jsonObject(with: raw) as? [String: Any]) ?? [:]
         MockLLM.lock.lock()
-        MockLLM._seen.append(Seen(path: path, headers: request.allHTTPHeaderFields ?? [:], body: body))
+        MockLLM._seen.append(Seen(method: method, path: path, headers: request.allHTTPHeaderFields ?? [:], body: body))
         MockLLM.lock.unlock()
+
+        // 文件服务：WebDAV 的 MKCOL / PUT / GET / HEAD / DELETE，以及普通的 PDF 下载
+        if method == "MKCOL" { return data(405, Data()) }
+        if method == "PUT" {
+            if MockLLM.failPut { return data(507, Data()) }
+            MockLLM.files[path] = raw
+            return data(201, Data())
+        }
+        if method == "DELETE" { MockLLM.files[path] = nil; return data(204, Data()) }
+        if method == "HEAD" || (method == "GET" && (path.hasSuffix(".pdf") || path.hasPrefix("/pdf/"))) {
+            guard let f = MockLLM.files[path] else { return data(404, Data()) }
+            return data(200, method == "HEAD" ? Data() : f, "application/pdf")
+        }
 
         if path.hasSuffix("/models") { return json(200, ["data": [["id": "mock-strong"], ["id": "mock-fast"]]]) }
         if path.hasSuffix("/token_plan/remains") {

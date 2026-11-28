@@ -29,6 +29,7 @@ enum Checks {
         pdf()
         await llm()
         await engine()
+        await storage()
         formats()
         print("\n\(fail == 0 ? "✅ 全部通过" : "❌ 有失败")：\(pass) 通过，\(fail) 失败")
         exit(fail == 0 ? 0 : 1)

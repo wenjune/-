@@ -274,6 +274,92 @@ extension Checks {
     }
 
     @MainActor
+    static func storage() async {
+        section("文件管理：归档、释放、取回")
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("paperreader-store-\(UUID().uuidString.prefix(8))")
+        let arch = fm.temporaryDirectory.appendingPathComponent("paperreader-arch-\(UUID().uuidString.prefix(8))")
+        defer { try? fm.removeItem(at: dir); try? fm.removeItem(at: arch) }
+        let store = Store(root: dir)
+        let eng = Engine(store: store, secrets: MemorySecrets([Engine.webdavSecret: "pw"]), client: LLMClient(session: MockLLM.session()),
+                         fetcher: Fetcher(session: MockLLM.session()))
+        eng.archiveSession = MockLLM.session()
+        guard let pdf = try? Data(contentsOf: fixtures.appendingPathComponent("1706.03762.pdf")) else { print("⚠️  跳过：没有测试 PDF"); return }
+        var a = PaperMeta(id: "ax_1706.03762", title: "https://arxiv.org/abs/1706.03762"), b = PaperMeta(id: "p_manual", title: "Manual: Upload / Test?")
+        a.url = a.title
+        store.upsert([a, b])
+        _ = try? await eng.ingest(a.id, data: pdf, source: "https://arxiv.org/pdf/1706.03762")
+        _ = try? await eng.ingest(b.id, data: pdf, source: "手动导入：x.pdf")
+        check("文件夹按标题命名", store.paperDir(a.id).lastPathComponent == "Attention Is All You Need [ax_1706.03762]" && store.paperDir(b.id).lastPathComponent == "Manual Upload Test [p_manual]", "\(store.paperDir(a.id).lastPathComponent) | \(store.paperDir(b.id).lastPathComponent)")
+        check("arXiv 来源记录带版本号的链接", store.meta(a.id)?.pdfSource == "https://arxiv.org/pdf/1706.03762v7", store.meta(a.id)?.pdfSource ?? "")
+        check("记录 PDF 大小和状态", store.meta(a.id)?.pdfBytes == pdf.count && eng.pdfState(a.id) == "local")
+
+        var err = ""
+        do { try eng.releasePDF(b.id) } catch { err = error.localizedDescription }
+        check("手动导入的唯一副本不允许直接释放", store.hasPDF(b.id) && err.contains("唯一"))
+        try? eng.releasePDF(a.id)
+        check("释放可重新下载的 PDF", !store.hasPDF(a.id) && eng.pdfState(a.id) == "released")
+        let pages = eng.pages(for: a.id)
+        check("PDF 不在本地时引文核验照常可用", pages?.check(Citation(page: 2, label: "", quote: "The Transformer allows for significantly more parallelization")).status == .exact)
+        check("PDF 不在本地时全文仍可用于带读", store.textInfo(a.id)?.nPages == 15)
+
+        MockLLM.reset()
+        MockLLM.files["/pdf/1706.03762v7"] = pdf
+        try? await eng.ensurePDF(a.id)
+        check("按原始链接重新下载并恢复", store.hasPDF(a.id) && eng.pdfState(a.id) == "local" && MockLLM.seen.last?.path == "/pdf/1706.03762v7", "\(MockLLM.seen.map(\.path))")
+
+        var cfg = eng.config
+        cfg.archive.kind = "folder"
+        cfg.archive.path = arch.path
+        eng.config = cfg
+        try? await eng.archivePDF(b.id)
+        let name = "Manual Upload Test [p_manual].pdf"
+        check("归档到文件夹：本地删除、归档位置有文件", !store.hasPDF(b.id) && eng.pdfState(b.id) == "archived" && fm.fileExists(atPath: arch.appendingPathComponent(name).path))
+        try? await eng.ensurePDF(b.id)
+        check("从归档文件夹取回", store.hasPDF(b.id) && (try? Data(contentsOf: store.pdfURL(b.id)))?.count == pdf.count)
+
+        cfg.archive.kind = "webdav"
+        cfg.archive.url = "https://dav.mock.test/papers"
+        cfg.archive.user = "me"
+        eng.config = cfg
+        MockLLM.reset()
+        try? await eng.archivePDF(b.id)
+        let put = MockLLM.seen.first { $0.method == "PUT" }
+        check("归档到 WebDAV：上传成功后才删除本地", !store.hasPDF(b.id) && MockLLM.files["/papers/\(name)"]?.count == pdf.count, "\(MockLLM.seen.map { $0.method + " " + $0.path })")
+        check("WebDAV 用 Basic 鉴权", put?.headers["Authorization"] == "Basic " + Data("me:pw".utf8).base64EncodedString())
+        try? await eng.ensurePDF(b.id)
+        check("从 WebDAV 取回", store.hasPDF(b.id) && (try? Data(contentsOf: store.pdfURL(b.id)))?.count == pdf.count)
+        MockLLM.failPut = true
+        err = ""
+        do { try await eng.archivePDF(b.id) } catch { err = error.localizedDescription }
+        check("上传失败时保留本地副本", store.hasPDF(b.id) && !err.isEmpty, err)
+        MockLLM.failPut = false
+
+        // 超过上限：自动处理最久没打开的
+        cfg.archive.kind = "none"
+        cfg.pdfCapMB = 3
+        eng.config = cfg
+        store.updateMeta(a.id) { $0.lastOpened = 100 }
+        store.updateMeta(b.id) { $0.lastOpened = 200 }
+        let r1 = await eng.enforceCap()
+        check("没有归档位置：只自动释放 arXiv 来源的，手动导入的保留", r1.released == 1 && !store.hasPDF(a.id) && store.hasPDF(b.id), "\(r1)")
+        try? await eng.ensurePDF(a.id)
+        cfg.archive.kind = "folder"
+        cfg.pdfCapMB = 1
+        eng.config = cfg
+        let r2 = await eng.enforceCap(keep: [a.id])
+        check("有归档位置：超限的自动归档，正在看的那篇不动", r2.archived == 1 && store.hasPDF(a.id) && !store.hasPDF(b.id), "\(r2)")
+        let rep = await eng.storageReport()
+        check("空间统计", rep.items.count == 2 && rep.count("local") == 1 && rep.count("archived") == 1 && rep.localPDF == pdf.count && rep.other > 50_000, "\(rep.items.map { "\($0.state) \($0.pdfBytes) \($0.otherBytes)" })")
+
+        let moved = fm.temporaryDirectory.appendingPathComponent("paperreader-moved-\(UUID().uuidString.prefix(8))")
+        defer { try? fm.removeItem(at: moved) }
+        try? Engine.copyLibrary(from: dir, to: moved)
+        let s2 = Store(root: moved)
+        check("资料库整体搬到新位置后可用", s2.library().order.count == 2 && s2.hasPDF(a.id) && s2.textInfo(b.id) != nil)
+    }
+
+    @MainActor
     static func Engine_waves(_ eng: Engine) -> [[String]] {
         let mods = eng.modules()
         return eng.testWaves(mods.map(\.id).filter { $0 != "realreview" })

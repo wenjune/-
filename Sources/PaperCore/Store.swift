@@ -37,15 +37,26 @@ public final class Store: @unchecked Sendable {
     private let lock = NSRecursiveLock()
     private let fm = FileManager.default
 
+    /// 资料库位置的优先级：显式传入 > 环境变量 PAPER_DATA_DIR > 用户在设置里选的位置 > 默认的 Application Support
+    public static let libraryPathKey = "PaperLibraryPath"
+
+    public static var defaultRoot: URL {
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        return base.appendingPathComponent("PaperReader", isDirectory: true)
+    }
+
     public init(root: URL? = nil) {
         if let root {
             self.root = root
         } else if let env = ProcessInfo.processInfo.environment["PAPER_DATA_DIR"], !env.isEmpty {
             self.root = URL(fileURLWithPath: env)
+        } else if let custom = UserDefaults.standard.string(forKey: Store.libraryPathKey), !custom.isEmpty,
+                  FileManager.default.fileExists(atPath: custom) {
+            self.root = URL(fileURLWithPath: custom)
         } else {
-            let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-            self.root = base.appendingPathComponent("PaperReader", isDirectory: true)
+            self.root = Store.defaultRoot
         }
         for d in [self.root, papersDir, userPromptsDir, compareDir, exportsDir] {
             try? fm.createDirectory(at: d, withIntermediateDirectories: true)
@@ -59,7 +70,36 @@ public final class Store: @unchecked Sendable {
     var libraryURL: URL { root.appendingPathComponent("library.json") }
     var configURL: URL { root.appendingPathComponent("config.json") }
 
-    public func paperDir(_ id: String) -> URL { papersDir.appendingPathComponent(id, isDirectory: true) }
+    /// 每篇论文一个文件夹，名字是"标题 [id]"，方便在访达里直接浏览
+    public func paperDir(_ id: String) -> URL {
+        papersDir.appendingPathComponent(library().papers[id]?.folder ?? id, isDirectory: true)
+    }
+
+    public static func folderName(title: String, id: String) -> String {
+        guard !title.isEmpty, !title.hasPrefix("http") else { return id }
+        var t = Rx(#"[/\\:*?"<>|\p{Cc}]"#).replace(title, " ")
+        t = Rx(#"\s+"#).replace(t, " ").trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+        return t.isEmpty ? id : "\(t.prefix(70).trimmingCharacters(in: .whitespaces)) [\(id)]"
+    }
+
+    /// 标题变了（例如从 PDF 里识别出了真正的标题）之后，把文件夹改成对应的名字
+    public func syncFolderName(_ id: String) {
+        lock.lock(); defer { lock.unlock() }
+        var lib = library()
+        guard var m = lib.papers[id] else { return }
+        let want = Store.folderName(title: m.title, id: id), old = m.folder ?? id
+        guard want != old else { return }
+        let from = papersDir.appendingPathComponent(old), to = papersDir.appendingPathComponent(want)
+        guard !fm.fileExists(atPath: to.path) else { return }
+        if fm.fileExists(atPath: from.path) {
+            guard (try? fm.moveItem(at: from, to: to)) != nil else { return }
+        } else {
+            try? fm.createDirectory(at: to, withIntermediateDirectories: true)
+        }
+        m.folder = want
+        lib.papers[id] = m
+        saveLibrary(lib)
+    }
     public func pdfURL(_ id: String) -> URL { paperDir(id).appendingPathComponent("paper.pdf") }
 
     // MARK: 基础读写
@@ -82,13 +122,19 @@ public final class Store: @unchecked Sendable {
 
     // MARK: 论文索引
 
+    private var cachedLibrary: Library?
+
     public func library() -> Library {
         lock.lock(); defer { lock.unlock() }
-        return readJSON(Library.self, from: libraryURL) ?? Library()
+        if let c = cachedLibrary { return c }
+        let lib = readJSON(Library.self, from: libraryURL) ?? Library()
+        cachedLibrary = lib
+        return lib
     }
 
     public func saveLibrary(_ lib: Library) {
         lock.lock(); defer { lock.unlock() }
+        cachedLibrary = lib
         writeJSON(lib, to: libraryURL)
     }
 
@@ -123,23 +169,26 @@ public final class Store: @unchecked Sendable {
                 lib.papers[r.id] = old
                 updated += 1
             } else {
-                lib.papers[r.id] = r
+                var n = r
+                if n.folder == nil { n.folder = Store.folderName(title: n.title, id: n.id) }
+                lib.papers[r.id] = n
                 lib.order.append(r.id)
                 added += 1
             }
-            try? fm.createDirectory(at: paperDir(r.id), withIntermediateDirectories: true)
         }
         saveLibrary(lib)
+        for id in ids { try? fm.createDirectory(at: paperDir(id), withIntermediateDirectories: true) }
         return (added, updated, ids)
     }
 
     public func deletePaper(_ id: String) {
         lock.lock(); defer { lock.unlock() }
+        let dir = paperDir(id)
         var lib = library()
         lib.papers[id] = nil
         lib.order.removeAll { $0 == id }
         saveLibrary(lib)
-        try? fm.removeItem(at: paperDir(id))
+        try? fm.removeItem(at: dir)
     }
 
     // MARK: 单篇论文的文件
@@ -155,6 +204,17 @@ public final class Store: @unchecked Sendable {
     public func textInfo(_ id: String) -> TextInfo? {
         readJSON(TextInfo.self, from: paperDir(id).appendingPathComponent("text.json"))
     }
+
+    /// 每页的原始文字。引文核验和高亮定位用它，这样 PDF 不在本地时也能核验。
+    public func pageStrings(_ id: String) -> [String]? {
+        readJSON([String].self, from: paperDir(id).appendingPathComponent("pages.json"))
+    }
+
+    public func savePageStrings(_ id: String, _ pages: [String]) {
+        if let d = try? JSONEncoder().encode(pages) { write(d, to: paperDir(id).appendingPathComponent("pages.json")) }
+    }
+
+    public func hasPDF(_ id: String) -> Bool { fm.fileExists(atPath: pdfURL(id).path) }
 
     public func hasText(_ id: String) -> Bool {
         fm.fileExists(atPath: paperDir(id).appendingPathComponent("text.json").path)

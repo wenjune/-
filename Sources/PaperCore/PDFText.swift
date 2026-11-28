@@ -8,6 +8,8 @@ public enum PDFText {
         public var pages: [String]
         public var toc: [(title: String, page: Int)]?
         public var title: String?
+        /// PDFKit 给出的每页原始文字（没有清洗），和 PDF 里的选区位置一一对应
+        public var raw: [String] = []
     }
 
     static let kindRules: [(String, Rx)] = [
@@ -42,8 +44,12 @@ public enum PDFText {
     }
 
     public static func extract(doc: PDFDocument) -> Extracted {
-        var pages: [String] = []
-        for i in 0..<doc.pageCount { pages.append(clean(doc.page(at: i)?.string ?? "")) }
+        var pages: [String] = [], raw: [String] = []
+        for i in 0..<doc.pageCount {
+            let s = doc.page(at: i)?.string ?? ""
+            raw.append(s)
+            pages.append(clean(s))
+        }
 
         var toc: [(String, Int)] = []
         if var root = doc.outlineRoot, root.numberOfChildren > 0 {
@@ -55,7 +61,7 @@ public enum PDFText {
                 if idx != NSNotFound, !compact(label).isEmpty { toc.append((label, idx + 1)) }
             }
         }
-        return Extracted(pages: pages, toc: toc.count >= 3 ? toc : nil, title: guessTitle(doc: doc, firstPage: pages.first ?? ""))
+        return Extracted(pages: pages, toc: toc.count >= 3 ? toc : nil, title: guessTitle(doc: doc, firstPage: pages.first ?? ""), raw: raw)
     }
 
     public static func extract(data: Data) -> Extracted? {

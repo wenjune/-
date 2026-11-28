@@ -20,6 +20,8 @@ public final class Engine: ObservableObject {
     public var secrets: SecretStore
     public var client: LLMClient
     public var fetcher: Fetcher
+    /// WebDAV 归档用的网络会话（自测时替换）
+    public var archiveSession: URLSession?
     public var config: AppConfig { didSet { if config.concurrency != oldValue.concurrency { Task { await limiter.set(config.concurrency) } } } }
 
     @Published public private(set) var runs: [LiveRun] = []
@@ -121,31 +123,45 @@ public final class Engine: ObservableObject {
     @discardableResult
     public func ingest(_ pid: String, data: Data, source: String) async throws -> TextInfo {
         let isPDF = data.prefix(4) == Data("%PDF".utf8)
-        let parsed: (pages: [String], toc: [(title: String, page: Int)]?, title: String?) = try await Task.detached(priority: .userInitiated) {
+        let parsed: PDFText.Extracted = try await Task.detached(priority: .userInitiated) {
             if isPDF {
                 guard let ex = PDFText.extract(data: data) else { throw FetchError.failed("这个 PDF 打不开") }
-                return (ex.pages, ex.toc, ex.title)
+                return ex
             }
-            return (PDFText.pages(fromText: String(decoding: data, as: UTF8.self)), nil, nil)
+            let pages = PDFText.pages(fromText: String(decoding: data, as: UTF8.self))
+            return PDFText.Extracted(pages: pages, toc: nil, title: nil, raw: pages)
         }.value
         guard parsed.pages.reduce(0, { $0 + $1.count }) >= 500 else {
             throw FetchError.failed("几乎没有提取到文本（可能是扫描版 PDF），请换成可以复制文字的 PDF 或文本文件")
         }
         let info = PDFText.build(pages: parsed.pages, toc: parsed.toc, source: source, isPDF: isPDF)
-        let dir = store.paperDir(pid)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        if isPDF { try data.write(to: store.pdfURL(pid), options: .atomic) }
-        else {
-            try? FileManager.default.removeItem(at: store.pdfURL(pid))
-            store.writeString(pid, "fulltext.txt", parsed.pages.enumerated().map { "[[P\($0.offset + 1)]]\n\($0.element)" }.joined(separator: "\n\n"))
-        }
-        store.saveTextInfo(pid, info)
-        pagesCache.removeAll { $0.id == pid }
         if let t = parsed.title, let m = store.meta(pid), m.title.hasPrefix("http") || m.title.isEmpty || m.title.lowercased().hasSuffix(".pdf") {
             store.updateMeta(pid) { $0.title = t }
         }
+        if !isBusyExceptFetch(pid) { store.syncFolderName(pid) }
+        let dir = store.paperDir(pid)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if isPDF { try data.write(to: store.pdfURL(pid), options: .atomic) } else { try? FileManager.default.removeItem(at: store.pdfURL(pid)) }
+        store.saveTextInfo(pid, info)
+        store.savePageStrings(pid, parsed.raw)
+        // arXiv 的 PDF 页边有版本戳，记下带版本号的链接，以后重新下载时拿到的是同一个版本
+        var src = source
+        if src.contains("arxiv.org"), let v = Rx(#"arXiv:(\d{4}\.\d{4,5}v\d+)"#).groups(parsed.raw.first ?? "")?[1] { src = "https://arxiv.org/pdf/\(v)" }
+        store.updateMeta(pid) { m in
+            m.pdfState = isPDF ? "local" : nil
+            m.pdfBytes = isPDF ? data.count : nil
+            m.pdfSource = isPDF ? src : nil
+            m.pdfEdited = nil
+            m.archiveName = nil
+        }
+        pagesCache.removeAll { $0.id == pid }
         onPaperChanged?(pid)
         return info
+    }
+
+    /// 除了"获取全文"之外还有别的任务在处理这篇论文（这时不能改文件夹名）
+    func isBusyExceptFetch(_ pid: String) -> Bool {
+        activeKeys(pid).keys.contains { !["fetch", "pipeline", "pdf"].contains($0) }
     }
 
     func ensureText(_ pid: String, _ run: LiveRun) async throws {
@@ -287,7 +303,7 @@ public final class Engine: ObservableObject {
             parts.append("<真实审稿意见>\n\(reviews.prefix(80000))\n</真实审稿意见>")
         }
         var images: [Data] = []
-        if config.attachPageImages, !m.pageImages.isEmpty, info.isPDF { images = pageImages(pid, info, kind: m.pageImages) }
+        if config.attachPageImages, !m.pageImages.isEmpty, info.isPDF, store.hasPDF(pid) { images = pageImages(pid, info, kind: m.pageImages) }
         if !images.isEmpty { parts.append("（另附了 \(images.count) 张相关章节的页面截图。表格和图里的数字以截图为准。）") }
         return Context(parts: parts, truncated: truncated, images: images)
     }
@@ -698,11 +714,12 @@ public final class Engine: ObservableObject {
     public func pages(for pid: String) -> PaperPages? {
         if let hit = pagesCache.first(where: { $0.id == pid }) { return hit.pages }
         var pp: PaperPages?
-        if FileManager.default.fileExists(atPath: store.pdfURL(pid).path) {
-            pp = PaperPages(pdf: store.pdfURL(pid))
-        } else {
-            let full = store.readString(pid, "fulltext.txt")
-            if !full.isEmpty { pp = PaperPages(pages: PDFText.pages(fromText: full)) }
+        if let raw = store.pageStrings(pid) {
+            pp = PaperPages(pages: raw)
+        } else if store.hasPDF(pid), let fromPDF = PaperPages(pdf: store.pdfURL(pid)) {
+            // 旧数据没有 pages.json：从 PDF 提取一次并存下来
+            store.savePageStrings(pid, fromPDF.raw)
+            pp = fromPDF
         }
         guard let pp else { return nil }
         pagesCache.insert((pid, pp), at: 0)
