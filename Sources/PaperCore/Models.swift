@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - 论文
 
-public struct PaperMeta: Codable, Identifiable, Hashable {
+public struct PaperMeta: Codable, Identifiable, Hashable, Sendable {
     public var id: String
     public var title: String
     public var url: String = ""
@@ -85,7 +85,7 @@ public struct ModuleDef: Identifiable, Hashable {
     public var customized: Bool
 }
 
-public struct Usage: Codable, Hashable {
+public struct Usage: Codable, Hashable, Sendable {
     public var input: Int = 0
     public var output: Int = 0
     public init(input: Int = 0, output: Int = 0) {
@@ -116,7 +116,7 @@ public struct ModuleResult: Hashable {
 
 // MARK: - 配置
 
-public struct Provider: Codable, Identifiable, Hashable {
+public struct Provider: Codable, Identifiable, Hashable, Sendable {
     public var id: String
     public var name: String
     /// openai（OpenAI 兼容）或 anthropic
@@ -138,7 +138,7 @@ public struct Provider: Codable, Identifiable, Hashable {
     }
 }
 
-public struct RoleConfig: Codable, Hashable {
+public struct RoleConfig: Codable, Hashable, Sendable {
     public var provider: String = ""
     public var model: String = ""
     public var temperature: Double? = 0.3

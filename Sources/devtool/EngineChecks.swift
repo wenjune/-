@@ -1,0 +1,288 @@
+import Foundation
+import PaperCore
+import PDFKit
+
+extension Checks {
+    static func provider(_ kind: String, minimax: Bool = false) -> Provider {
+        Provider(id: kind == "anthropic" ? "pa" : "po", name: kind == "anthropic" ? "MockA" : "MockO", kind: kind,
+                 baseURL: kind == "anthropic" ? "https://mock.test/anthropic" : "https://mock.test/v1")
+    }
+
+    static func llm() async {
+        section("模型客户端（进程内模拟服务）")
+        let client = LLMClient(session: MockLLM.session())
+        client.backoffScale = 0
+        let user = [LLMMessage(role: "system", text: "sys"), LLMMessage(role: "user", text: "<任务：测试>hi</任务>")]
+
+        MockLLM.reset()
+        var events = 0
+        let counter = Counter()
+        let r1 = try? await client.stream(LLMRequest(provider: provider("openai"), apiKey: "k1", model: "m", messages: user)) { _ in counter.inc() }
+        events = counter.value
+        check("OpenAI 兼容：流式文本", r1?.text.hasPrefix("## 模拟输出") == true && r1?.text.contains("<think>") == false, r1?.text ?? "nil")
+        check("OpenAI 兼容：思考过程分离（reasoning_content 和 <think>）", r1?.thinking == "推理先读全文。", r1?.thinking ?? "")
+        check("OpenAI 兼容：token 用量", r1?.usage == Usage(input: 1000, output: 200))
+        check("流式回调多次触发", events > 5, "\(events)")
+        check("鉴权头 Bearer", MockLLM.seen.last?.headers["Authorization"] == "Bearer k1")
+
+        MockLLM.reset()
+        let r2 = try? await client.stream(LLMRequest(provider: provider("anthropic"), apiKey: "k2", model: "m", messages: user, effort: "high"))
+        check("Anthropic：流式文本与思考", r2?.text.hasPrefix("## 模拟输出") == true && r2?.thinking == "思考中先读全文。", "\(r2?.thinking ?? "")")
+        check("Anthropic：用量", r2?.usage == Usage(input: 1000, output: 200))
+        let s2 = MockLLM.seen.last
+        check("Anthropic：路径 /v1/messages", s2?.path == "/anthropic/v1/messages", s2?.path ?? "")
+        check("Anthropic 兼容服务：x-api-key 和 Bearer 都带", s2?.headers["x-api-key"] == "k2" && s2?.headers["Authorization"] == "Bearer k2")
+        check("Anthropic：system 单独传、思考强度放 output_config", (s2?.body["system"] as? String) == "sys" && ((s2?.body["output_config"] as? [String: Any])?["effort"] as? String) == "high")
+
+        MockLLM.reset()
+        let r3 = try? await client.stream(LLMRequest(provider: provider("openai"), apiKey: "", model: "need-mct", messages: user))
+        check("max_tokens 不被接受时自动改用 max_completion_tokens", r3 != nil && MockLLM.seen.count == 2 && MockLLM.seen.last?.body["max_completion_tokens"] != nil)
+        MockLLM.reset()
+        let r4 = try? await client.stream(LLMRequest(provider: provider("openai"), apiKey: "", model: "no-effort", messages: user, effort: "max"))
+        check("思考强度不被接受时自动去掉", r4 != nil && MockLLM.seen.last?.body["reasoning_effort"] == nil)
+        MockLLM.reset()
+        let r5 = try? await client.stream(LLMRequest(provider: provider("openai"), apiKey: "", model: "rate-once", messages: user))
+        check("429 限流后自动重试成功", r5 != nil && MockLLM.seen.count == 2)
+        MockLLM.reset()
+        var err = ""
+        do { _ = try await client.stream(LLMRequest(provider: provider("openai"), apiKey: "", model: "fail500", messages: user)) } catch { err = error.localizedDescription }
+        check("持续 500：重试 4 次后报错", MockLLM.seen.count == 5 && err.contains("500"), "\(MockLLM.seen.count) \(err)")
+        let r6 = try? await client.stream(LLMRequest(provider: provider("openai"), apiKey: "", model: "cut-model", messages: user))
+        check("识别输出被长度上限截断", r6?.cut == true)
+        let r7 = try? await client.stream(LLMRequest(provider: provider("anthropic"), apiKey: "", model: "cut-model", messages: user))
+        check("Anthropic 协议同样识别截断", r7?.cut == true)
+
+        MockLLM.reset()
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 1, 2, 3])
+        _ = try? await client.stream(LLMRequest(provider: provider("openai"), apiKey: "", model: "m", messages: [LLMMessage(role: "user", text: "看图", images: [png])]))
+        let parts = (MockLLM.seen.last?.body["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]]
+        check("OpenAI 图像输入格式", ((parts?.last?["image_url"] as? [String: Any])?["url"] as? String)?.hasPrefix("data:image/png;base64,") == true)
+        _ = try? await client.stream(LLMRequest(provider: provider("anthropic"), apiKey: "", model: "m", messages: [LLMMessage(role: "user", text: "看图", images: [png])]))
+        let parts2 = (MockLLM.seen.last?.body["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]]
+        check("Anthropic 图像输入格式", ((parts2?.first?["source"] as? [String: Any])?["media_type"] as? String) == "image/png")
+        let models = try? await client.listModels(provider("openai"), apiKey: "")
+        check("获取模型列表", models == ["mock-fast", "mock-strong"])
+
+        check("MiniMax 切换协议时地址自动换后缀",
+              Presets.swapProtocol("https://api.minimax.cn/anthropic", to: "openai") == "https://api.minimax.cn/v1"
+                  && Presets.swapProtocol("https://api.minimax.io/v1/", to: "anthropic") == "https://api.minimax.io/anthropic"
+                  && Presets.swapProtocol("https://api.openai.com/v1", to: "anthropic") == "https://api.openai.com/v1")
+        let q = try? PlanQuota.parse(Data(#"{"base_resp":{"status_code":0},"model_remains":[{"model_name":"MiniMax-M3.1-Flash","current_interval_remaining_percent":0,"current_weekly_remaining_percent":40,"end_time":4102444800000,"weekly_end_time":4102531200000},{"model_name":"video-01","current_interval_status":3,"current_weekly_status":3}]}"#.utf8))
+        check("解析 MiniMax 订阅额度", q?.items.count == 2 && q?.items[1].notInPlan == true && q?.exhaustedUntil(model: "MiniMax-M3.1-Flash") == Date(timeIntervalSince1970: 4_102_444_800))
+        let bad = try? PlanQuota.parse(Data(#"{"base_resp":{"status_code":2049,"status_msg":"invalid api key"}}"#.utf8))
+        check("额度接口报错时不当成有效数据", bad == nil)
+    }
+
+    @MainActor
+    static func engine() async {
+        section("带读流程（真实 PDF + 模拟模型）")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("paperreader-selftest-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = Store(root: dir)
+        let client = LLMClient(session: MockLLM.session())
+        client.backoffScale = 0
+        let eng = Engine(store: store, secrets: MemorySecrets(["po": "key-o", "mm": "sk-cp-test"]), client: client)
+        eng.quotaWaitScale = 0.05
+        var cfg = AppConfig()
+        cfg.providers = [provider("openai"), provider("anthropic"), Provider(id: "mm", name: "MiniMax", kind: "anthropic", baseURL: "https://minimax.mock.test/anthropic")]
+        cfg.roles["strong"] = RoleConfig(provider: "po", model: "mock-strong")
+        cfg.roles["fast"] = RoleConfig(provider: "pa", model: "mock-fast")
+        cfg.concurrency = 3
+        eng.config = cfg
+
+        guard let pdf = try? Data(contentsOf: fixtures.appendingPathComponent("1706.03762.pdf")) else {
+            print("⚠️  跳过：没有 _tmp/fixtures/1706.03762.pdf"); return
+        }
+        var m = PaperMeta(id: "ax_1706.03762", title: "https://arxiv.org/abs/1706.03762")
+        m.url = m.title
+        store.upsert([m])
+        let info = try? await eng.ingest(m.id, data: pdf, source: "测试")
+        check("导入 PDF：页数与章节", info?.nPages == 15 && (info?.sections.count ?? 0) >= 8)
+        check("标题是链接时用 PDF 里识别的标题替换", store.meta(m.id)?.title == "Attention Is All You Need", store.meta(m.id)?.title ?? "")
+
+        check("模块定义加载", eng.modules().map(\.id) == ["profile", "overview", "motivation", "method", "experiments", "novelty", "weaknesses", "review", "realreview", "insights", "quiz"], "\(eng.modules().map(\.id))")
+        let waves = Engine_waves(eng)
+        check("依赖编排：档案最先，汇总类最后", waves.first == ["profile"] && waves.last?.contains("review") == true && waves.count >= 3, "\(waves)")
+        check("速读模式只需 3 个模块", eng.pendingModules(m.id, modeID: "quick") == ["profile", "overview", "weaknesses"])
+
+        MockLLM.reset()
+        let run = eng.runPipeline(m.id, modeID: "deep")
+        await run.wait()
+        check("一键带读完成", run.status == .done, run.error)
+        let done = store.doneModules(m.id)
+        check("生成 10 个模块（没有真实审稿时跳过对照）", done.count == 10 && !done.contains("realreview"), "\(done.sorted())")
+        let prof = store.moduleResult(m.id, "profile"), meth = store.moduleResult(m.id, "method")
+        check("档案用快速模型、方法用主力模型", prof?.meta.model == "mock-fast" && meth?.meta.model == "mock-strong", "\(prof?.meta.model ?? "") \(meth?.meta.model ?? "")")
+        check("思考过程单独保存，不混进正文", meth?.meta.think.contains("推理") == true && meth?.text.contains("<think>") == false)
+        let methodReq = MockLLM.seen.first { MockLLM.userText($0).contains("任务：方法深读") }
+        check("后续模块带上了论文档案", MockLLM.userText(methodReq).contains("前序带读结果") && MockLLM.userText(methodReq).contains("【论文档案】"))
+        check("一句话总结写入列表摘要", store.readString(m.id, "summary.txt") == "只用注意力机制做序列转换。", store.readString(m.id, "summary.txt"))
+        check("再次一键带读不重复生成", eng.pendingModules(m.id, modeID: "deep").isEmpty)
+
+        if let pages = eng.pages(for: m.id), let text = meth?.text {
+            let st = pages.stats(CiteParser.extract(text).cites)
+            check("引文核验：真引句通过、编造的被标出", st.total == 3 && st.exact == 1 && st.missing == 1 && st.pageOnly == 1, "\(st)")
+        } else { check("引文核验", false) }
+
+        // 多审稿人 + AC
+        cfg.reviewStyle = "panel"
+        eng.config = cfg
+        MockLLM.reset()
+        let pr = eng.runModule(m.id, "review")
+        await pr.wait()
+        let panel = store.moduleResult(m.id, "review")
+        check("多审稿人：3 位审稿人 + AC 共 4 次调用", pr.status == .done && MockLLM.seen.count == 4, "\(pr.error) \(MockLLM.seen.count)")
+        check("多审稿人：结果包含三份意见和 AC 汇总", panel?.text.contains("审稿人 A（方法与技术正确性）") == true && panel?.text.contains("审稿人 C") == true && panel?.text.contains("# AC 汇总") == true && panel?.meta.style == "panel")
+        check("AC 能看到三位审稿人的意见", MockLLM.userText(MockLLM.seen.last).contains("<三位审稿人的意见>") && MockLLM.userText(MockLLM.seen.last).contains("审稿人 B（实验设计与证据强度）"))
+        cfg.reviewStyle = "single"
+
+        // 真实审稿对照
+        store.writeString(m.id, "reviews.md", "Reviewer 1: rating 3 ...")
+        check("有真实审稿后，对照模块进入待生成", eng.pendingModules(m.id, modeID: "deep") == ["realreview"])
+
+        // 问答与图表
+        MockLLM.reset()
+        let c1 = eng.chat(m.id, message: "核心方法是什么？", quote: "self-attention")
+        await c1.wait()
+        check("问答保存到记录", c1.status == .done && store.chat(m.id).count == 2 && store.chat(m.id)[0].content.contains("> self-attention"))
+        cfg.roles["vision"] = RoleConfig(provider: "po", model: "no-vision")
+        eng.config = cfg
+        var region: Data?
+        if let doc = PDFDocument(url: store.pdfURL(m.id)), let page = doc.page(at: 2) {
+            let box = page.bounds(for: .cropBox)
+            region = PDFText.regionPNG(page, rect: CGRect(x: box.minX + 100, y: box.midY, width: 300, height: 200))
+        }
+        check("框选区域渲染成 PNG", region?.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]) && (region?.count ?? 0) > 2000, "\(region?.count ?? 0)")
+        MockLLM.reset()
+        let c2 = eng.chat(m.id, message: "", image: region, page: 3)
+        await c2.wait()
+        let fig = store.chat(m.id)
+        check("图表提问：截图存档并附在问题上", c2.status == .done && fig.count == 4 && fig[2].image?.hasPrefix("figures/") == true && fig[2].page == 3, c2.error)
+        check("模型不支持图像时退回纯文字", MockLLM.seen.count == 2 && c2.log.contains { $0.contains("不接受图像") })
+        check("图表提问带上了该页文字", MockLLM.userText(MockLLM.seen.last).contains("<第 3 页的文字>"))
+
+        // 备用模型
+        cfg.roles["strong"] = RoleConfig(provider: "po", model: "fail500")
+        cfg.roles["backup"] = RoleConfig(provider: "pa", model: "mock-fast")
+        eng.config = cfg
+        let b = eng.runModule(m.id, "novelty")
+        await b.wait()
+        check("主模型失败后自动切到备用模型", b.status == .done && store.moduleResult(m.id, "novelty")?.meta.model == "mock-fast", b.error)
+
+        // MiniMax 订阅额度用尽 → 等重置后继续
+        cfg.roles["strong"] = RoleConfig(provider: "mm", model: "quota-model")
+        cfg.roles["backup"] = nil
+        eng.config = cfg
+        MockLLM.reset()
+        MockLLM.quotaExhausted = true
+        let t0 = Date()
+        let qr = eng.runModule(m.id, "weaknesses")
+        await qr.wait()
+        check("MiniMax 额度用尽：查询额度、等待重置、自动继续", qr.status == .done && qr.log.contains { $0.contains("额度已用尽") } && MockLLM.seen.contains { $0.path.hasSuffix("/token_plan/remains") }, "\(qr.error) \(qr.log)")
+        check("额度接口用订阅 Key 鉴权", MockLLM.seen.first { $0.path.hasSuffix("/token_plan/remains") }?.headers["Authorization"] == "Bearer sk-cp-test")
+        check("额度用尽时不盲目重试（最多 2 次请求后就去查额度）", Date().timeIntervalSince(t0) < 20 && MockLLM.seen.filter { $0.path.hasSuffix("/messages") }.count == 3, "\(MockLLM.seen.map(\.path))")
+
+        // 对比、导出、搜索
+        cfg.roles["strong"] = RoleConfig(provider: "po", model: "mock-strong")
+        eng.config = cfg
+        var m2 = PaperMeta(id: "p_second", title: "Second Paper")
+        m2.tags = ["测试"]
+        store.upsert([m2])
+        _ = try? await eng.ingest(m2.id, data: pdf, source: "测试")
+        let cmp = eng.compare([m.id, m2.id], question: "谁更好？")
+        await cmp.wait()
+        check("多篇对比：自动补档案并保存结果", cmp.status == .done && store.compares().count == 1 && store.moduleResult(m2.id, "profile") != nil, cmp.error)
+        let md = eng.exportMarkdown(m.id)
+        check("导出 Markdown 含各模块和问答", md.contains("# 方法深读") && md.contains("# 问答记录") && md.hasPrefix("# Attention Is All You Need"))
+        store.writeString(m.id, "notes.md", "这里记一下：位置编码很关键")
+        let hits = LibrarySearch.search("位置编码", store: store, modules: eng.modules())
+        check("全库搜索命中笔记", hits.contains { $0.place == "notes" && $0.paperID == m.id })
+        check("全库搜索命中分析内容和标签", !LibrarySearch.search("模拟输出", store: store, modules: eng.modules()).isEmpty && LibrarySearch.search("测试", store: store, modules: eng.modules()).contains { $0.place == "title" })
+        let est = eng.estimate([m2.id], modeID: "deep")
+        check("批量前估算调用次数和 token", est.calls == 9 && est.inputTokens > 50_000, "\(est)")
+
+        // 取消
+        cfg.roles["strong"] = RoleConfig(provider: "po", model: "fail500")
+        eng.config = cfg
+        client.backoffScale = 1
+        let cr = eng.runModule(m2.id, "method")
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        cr.cancel()
+        await cr.wait()
+        check("任务可以取消", cr.status == .cancelled, "\(cr.status) \(cr.error)")
+        check("任务结束后不再占用活动计数", eng.activeCount == 0 && !eng.isBusy(m2.id))
+    }
+
+    static func formats() {
+        section("OpenReview 整理、迁移、提示词")
+        let notes: [String: Any] = ["notes": [
+            ["id": "F1", "forum": "F1", "cdate": 1_000_000, "invitations": ["V/-/Submission"], "signatures": ["V/Submission1/Authors"],
+             "content": ["title": ["value": "My Paper"], "venue": ["value": "ICLR 2027 Conference Submission"]]],
+            ["id": "R1", "replyto": "F1", "cdate": 2_000_000, "tmdate": 9_000_000, "invitations": ["V/Submission1/-/Official_Review"], "signatures": ["V/Submission1/Reviewer_AbCd"],
+             "content": ["rating": ["value": 3], "confidence": ["value": 4], "critical_weaknesses": ["value": "Baselines are weak."], "paper_summary": ["value": "It does X."]]],
+            ["id": "R2", "replyto": "F1", "cdate": 2_100_000, "invitations": ["V/Submission1/-/Official_Review"], "signatures": ["V/Submission1/Reviewer_XyZw"],
+             "content": ["rating": ["value": "4: Clear accept"], "confidence": ["value": 3]]],
+            ["id": "C1", "replyto": "R1", "cdate": 3_000_000, "invitations": ["V/Submission1/-/Official_Comment"], "signatures": ["V/Submission1/Authors"],
+             "content": ["comment": ["value": "We added new baselines."]]],
+            ["id": "C2", "replyto": "C1", "cdate": 4_000_000, "invitations": ["V/Submission1/-/Official_Comment"], "signatures": ["V/Submission1/Reviewer_AbCd"],
+             "content": ["comment": ["value": "Thanks, raising my score."]]],
+        ]]
+        let r = OpenReviewFormat.format(notesJSON: try! JSONSerialization.data(withJSONObject: notes), forumID: "F1")
+        check("OpenReview：标题、评分、审稿数", r?.title == "My Paper" && r?.scores == "3/4" && r?.reviewCount == 2, "\(r?.scores ?? "")")
+        let md = r?.markdown ?? ""
+        check("OpenReview：审稿人、作者回复、讨论按线索排列", md.contains("## 审稿人 AbCd · 评分 3 · 置信度 4") && md.contains("### 回复 · 作者") && md.contains("#### 回复 · 审稿人 AbCd"), md)
+        check("OpenReview：提示审稿意见提交后改过", md.contains("提交后改过"))
+        check("OpenReview：回复排在对应审稿意见下面", (md.range(of: "We added new baselines")?.lowerBound ?? md.endIndex) < (md.range(of: "审稿人 XyZw")?.lowerBound ?? md.startIndex))
+
+        // 迁移网页版数据
+        let fm = FileManager.default
+        let web = fm.temporaryDirectory.appendingPathComponent("paperreader-web-\(UUID().uuidString.prefix(6))")
+        let dst = fm.temporaryDirectory.appendingPathComponent("paperreader-mig-\(UUID().uuidString.prefix(6))")
+        defer { try? fm.removeItem(at: web); try? fm.removeItem(at: dst) }
+        try? fm.createDirectory(at: web.appendingPathComponent("papers/ax_1/analysis"), withIntermediateDirectories: true)
+        try? #"{"order":["ax_1"],"papers":{"ax_1":{"id":"ax_1","title":"Old Paper","url":"https://arxiv.org/abs/1","pdf_url":"https://arxiv.org/pdf/1","tags":["a","b"],"extra":{"k":"v"},"added":123}}}"#.write(to: web.appendingPathComponent("papers.json"), atomically: true, encoding: .utf8)
+        try? "# 旧分析【P3】".write(to: web.appendingPathComponent("papers/ax_1/analysis/method.md"), atomically: true, encoding: .utf8)
+        try? #"{"model":"old-model","provider":"X","usage":{"input":10,"output":5},"chars_in":99,"time":1700000000}"#.write(to: web.appendingPathComponent("papers/ax_1/analysis/method.json"), atomically: true, encoding: .utf8)
+        try? #"[{"role":"user","content":"q","ts":1},{"role":"assistant","content":"a","ts":2,"model":"old-model"}]"#.write(to: web.appendingPathComponent("papers/ax_1/chat.json"), atomically: true, encoding: .utf8)
+        try? "旧笔记".write(to: web.appendingPathComponent("papers/ax_1/notes.md"), atomically: true, encoding: .utf8)
+        try? #"{"read":["method"],"finished":true}"#.write(to: web.appendingPathComponent("papers/ax_1/progress.json"), atomically: true, encoding: .utf8)
+        try? #"{"providers":[{"id":"p1","name":"DS","type":"openai","base_url":"https://api.deepseek.com/v1","api_key":"sk-old"}],"roles":{"strong":{"provider":"p1","model":"deepseek-chat"}},"focus":"旧方向"}"#.write(to: web.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+        let s2 = Store(root: dst)
+        let sec = MemorySecrets()
+        let rep = Migration.importWebData(from: web, store: s2, secrets: sec)
+        check("迁移：论文、分析、服务商数量", rep.papers == 1 && rep.analyses == 1 && rep.providers == 1, "\(rep)")
+        check("迁移：元数据", s2.meta("ax_1")?.tags == ["a", "b"] && s2.meta("ax_1")?.pdfURL == "https://arxiv.org/pdf/1" && s2.meta("ax_1")?.extra["k"] == "v")
+        check("迁移：分析内容和元信息", s2.moduleResult("ax_1", "method")?.text == "# 旧分析【P3】" && s2.moduleResult("ax_1", "method")?.meta.model == "old-model" && s2.moduleResult("ax_1", "method")?.meta.usage.input == 10)
+        check("迁移：问答、笔记、进度", s2.chat("ax_1").count == 2 && s2.readString("ax_1", "notes.md") == "旧笔记" && s2.progress("ax_1").finished)
+        check("迁移：服务商配置和 Key", s2.loadConfig().providers.first?.baseURL == "https://api.deepseek.com/v1" && s2.loadConfig().roles["strong"]?.model == "deepseek-chat" && sec.key(for: "p1") == "sk-old" && s2.loadConfig().focus == "旧方向")
+        let again = Migration.importWebData(from: web, store: s2, secrets: sec)
+        check("重复迁移不会重复导入", again.analyses == 0 && again.providers == 0 && s2.library().order.count == 1)
+
+        // 提示词覆盖
+        let pl = PromptLibrary(store: s2)
+        check("自带提示词可读", pl.text("_system.md").contains("证据优先") && pl.modules().count == 11)
+        let name = "04_method.md"
+        pl.save(name, pl.raw(name).replacingOccurrences(of: "title: 方法深读", with: "title: 方法精读"))
+        check("用户修改的提示词覆盖自带版本", pl.modules().first { $0.id == "method" }?.title == "方法精读" && pl.isCustomized(name))
+        pl.reset(name)
+        check("恢复默认", pl.modules().first { $0.id == "method" }?.title == "方法深读" && !pl.isCustomized(name))
+
+        // 配置向后兼容
+        let old = Data(#"{"providers":[],"focus":"x","roles":{"strong":{"provider":"a","model":"b"}}}"#.utf8)
+        let cfg = lenientDecode(old, default: AppConfig())
+        check("旧版配置缺字段时仍能读取", cfg.focus == "x" && cfg.roles["strong"]?.model == "b" && cfg.maxChars == 160_000 && cfg.modes.count == 3)
+    }
+
+    @MainActor
+    static func Engine_waves(_ eng: Engine) -> [[String]] {
+        let mods = eng.modules()
+        return eng.testWaves(mods.map(\.id).filter { $0 != "realreview" })
+    }
+}
+
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    func inc() { lock.lock(); n += 1; lock.unlock() }
+    var value: Int { lock.lock(); defer { lock.unlock() }; return n }
+}

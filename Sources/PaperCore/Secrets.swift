@@ -1,0 +1,79 @@
+import Foundation
+import Security
+
+/// API Key 的存放处。App 里用系统钥匙串；自测时用内存实现，避免碰真实钥匙串。
+public protocol SecretStore: AnyObject {
+    func key(for providerID: String) -> String
+    func setKey(_ key: String, for providerID: String)
+    func hasKey(for providerID: String) -> Bool
+}
+
+public final class MemorySecrets: SecretStore {
+    private var keys: [String: String]
+    public init(_ keys: [String: String] = [:]) { self.keys = keys }
+    public func key(for id: String) -> String { keys[id] ?? "" }
+    public func setKey(_ key: String, for id: String) { keys[id] = key.isEmpty ? nil : key }
+    public func hasKey(for id: String) -> Bool { !(keys[id] ?? "").isEmpty }
+}
+
+/// 所有服务商的 Key 存在钥匙串的同一个条目里（JSON 字典）。
+/// 这样 App 重新构建后系统只需要你确认一次访问，而不是每个 Key 确认一次。
+/// 读取是懒加载的：只有真正要调用模型或打开设置时才访问钥匙串。
+public final class KeychainSecrets: SecretStore {
+    let service: String
+    let account = "api-keys"
+    private var cache: [String: String]?
+    private let lock = NSLock()
+
+    public init(service: String = "com.wenjune.paperreader") { self.service = service }
+
+    private var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+    }
+
+    private func load() -> [String: String] {
+        if let cache { return cache }
+        var q = query
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        var dict: [String: String] = [:]
+        if SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data,
+           let obj = try? JSONDecoder().decode([String: String].self, from: d) { dict = obj }
+        cache = dict
+        return dict
+    }
+
+    private func save(_ dict: [String: String]) {
+        cache = dict
+        guard let data = try? JSONEncoder().encode(dict) else { return }
+        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            var q = query
+            q[kSecValueData as String] = data
+            q[kSecAttrLabel as String] = "论文带读助手 API Keys"
+            SecItemAdd(q as CFDictionary, nil)
+        }
+    }
+
+    public func key(for id: String) -> String {
+        lock.lock(); defer { lock.unlock() }
+        return load()[id] ?? ""
+    }
+
+    public func setKey(_ key: String, for id: String) {
+        lock.lock(); defer { lock.unlock() }
+        var d = load()
+        d[id] = key.isEmpty ? nil : key
+        save(d)
+    }
+
+    public func hasKey(for id: String) -> Bool { !key(for: id).isEmpty }
+
+    /// 删除整个条目（自测清理用）
+    public func wipe() {
+        lock.lock(); defer { lock.unlock() }
+        SecItemDelete(query as CFDictionary)
+        cache = nil
+    }
+}

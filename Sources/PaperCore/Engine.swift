@@ -1,0 +1,769 @@
+import Combine
+import Foundation
+import PDFKit
+
+public struct OpenReviewPayload: Sendable {
+    public var notesJSON: Data
+    public var pdf: Data?
+    public init(notesJSON: Data, pdf: Data?) {
+        self.notesJSON = notesJSON
+        self.pdf = pdf
+    }
+}
+
+/// 带读流程：获取全文、按依赖编排模块、多审稿人评审、问答、图表提问、多篇对比、批量处理。
+/// 不依赖界面，自测时可以直接驱动。
+@MainActor
+public final class Engine: ObservableObject {
+    public let store: Store
+    public let prompts: PromptLibrary
+    public var secrets: SecretStore
+    public var client: LLMClient
+    public var fetcher: Fetcher
+    public var config: AppConfig { didSet { if config.concurrency != oldValue.concurrency { Task { await limiter.set(config.concurrency) } } } }
+
+    @Published public private(set) var runs: [LiveRun] = []
+    @Published public private(set) var quota: [String: PlanQuota] = [:]
+    private var active: [String: LiveRun] = [:]
+    private let limiter: Limiter
+    private var pagesCache: [(id: String, pages: PaperPages)] = []
+    private var activity: NSObjectProtocol?
+
+    /// 论文的内容变了（全文、分析、聊天记录），界面据此刷新
+    public var onPaperChanged: ((String) -> Void)?
+    public var onRunFinished: ((LiveRun) -> Void)?
+    /// OpenReview 需要过人机验证，由界面层用内置浏览器实现后注入
+    public var openReviewFetch: ((_ forumID: String, _ wantPDF: Bool, _ log: @escaping @MainActor (String) -> Void) async throws -> OpenReviewPayload)?
+    /// 额度等待时间的倍率，自测时调小
+    public var quotaWaitScale: Double = 1
+
+    public init(store: Store = .shared, secrets: SecretStore, client: LLMClient = LLMClient(), fetcher: Fetcher = Fetcher()) {
+        self.store = store
+        self.prompts = PromptLibrary(store: store)
+        self.secrets = secrets
+        self.client = client
+        self.fetcher = fetcher
+        self.config = store.loadConfig()
+        self.limiter = Limiter(config.concurrency)
+    }
+
+    // MARK: 任务管理
+
+    public func activeRun(_ pid: String, _ what: String) -> LiveRun? {
+        guard let r = active["\(pid):\(what)"], r.isActive else { return nil }
+        return r
+    }
+
+    public func activeKeys(_ pid: String) -> [String: LiveRun] {
+        var out: [String: LiveRun] = [:]
+        for (k, r) in active where r.isActive && k.hasPrefix(pid + ":") { out[String(k.dropFirst(pid.count + 1))] = r }
+        return out
+    }
+
+    public func isBusy(_ pid: String) -> Bool { active.contains { $0.value.isActive && $0.key.hasPrefix(pid + ":") } }
+    public var activeCount: Int { runs.filter(\.isActive).count }
+
+    @discardableResult
+    func start(kind: String, pid: String?, module: String? = nil, title: String, key: String?,
+               _ body: @escaping @MainActor (LiveRun) async throws -> Void) -> LiveRun {
+        if let key, let r = active[key], r.isActive { return r }
+        let run = LiveRun(kind: kind, paperID: pid, moduleID: module, title: title)
+        runs.insert(run, at: 0)
+        if runs.count > 60 {
+            // 只保留进行中的任务和最近 40 条已结束的
+            var kept = 0
+            runs = runs.filter { r in
+                if r.isActive { return true }
+                kept += 1
+                return kept <= 40
+            }
+        }
+        if let key { active[key] = run }
+        holdAwake()
+        run.task = Task { @MainActor [weak self] in
+            run.status = .running
+            do {
+                try await body(run)
+                run.finish(Task.isCancelled ? .cancelled : .done)
+            } catch {
+                if Task.isCancelled || error is CancellationError { run.finish(.cancelled) }
+                else { run.finish(.error, error.localizedDescription) }
+            }
+            guard let self else { return }
+            if let key, self.active[key] === run { self.active[key] = nil }
+            self.objectWillChange.send()
+            if let pid { self.onPaperChanged?(pid) }
+            self.onRunFinished?(run)
+            run.releaseBuffers()
+            self.holdAwake()
+        }
+        return run
+    }
+
+    /// 有任务在跑时阻止系统因空闲而睡眠（长时间批量带读时很重要）
+    private func holdAwake() {
+        let busy = runs.contains(where: \.isActive)
+        if busy, activity == nil {
+            activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "论文带读进行中")
+        } else if !busy, let a = activity {
+            ProcessInfo.processInfo.endActivity(a)
+            activity = nil
+        }
+    }
+
+    public func clearFinishedRuns() { runs.removeAll { !$0.isActive } }
+
+    // MARK: 全文
+
+    public func modules() -> [ModuleDef] { prompts.modules() }
+
+    /// 导入 PDF 或文本文件作为论文全文
+    @discardableResult
+    public func ingest(_ pid: String, data: Data, source: String) async throws -> TextInfo {
+        let isPDF = data.prefix(4) == Data("%PDF".utf8)
+        let parsed: (pages: [String], toc: [(title: String, page: Int)]?, title: String?) = try await Task.detached(priority: .userInitiated) {
+            if isPDF {
+                guard let ex = PDFText.extract(data: data) else { throw FetchError.failed("这个 PDF 打不开") }
+                return (ex.pages, ex.toc, ex.title)
+            }
+            return (PDFText.pages(fromText: String(decoding: data, as: UTF8.self)), nil, nil)
+        }.value
+        guard parsed.pages.reduce(0, { $0 + $1.count }) >= 500 else {
+            throw FetchError.failed("几乎没有提取到文本（可能是扫描版 PDF），请换成可以复制文字的 PDF 或文本文件")
+        }
+        let info = PDFText.build(pages: parsed.pages, toc: parsed.toc, source: source, isPDF: isPDF)
+        let dir = store.paperDir(pid)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if isPDF { try data.write(to: store.pdfURL(pid), options: .atomic) }
+        else {
+            try? FileManager.default.removeItem(at: store.pdfURL(pid))
+            store.writeString(pid, "fulltext.txt", parsed.pages.enumerated().map { "[[P\($0.offset + 1)]]\n\($0.element)" }.joined(separator: "\n\n"))
+        }
+        store.saveTextInfo(pid, info)
+        pagesCache.removeAll { $0.id == pid }
+        if let t = parsed.title, let m = store.meta(pid), m.title.hasPrefix("http") || m.title.isEmpty || m.title.lowercased().hasSuffix(".pdf") {
+            store.updateMeta(pid) { $0.title = t }
+        }
+        onPaperChanged?(pid)
+        return info
+    }
+
+    func ensureText(_ pid: String, _ run: LiveRun) async throws {
+        if store.hasText(pid) { return }
+        guard let meta = store.meta(pid) else { throw FetchError.failed("论文不存在") }
+        var errors: [String] = []
+        if let forum = CSVImport.openReviewID(meta.url), let fetch = openReviewFetch {
+            run.addLog("通过内置浏览器从 OpenReview 获取…")
+            do {
+                let payload = try await fetch(forum, true) { [weak run] s in run?.addLog(s) }
+                applyOpenReview(pid, payload, run)
+                if let pdf = payload.pdf {
+                    let info = try await ingest(pid, data: pdf, source: "https://openreview.net/pdf?id=\(forum)")
+                    run.addLog("全文就绪：\(info.nPages) 页")
+                    return
+                }
+                errors.append("OpenReview：没有拿到 PDF")
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                errors.append("OpenReview：\(error.localizedDescription)")
+                run.addLog("OpenReview 获取失败：\(error.localizedDescription)")
+            }
+        }
+        do {
+            let f = fetcher
+            let (data, src) = try await f.fetch(meta) { [weak run] s in Task { @MainActor in run?.addLog(s) } }
+            run.addLog("解析 PDF…")
+            let info = try await ingest(pid, data: data, source: src)
+            run.addLog("全文就绪：\(info.nPages) 页，\(info.nChars) 字符")
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            errors.append(error.localizedDescription)
+            throw FetchError.failed(errors.joined(separator: "；"))
+        }
+    }
+
+    @discardableResult
+    public func fetchText(_ pid: String) -> LiveRun {
+        start(kind: "fetch", pid: pid, title: "获取全文", key: "\(pid):fetch") { [unowned self] run in
+            try await self.ensureText(pid, run)
+        }
+    }
+
+    // MARK: OpenReview
+
+    func applyOpenReview(_ pid: String, _ payload: OpenReviewPayload, _ run: LiveRun) {
+        guard let meta = store.meta(pid), let forum = CSVImport.openReviewID(meta.url),
+              let r = OpenReviewFormat.format(notesJSON: payload.notesJSON, forumID: forum) else { return }
+        let old = store.readString(pid, "reviews.md")
+        if old.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || old.hasPrefix("# OpenReview 审稿记录") {
+            if r.reviewCount > 0 { store.writeString(pid, "reviews.md", r.markdown) }
+            run.addLog(r.reviewCount > 0 ? "已获取 \(r.reviewCount) 份审稿意见" : "这篇论文目前没有公开的审稿意见")
+        } else {
+            run.addLog("已有手动粘贴的审稿内容，没有覆盖")
+        }
+        store.updateMeta(pid) { m in
+            if let s = r.scores { m.score = s }
+            if let t = r.title, m.title.hasPrefix("http") || m.title.isEmpty { m.title = t }
+        }
+    }
+
+    /// 只获取审稿意见和评分（不下载 PDF）
+    @discardableResult
+    public func fetchReviews(_ pid: String) -> LiveRun {
+        start(kind: "openreview", pid: pid, title: "获取 OpenReview 审稿", key: "\(pid):openreview") { [unowned self] run in
+            guard let meta = self.store.meta(pid), let forum = CSVImport.openReviewID(meta.url) else {
+                throw FetchError.failed("这篇论文的链接不是 OpenReview 地址")
+            }
+            guard let fetch = self.openReviewFetch else { throw FetchError.failed("当前环境不支持内置浏览器") }
+            let payload = try await fetch(forum, false) { [weak run] s in run?.addLog(s) }
+            self.applyOpenReview(pid, payload, run)
+        }
+    }
+
+    // MARK: 上下文拼装
+
+    /// 全文超过字符预算时：优先保留本模块关注的章节，其余章节按比例各保留开头一段
+    public static func paperContext(_ info: TextInfo, focus: [String], budget: Int) -> (text: String, truncated: Bool) {
+        let wantRefs = focus.contains("references")
+        let use = info.sections.filter { $0.kind != "references" || wantRefs }
+        let sizes = use.map { $0.kind == "references" ? min($0.text.count, 8000) : $0.text.count }
+        let total = sizes.reduce(0, +)
+        var allow = sizes
+        if total > budget {
+            let all = focus.contains("all")
+            let prio = use.indices.filter { all || focus.contains(use[$0].kind) || ["abstract", "front", "body"].contains(use[$0].kind) }
+            let rest = use.indices.filter { !prio.contains($0) }
+            let prioTotal = prio.reduce(0) { $0 + sizes[$1] }
+            var left = budget - prioTotal
+            if Double(prioTotal) > Double(budget) * 0.85 {
+                let ratio = Double(budget) * 0.85 / Double(max(1, prioTotal))
+                for i in prio { allow[i] = Int(Double(sizes[i]) * ratio) }
+                left = budget - prio.reduce(0) { $0 + allow[$1] }
+            }
+            let restTotal = rest.reduce(0) { $0 + sizes[$1] }
+            for i in rest { allow[i] = restTotal > 0 ? max(600, Int(Double(sizes[i]) * Double(left) / Double(restTotal))) : 0 }
+        }
+        var parts: [String] = []
+        for (i, s) in use.enumerated() {
+            let body = allow[i] < s.text.count ? String(s.text.prefix(allow[i])) + "\n……[本节已截断，原文约 \(s.text.count) 字符]" : s.text
+            parts.append("<<§ \(s.title)（\(s.kind)，第 \(s.page) 页起）>>\n\(body)")
+        }
+        return (parts.joined(separator: "\n\n"), total > budget)
+    }
+
+    static func metaBlock(_ m: PaperMeta) -> String {
+        var lines = ["标题：\(m.title)"]
+        if !m.venue.isEmpty { lines.append("来源：\(m.venue)") }
+        if !m.score.isEmpty { lines.append("评分：\(m.score)") }
+        if !m.url.isEmpty { lines.append("链接：\(m.url)") }
+        if !m.tags.isEmpty { lines.append("标签：" + m.tags.joined(separator: "、")) }
+        if !m.note.isEmpty { lines.append("研究者备注：\(m.note)") }
+        for (k, v) in m.extra.sorted(by: { $0.key < $1.key }) { lines.append("\(k)：\(v)") }
+        return lines.joined(separator: "\n")
+    }
+
+    struct Context {
+        var parts: [String]
+        var truncated: Bool
+        var images: [Data]
+    }
+
+    func context(_ pid: String, _ m: ModuleDef, withDeps: Bool = true) throws -> Context {
+        guard let meta = store.meta(pid) else { throw FetchError.failed("论文不存在") }
+        guard let info = store.textInfo(pid) else { throw FetchError.failed("还没有全文：请先获取全文或拖入 PDF") }
+        let (paper, truncated) = Engine.paperContext(info, focus: m.focus, budget: config.maxChars)
+        var parts = ["<论文信息>\n\(Engine.metaBlock(meta))\n</论文信息>", "<论文全文>\n\(paper)\n</论文全文>"]
+        if withDeps {
+            let all = Dictionary(uniqueKeysWithValues: modules().map { ($0.id, $0) })
+            let deps = m.deps.compactMap { d -> String? in
+                guard let r = store.moduleResult(pid, d) else { return nil }
+                return "### 【\(all[d]?.title ?? d)】\n\(r.text.prefix(14000))"
+            }
+            if !deps.isEmpty { parts.append("<前序带读结果（供参考，需对照原文核实）>\n" + deps.joined(separator: "\n\n") + "\n</前序带读结果>") }
+        }
+        if m.needsReviews {
+            let reviews = store.readString(pid, "reviews.md").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !reviews.isEmpty else { throw FetchError.failed("请先在「真实审稿」里获取或粘贴 OpenReview 的审稿意见") }
+            parts.append("<真实审稿意见>\n\(reviews.prefix(80000))\n</真实审稿意见>")
+        }
+        var images: [Data] = []
+        if config.attachPageImages, !m.pageImages.isEmpty, info.isPDF { images = pageImages(pid, info, kind: m.pageImages) }
+        if !images.isEmpty { parts.append("（另附了 \(images.count) 张相关章节的页面截图。表格和图里的数字以截图为准。）") }
+        return Context(parts: parts, truncated: truncated, images: images)
+    }
+
+    /// 正文里某类章节（例如实验）所在的页面截图，不含附录
+    func pageImages(_ pid: String, _ info: TextInfo, kind: String) -> [Data] {
+        guard let doc = PDFDocument(url: store.pdfURL(pid)) else { return [] }
+        let body = Array(info.sections.prefix { $0.kind != "references" })
+        var pages: [Int] = []
+        for (i, s) in body.enumerated() where s.kind == kind {
+            let end = i + 1 < body.count ? body[i + 1].page : min(info.nPages, s.page + 3)
+            for p in s.page...max(s.page, end) where !pages.contains(p) { pages.append(p) }
+        }
+        return pages.prefix(max(1, config.maxPageImages)).compactMap { p in
+            doc.page(at: p - 1).flatMap { PDFText.pageJPEG($0, maxDim: 1400, quality: 0.72) }
+        }
+    }
+
+    func taskPrompt(_ m: ModuleDef, body: String? = nil, title: String) -> String {
+        let b = (body ?? m.body).replacingOccurrences(of: "{{focus}}", with: config.focus).replacingOccurrences(of: "{{title}}", with: title)
+        return "<任务：\(m.title)>\n\(b)\n</任务>"
+    }
+
+    // MARK: 模型调用
+
+    func backupRole(for rc: RoleConfig) -> RoleConfig? {
+        guard let b = config.roles["backup"], !b.model.isEmpty, config.provider(b.provider) != nil,
+              b.provider != rc.provider || b.model != rc.model else { return nil }
+        return b
+    }
+
+    struct Call {
+        var result: LLMResult
+        var provider: Provider
+        var role: RoleConfig
+    }
+
+    /// 调用模型。失败时：配置了备用模型就切过去；MiniMax 订阅额度用尽且没有备用模型时，等到额度重置后自动继续。
+    func call(_ run: LiveRun, role: String, messages: [LLMMessage], onEvent: (@Sendable (LLMEvent) -> Void)? = nil) async throws -> Call {
+        let primary = config.role(role)
+        do {
+            return try await callOnce(run, primary, messages, onEvent: onEvent, allowWait: backupRole(for: primary) == nil)
+        } catch let e as LLMError {
+            if Task.isCancelled { throw CancellationError() }
+            guard let backup = backupRole(for: primary) else { throw e }
+            run.addLog("主模型失败（\(e.localizedDescription)），改用备用模型")
+            if onEvent == nil { run.resetLive() }
+            return try await callOnce(run, backup, messages, onEvent: onEvent, allowWait: true)
+        }
+    }
+
+    func callOnce(_ run: LiveRun, _ rc: RoleConfig, _ messages: [LLMMessage], onEvent: (@Sendable (LLMEvent) -> Void)?, allowWait: Bool) async throws -> Call {
+        guard let prov = config.provider(rc.provider), !rc.model.isEmpty else {
+            throw LLMError.config("还没有配置模型：请在设置里添加服务商并选择主力模型")
+        }
+        run.model = "\(prov.name) / \(rc.model)"
+        let key = secrets.key(for: prov.id)
+        var req = LLMRequest(provider: prov, apiKey: key, model: rc.model, messages: messages,
+                             temperature: rc.temperature, maxTokens: rc.maxTokens, effort: rc.effort)
+        // 订阅套餐遇到限流时，先查额度再决定怎么等，不在客户端里盲目重试
+        let planAware = allowWait && config.waitForQuota && prov.isMiniMax
+        if planAware { req.maxRetries = 1 }
+        let cb: @Sendable (LLMEvent) -> Void = onEvent ?? { [weak run] ev in run?.feed(ev) }
+        var rateRetries = 0
+        while true {
+            await limiter.acquire()
+            if Task.isCancelled { await limiter.release(); throw CancellationError() }
+            run.addLog("生成中…")
+            do {
+                let res = try await client.stream(req, onEvent: cb)
+                await limiter.release()
+                run.flush()
+                return Call(result: res, provider: prov, role: rc)
+            } catch {
+                await limiter.release()
+                if Task.isCancelled { throw CancellationError() }
+                guard planAware, let e = error as? LLMError, e.isRateOrQuota else { throw error }
+                let q = try? await PlanQuota.fetch(provider: prov, apiKey: key, session: client.session)
+                if let q { quota[prov.id] = q }
+                var wait: Double
+                if let until = q?.exhaustedUntil(model: rc.model) {
+                    wait = max(2, until.timeIntervalSinceNow + 20)
+                    guard wait < 8 * 86400 else { throw error }
+                    let f = DateFormatter()
+                    f.dateFormat = "M 月 d 日 HH:mm"
+                    run.addLog("MiniMax 订阅额度已用尽，等到 \(f.string(from: until)) 额度重置后自动继续")
+                    run.waitingUntil = until
+                } else {
+                    // 额度还有，只是临时限流
+                    guard rateRetries < 3 else { throw error }
+                    rateRetries += 1
+                    wait = Double(15 * rateRetries)
+                    run.addLog("服务端限流，\(Int(wait)) 秒后重试…")
+                }
+                try await Task.sleep(nanoseconds: UInt64(wait * quotaWaitScale * 1e9))
+                run.waitingUntil = nil
+                if onEvent == nil { run.resetLive() }
+            }
+        }
+    }
+
+    /// 带图片的调用：模型不支持图像输入时，去掉图片重试
+    func callStrippingImages(_ run: LiveRun, role: String, messages: [LLMMessage]) async throws -> Call {
+        guard messages.contains(where: { !$0.images.isEmpty }) else { return try await call(run, role: role, messages: messages) }
+        do { return try await call(run, role: role, messages: messages) } catch let e as LLMError {
+            guard case let .http(code, _) = e, [400, 404, 415, 422].contains(code) else { throw e }
+            run.addLog("当前模型不接受图像输入，改为只用文字")
+            run.resetLive()
+            return try await call(run, role: role, messages: messages.map { LLMMessage(role: $0.role, text: $0.text) })
+        }
+    }
+
+    @discardableResult
+    public func refreshQuota(_ providerID: String) async -> PlanQuota? {
+        guard let p = config.provider(providerID), p.isMiniMax else { return nil }
+        let key = secrets.key(for: p.id)
+        guard !key.isEmpty, let q = try? await PlanQuota.fetch(provider: p, apiKey: key, session: client.session) else { return nil }
+        quota[p.id] = q
+        return q
+    }
+
+    // MARK: 单个模块
+
+    static let cutNote = "\n\n> 注意：输出达到长度上限被截断了。可以在设置里调大这个模型的 max_tokens，然后重新生成。"
+
+    func execModule(_ run: LiveRun, _ pid: String, _ m: ModuleDef, roleOverride: String?) async throws {
+        let title = store.meta(pid)?.title ?? ""
+        let role = roleOverride ?? config.moduleRoles[m.id] ?? m.role
+        let t0 = Date()
+        if m.id == "review", config.reviewStyle == "panel" {
+            try await execPanel(run, pid, m, role: role, t0: t0)
+            return
+        }
+        let ctx = try context(pid, m)
+        if ctx.truncated { run.addLog("全文超过字符预算，已按本模块关注的章节截取") }
+        let user = (ctx.parts + [taskPrompt(m, title: title)]).joined(separator: "\n\n")
+        let c = try await callStrippingImages(run, role: role, messages: [LLMMessage(role: "system", text: prompts.text("_system.md")),
+                                                                         LLMMessage(role: "user", text: user, images: ctx.images)])
+        try Task.checkCancellation()
+        var text = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw LLMError.empty }
+        if c.result.cut { text += Engine.cutNote }
+        var meta = ModuleMeta()
+        meta.model = c.role.model
+        meta.provider = c.provider.name
+        meta.role = role
+        meta.time = Date().timeIntervalSince1970
+        meta.seconds = (Date().timeIntervalSince(t0) * 10).rounded() / 10
+        meta.usage = c.result.usage
+        meta.truncated = ctx.truncated
+        meta.outputCut = c.result.cut
+        meta.charsIn = user.count
+        meta.think = String(c.result.thinking.suffix(20000))
+        store.saveModule(pid, m.id, text: text, meta: meta)
+        if m.id == "overview" { saveSummary(pid, text) }
+    }
+
+    /// 从"速览"里摘出一句话总结，显示在论文列表里
+    func saveSummary(_ pid: String, _ overview: String) {
+        guard let g = Rx(#"##\s*一句话看懂\s*\n+([^\n#][^\n]*)"#).groups(overview), let line = g[1] else { return }
+        let clean = CiteParser.citeRx.replace(line, "").replacingOccurrences(of: "**", with: "").trimmingCharacters(in: .whitespaces)
+        if !clean.isEmpty { store.writeString(pid, "summary.txt", clean) }
+    }
+
+    static let panel: [(file: String, name: String, focus: String)] = [
+        ("_panel_r1.md", "审稿人 A", "方法与技术正确性"),
+        ("_panel_r2.md", "审稿人 B", "实验设计与证据强度"),
+        ("_panel_r3.md", "审稿人 C", "创新性与应用价值"),
+    ]
+
+    func panelReviewer(_ i: Int, _ run: LiveRun, role: String, system: String, base: String, board: PanelBoard) async throws -> Call {
+        let user = base + "\n\n<任务：独立审稿>\n" + prompts.text(Engine.panel[i].file) + "\n</任务>"
+        let msgs = [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user)]
+        return try await call(run, role: role, messages: msgs) { [weak run] ev in
+            if case let .text(t) = ev { run?.replaceLive(board.append(i, t)) }
+        }
+    }
+
+    /// 三位侧重点不同的审稿人并行审稿，再由 AC 对照原文汇总裁决
+    func execPanel(_ run: LiveRun, _ pid: String, _ m: ModuleDef, role: String, t0: Date) async throws {
+        let ctx = try context(pid, m)
+        let system = prompts.text("_system.md")
+        let base = ctx.parts.joined(separator: "\n\n")
+        let board = PanelBoard(Engine.panel.map { "## \($0.name)（\($0.focus)）" })
+        run.addLog("三位审稿人并行审稿中…")
+
+        async let a = panelReviewer(0, run, role: role, system: system, base: base, board: board)
+        async let b = panelReviewer(1, run, role: role, system: system, base: base, board: board)
+        async let c = panelReviewer(2, run, role: role, system: system, base: base, board: board)
+        let calls = try await [a, b, c]
+        try Task.checkCancellation()
+        let reviews = calls.enumerated().map { i, c in
+            "## \(Engine.panel[i].name)（\(Engine.panel[i].focus)）\n\n" + c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.joined(separator: "\n\n")
+        guard calls.allSatisfy({ !$0.result.text.trimmingCharacters(in: .whitespaces).isEmpty }) else { throw LLMError.empty }
+
+        run.addLog("AC 汇总中…")
+        let head = "# 三位审稿人的意见\n\n\(reviews)\n\n---\n\n# AC 汇总\n\n"
+        run.resetLive()
+        run.replaceLive(head)
+        let acUser = base + "\n\n<三位审稿人的意见>\n\(reviews)\n</三位审稿人的意见>\n\n<任务：AC 汇总>\n" + prompts.text("_panel_ac.md") + "\n</任务>"
+        let ac = try await call(run, role: role, messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: acUser)])
+        try Task.checkCancellation()
+        var text = head + ac.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ac.result.cut || calls.contains(where: \.result.cut) { text += Engine.cutNote }
+        var meta = ModuleMeta()
+        meta.model = ac.role.model
+        meta.provider = ac.provider.name
+        meta.role = role
+        meta.time = Date().timeIntervalSince1970
+        meta.seconds = (Date().timeIntervalSince(t0) * 10).rounded() / 10
+        let all = calls + [ac]
+        meta.usage = Usage(input: all.reduce(0) { $0 + $1.result.usage.input }, output: all.reduce(0) { $0 + $1.result.usage.output })
+        meta.truncated = ctx.truncated
+        meta.charsIn = base.count * 4
+        meta.style = "panel"
+        store.saveModule(pid, m.id, text: text, meta: meta)
+    }
+
+    @discardableResult
+    public func runModule(_ pid: String, _ mid: String, roleOverride: String? = nil) -> LiveRun {
+        guard let m = modules().first(where: { $0.id == mid }) else {
+            return start(kind: "module", pid: pid, module: mid, title: mid, key: nil) { _ in throw FetchError.failed("未知模块 \(mid)") }
+        }
+        return start(kind: "module", pid: pid, module: mid, title: m.title, key: "\(pid):\(mid)") { [unowned self] run in
+            try await self.execModule(run, pid, m, roleOverride: roleOverride)
+        }
+    }
+
+    // MARK: 一键带读与批量
+
+    /// 把选中的模块按依赖关系分成几批，同一批内可以并行
+    static func waves(_ selected: [String], _ mods: [ModuleDef]) -> [[String]] {
+        let deps = Dictionary(uniqueKeysWithValues: mods.map { ($0.id, $0.deps) })
+        var done = Set<String>(), order: [[String]] = []
+        var pending = mods.map(\.id).filter(selected.contains)
+        while !pending.isEmpty {
+            var wave = pending.filter { id in (deps[id] ?? []).allSatisfy { done.contains($0) || !selected.contains($0) } }
+            if wave.isEmpty { wave = [pending[0]] }
+            order.append(wave)
+            done.formUnion(wave)
+            pending.removeAll(where: wave.contains)
+        }
+        return order
+    }
+
+    public func testWaves(_ selected: [String]) -> [[String]] { Engine.waves(selected, modules()) }
+
+    /// 某种阅读模式下，这篇论文还需要生成哪些模块
+    public func pendingModules(_ pid: String, modeID: String?, force: Bool = false, only: [String]? = nil) -> [String] {
+        let mods = modules()
+        let hasReviews = !store.readString(pid, "reviews.md").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let wanted = Set(only ?? config.mode(modeID ?? config.defaultMode).modules)
+        let done = force ? [] : store.doneModules(pid)
+        return mods.filter { wanted.contains($0.id) && (hasReviews || !$0.needsReviews) && !done.contains($0.id) }.map(\.id)
+    }
+
+    @discardableResult
+    public func runPipeline(_ pid: String, modeID: String? = nil, force: Bool = false, only: [String]? = nil) -> LiveRun {
+        start(kind: "pipeline", pid: pid, title: "一键带读", key: "\(pid):pipeline") { [unowned self] run in
+            try await self.ensureText(pid, run)
+            let mods = self.modules()
+            let sel = self.pendingModules(pid, modeID: modeID, force: force, only: only)
+            run.total = sel.count
+            var failed = Set<String>()
+            for wave in Engine.waves(sel, mods) {
+                try Task.checkCancellation()
+                let depsOf = Dictionary(uniqueKeysWithValues: mods.map { ($0.id, $0.deps) })
+                let runnable = wave.filter { id in !(depsOf[id] ?? []).contains(where: failed.contains) }
+                failed.formUnion(Set(wave).subtracting(runnable))
+                let kids = runnable.map { self.runModule(pid, $0) }
+                run.children += kids
+                for k in kids {
+                    await k.task?.value
+                    run.done += 1
+                    if k.status != .done, let id = k.moduleID {
+                        failed.insert(id)
+                        if !k.error.isEmpty { run.addLog("「\(k.title)」失败：\(k.error)") }
+                    }
+                }
+            }
+            try Task.checkCancellation()
+            if !failed.isEmpty {
+                let names = mods.filter { failed.contains($0.id) }.map(\.title).joined(separator: "、")
+                throw FetchError.failed("部分模块没有完成：\(names)" + (run.log.last.map { "\n\($0)" } ?? ""))
+            }
+        }
+    }
+
+    @discardableResult
+    public func runBatch(_ pids: [String], fetchOnly: Bool = false, modeID: String? = nil) -> LiveRun {
+        let title = (fetchOnly ? "批量获取全文" : "批量带读") + "（\(pids.count) 篇）"
+        return start(kind: "batch", pid: nil, title: title, key: nil) { [unowned self] run in
+            run.total = pids.count
+            var bad: [String] = []
+            for pid in pids {
+                try Task.checkCancellation()
+                let name = String((self.store.meta(pid)?.title ?? pid).prefix(50))
+                if fetchOnly, self.store.hasText(pid) { run.done += 1; continue }
+                run.addLog("[\(run.done + 1)/\(pids.count)] \(name)")
+                let sub = fetchOnly ? self.fetchText(pid) : self.runPipeline(pid, modeID: modeID)
+                run.children.append(sub)
+                await sub.task?.value
+                run.done += 1
+                if sub.status == .error { bad.append("\(name)：\(sub.error.split(separator: "\n").first ?? "")") }
+                if sub.status == .cancelled, Task.isCancelled { throw CancellationError() }
+            }
+            if !bad.isEmpty { throw FetchError.failed("\(bad.count) 篇没有完成：\n" + bad.joined(separator: "\n")) }
+        }
+    }
+
+    /// 批量带读前的粗略估算：要调用多少次模型、大约多少输入 token
+    public func estimate(_ pids: [String], modeID: String?) -> (calls: Int, inputTokens: Int) {
+        var calls = 0, chars = 0
+        for pid in pids {
+            let n = pendingModules(pid, modeID: modeID).count
+            let mult = config.reviewStyle == "panel" && pendingModules(pid, modeID: modeID).contains("review") ? 3 : 0
+            let size = min(store.textInfo(pid)?.nChars ?? 90_000, config.maxChars)
+            calls += n + mult
+            chars += (n + mult) * (size + 6000)
+        }
+        return (calls, chars * 10 / 35)
+    }
+
+    // MARK: 问答与图表提问
+
+    @discardableResult
+    public func chat(_ pid: String, message: String, quote: String = "", image: Data? = nil, page: Int? = nil) -> LiveRun {
+        start(kind: "chat", pid: pid, title: image == nil ? "问答" : "图表讲解", key: "\(pid):chat") { [unowned self] run in
+            guard let meta = self.store.meta(pid), let info = self.store.textInfo(pid) else { throw FetchError.failed("还没有全文") }
+            let (paper, _) = Engine.paperContext(info, focus: ["all"], budget: self.config.maxChars)
+            var ctx = ["<论文信息>\n\(Engine.metaBlock(meta))\n</论文信息>", "<论文全文>\n\(paper)\n</论文全文>"]
+            let notes = self.modules().compactMap { m -> String? in
+                self.store.moduleResult(pid, m.id).map { "### 【\(m.title)】\n\($0.text.prefix(6000))" }
+            }
+            if !notes.isEmpty { ctx.append("<已有带读分析>\n" + notes.joined(separator: "\n\n") + "\n</已有带读分析>") }
+            let reviews = self.store.readString(pid, "reviews.md").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !reviews.isEmpty { ctx.append("<真实审稿意见>\n\(reviews.prefix(30000))\n</真实审稿意见>") }
+
+            var hist = self.store.chat(pid)
+            var msgs = [LLMMessage(role: "system", text: self.prompts.text("_system.md") + "\n\n" + self.prompts.text("_chat.md")),
+                        LLMMessage(role: "user", text: ctx.joined(separator: "\n\n") + "\n\n以上是本次答疑的背景材料。"),
+                        LLMMessage(role: "assistant", text: "好的，我已读完全文和已有分析，请提问。")]
+            for h in hist.suffix(12) { msgs.append(LLMMessage(role: h.role, text: h.content)) }
+
+            var q = message
+            if !quote.isEmpty { q = "引用：\n> " + quote.replacingOccurrences(of: "\n", with: "\n> ") + "\n\n" + message }
+            var sent = q
+            var imagePath: String?
+            if let image, let page {
+                let name = "figures/\(Int(Date().timeIntervalSince1970 * 1000)).png"
+                self.store.write(image, to: self.store.paperDir(pid).appendingPathComponent(name))
+                imagePath = name
+                let pageText = self.pages(for: pid)?.raw[safe: page - 1] ?? ""
+                sent = self.prompts.text("_figure.md").replacingOccurrences(of: "{{page}}", with: "\(page)")
+                    + "\n\n<第 \(page) 页的文字>\n[[P\(page)]]\n\(pageText.prefix(12000))\n</第 \(page) 页的文字>\n\n研究者的问题：\(message.isEmpty ? "请讲解这块区域。" : message)"
+                if q.isEmpty { q = "请讲解第 \(page) 页框选的这块区域。" }
+            }
+            msgs.append(LLMMessage(role: "user", text: sent, images: image.map { [$0] } ?? []))
+            let c = try await self.callStrippingImages(run, role: image == nil ? "chat" : "vision", messages: msgs)
+            try Task.checkCancellation()
+            var answer = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !answer.isEmpty else { throw LLMError.empty }
+            if c.result.cut { answer += Engine.cutNote }
+            hist.append(ChatMsg(role: "user", content: q, image: imagePath, page: page))
+            hist.append(ChatMsg(role: "assistant", content: answer, model: c.role.model))
+            self.store.saveChat(pid, hist)
+        }
+    }
+
+    // MARK: 多篇对比
+
+    @discardableResult
+    public func compare(_ pids: [String], question: String) -> LiveRun {
+        start(kind: "compare", pid: nil, title: "多篇对比（\(pids.count) 篇）", key: nil) { [unowned self] run in
+            for pid in pids where self.store.moduleResult(pid, "profile") == nil {
+                run.addLog("先为《\((self.store.meta(pid)?.title ?? pid).prefix(40))》生成论文档案…")
+                let sub = self.runPipeline(pid, only: ["profile"])
+                run.children.append(sub)
+                await sub.task?.value
+                guard sub.status == .done else { throw FetchError.failed("生成论文档案失败：\(sub.error)") }
+            }
+            var blocks: [String] = []
+            for (i, pid) in pids.enumerated() {
+                var b = ["## [论文\(i + 1)] \(self.store.meta(pid)?.title ?? pid)", String(self.store.moduleResult(pid, "profile")?.text.prefix(12000) ?? "")]
+                for (mid, cap) in [("weaknesses", 3000), ("review", 2500)] {
+                    if let r = self.store.moduleResult(pid, mid) { b.append("### \(mid) 摘要\n\(r.text.prefix(cap))") }
+                }
+                blocks.append(b.joined(separator: "\n\n"))
+            }
+            let body = self.prompts.text("_compare.md").replacingOccurrences(of: "{{focus}}", with: self.config.focus)
+                .replacingOccurrences(of: "{{question}}", with: question.trimmingCharacters(in: .whitespaces).isEmpty ? "" : "研究者的额外问题：\(question)")
+            let msgs = [LLMMessage(role: "system", text: self.prompts.text("_system.md")),
+                        LLMMessage(role: "user", text: blocks.joined(separator: "\n\n") + "\n\n<任务>\n\(body)\n</任务>")]
+            let c = try await self.call(run, role: "strong", messages: msgs)
+            try Task.checkCancellation()
+            let f = DateFormatter()
+            f.dateFormat = "yyyyMMdd-HHmmss"
+            self.store.saveCompare(Store.CompareRecord(id: f.string(from: Date()), pids: pids, titles: pids.map { self.store.meta($0)?.title ?? $0 },
+                                                       question: question, model: c.role.model, time: Date().timeIntervalSince1970,
+                                                       text: c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+    }
+
+    // MARK: 引文核验用的页面文本
+
+    /// 只缓存最近两篇，避免占内存
+    public func pages(for pid: String) -> PaperPages? {
+        if let hit = pagesCache.first(where: { $0.id == pid }) { return hit.pages }
+        var pp: PaperPages?
+        if FileManager.default.fileExists(atPath: store.pdfURL(pid).path) {
+            pp = PaperPages(pdf: store.pdfURL(pid))
+        } else {
+            let full = store.readString(pid, "fulltext.txt")
+            if !full.isEmpty { pp = PaperPages(pages: PDFText.pages(fromText: full)) }
+        }
+        guard let pp else { return nil }
+        pagesCache.insert((pid, pp), at: 0)
+        if pagesCache.count > 2 { pagesCache.removeLast() }
+        return pp
+    }
+
+    // MARK: 导出
+
+    public func exportMarkdown(_ pid: String) -> String {
+        guard let meta = store.meta(pid) else { return "" }
+        var out = ["# \(meta.title)\n"]
+        if !meta.url.isEmpty { out.append("链接：\(meta.url)\n") }
+        out.append("```\n\(Engine.metaBlock(meta))\n```\n")
+        for m in modules() {
+            if let r = store.moduleResult(pid, m.id) { out.append("\n---\n\n# \(m.title)\n\n> 模型：\(r.meta.model)\n\n\(r.text)\n") }
+        }
+        let notes = store.readString(pid, "notes.md").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !notes.isEmpty { out.append("\n---\n\n# 我的笔记\n\n\(notes)\n") }
+        let chat = store.chat(pid)
+        if !chat.isEmpty {
+            out.append("\n---\n\n# 问答记录\n")
+            for h in chat { out.append("\n**\(h.role == "user" ? "我" : "导师")：**\n\n\(h.content)\n") }
+        }
+        return out.joined(separator: "\n")
+    }
+
+    /// 导出到数据目录的 exports/<时间> 下，返回目录
+    public func exportAll(_ pids: [String]) -> (dir: URL, count: Int) {
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        let dir = store.exportsDir.appendingPathComponent(f.string(from: Date()))
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var n = 0
+        for pid in pids where !store.doneModules(pid).isEmpty {
+            let name = Rx(#"[\\/:*?"<>|]"#).replace(store.meta(pid)?.title ?? pid, "_").prefix(80)
+            try? exportMarkdown(pid).write(to: dir.appendingPathComponent("\(name).md"), atomically: true, encoding: .utf8)
+            n += 1
+        }
+        return (dir, n)
+    }
+}
+
+/// 多审稿人并行输出时，把三路文本拼成一份实时显示
+final class PanelBoard: @unchecked Sendable {
+    private let lock = NSLock()
+    private let heads: [String]
+    private var texts: [String]
+
+    init(_ heads: [String]) {
+        self.heads = heads
+        texts = Array(repeating: "", count: heads.count)
+    }
+
+    func append(_ i: Int, _ t: String) -> String {
+        lock.lock(); defer { lock.unlock() }
+        texts[i] += t
+        return zip(heads, texts).map { "\($0)\n\n\($1.isEmpty ? "（等待中…）" : $1)" }.joined(separator: "\n\n")
+    }
+}
+
+extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
+}
