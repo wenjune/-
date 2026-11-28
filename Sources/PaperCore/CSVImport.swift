@@ -6,9 +6,11 @@ public enum CSVImport {
         ("title", ["title", "标题", "论文", "论文标题", "题目", "name", "paper"]),
         ("url", ["url", "link", "链接", "地址", "openreview", "arxiv", "论文链接", "网址", "forum"]),
         ("pdf_url", ["pdf", "pdf_url", "pdf链接", "pdf地址"]),
-        ("tags", ["tags", "tag", "标签", "分组", "精选分组", "方向", "类别", "category", "group"]),
-        ("note", ["note", "notes", "备注", "说明", "内容", "tldr", "简介", "摘要", "abstract"]),
-        ("venue", ["venue", "会议", "来源", "期刊", "conference"]),
+        ("tags", ["tags", "tag", "标签", "分组", "精选分组", "方向", "类别", "category", "group", "manual tags"]),
+        ("note", ["note", "备注", "说明", "内容", "tldr", "简介", "摘要", "abstract", "abstract note", "notes"]),
+        ("venue", ["venue", "会议", "来源", "期刊", "conference", "publication title", "journal"]),
+        ("file", ["file", "文件", "本地文件", "file attachments", "attachments"]),
+        ("field", ["field", "学科", "学科版本", "discipline"]),
         ("score", ["score", "分数", "当前分数", "评分", "rating"]),
     ]
 
@@ -109,6 +111,10 @@ public enum CSVImport {
                 .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
             m.note = get("note")
             m.venue = get("venue")
+            // Zotero 的附件列可能有多个路径，用分号隔开，取第一个 PDF
+            if let f = get("file").split(separator: ";").map({ $0.trimmingCharacters(in: .whitespaces) }).first(where: { $0.lowercased().hasSuffix(".pdf") }) { m.localFile = f }
+            let fld = get("field").lowercased()
+            if fld.contains("传播") || fld.contains("comm") || fld.contains("新闻") { m.field = "comm" } else if fld.contains("计算机") || fld == "cs" { m.field = "cs" }
             m.score = get("score")
             if let header {
                 for (i, h) in header.enumerated() where !col.values.contains(i) && i < r.count {
@@ -134,5 +140,92 @@ public enum CSVImport {
             out.append(m)
         }
         return out
+    }
+}
+
+// MARK: - 知网等文献库的导出格式
+
+/// 解析从知网（CNKI）、万方、Zotero 等导出的题录文本。支持 EndNote（%T）、RefWorks（T1）、NoteExpress（{Title}:）
+/// 三种标签格式，以及 GB/T 7714 参考文献格式（[1]作者.标题[J].刊名,年,卷(期):页码.）。
+public enum CitationImport {
+    static let gbRx = Rx(#"^\s*(?:\[\d+\]|\d+[\.、])?\s*(.+?)\.\s*(.+?)\[(J|D|C|M|N|R|EB/OL|J/OL)\]\s*[\./]?\s*(.*)$"#)
+
+    public static func looksLikeCitations(_ text: String) -> Bool {
+        Rx(#"(?m)^\s*(%T |T1 |\{Title\}:|TI  - )"#).test(text) || text.split(whereSeparator: \.isNewline).contains { gbRx.test(String($0)) }
+    }
+
+    public static func parse(_ text: String, field: String?) -> [PaperMeta] {
+        var out: [PaperMeta] = []
+        var cur: [String: [String]] = [:]
+        func flush() {
+            defer { cur = [:] }
+            guard let title = cur["title"]?.first, !title.isEmpty else { return }
+            let url = cur["url"]?.first ?? ""
+            var m = PaperMeta(id: CSVImport.paperID(title: title, url: url), title: title)
+            m.url = url
+            m.pdfURL = CSVImport.derivePDFURL(url)
+            m.venue = [cur["journal"]?.first, cur["year"]?.first].compactMap { $0 }.joined(separator: " ")
+            m.tags = Array((cur["keyword"] ?? []).flatMap { $0.split(whereSeparator: { ";；,，".contains($0) }) }
+                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(6))
+            m.note = cur["abstract"]?.first ?? ""
+            if let a = cur["author"], !a.isEmpty { m.extra["作者"] = a.joined(separator: "; ") }
+            m.field = field
+            out.append(m)
+        }
+        // 各格式的标签 → 统一字段
+        let tags: [(Rx, String)] = [
+            (Rx(#"^(?:%T|T1|TI  -|\{Title\}:)\s*(.+)$"#), "title"),
+            (Rx(#"^(?:%A|A1|AU  -|\{Author\}:)\s*(.+)$"#), "author"),
+            (Rx(#"^(?:%J|JF|JO  -|T2  -|\{Journal\}:)\s*(.+)$"#), "journal"),
+            (Rx(#"^(?:%D|YR|PY  -|\{Year\}:)\s*(.+)$"#), "year"),
+            (Rx(#"^(?:%K|K1|KW  -|\{Keywords\}:)\s*(.+)$"#), "keyword"),
+            (Rx(#"^(?:%X|AB|AB  -|\{Abstract\}:)\s*(.+)$"#), "abstract"),
+            (Rx(#"^(?:%U|LK|UR  -|\{URL\}:)\s*(.+)$"#), "url"),
+        ]
+        let startRx = Rx(#"^(%0|RT|TY  -|\{Reference Type\}:)\s"#)
+        var tagged = false
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if startRx.test(line + " ") { flush(); tagged = true; continue }
+            var hit = false
+            for (rx, key) in tags {
+                if let v = rx.groups(line)?[1] {
+                    if key == "title", cur["title"] != nil { flush() }
+                    cur[key, default: []].append(v.trimmingCharacters(in: .whitespaces))
+                    hit = true; tagged = true
+                    break
+                }
+            }
+            if hit || tagged { continue }
+            // GB/T 7714：一行一条
+            if let g = gbRx.groups(line), let authors = g[1], let title = g[2] {
+                cur = ["title": [title.trimmingCharacters(in: .whitespaces)], "author": [authors]]
+                if let rest = g[4] {
+                    if let j = rest.split(separator: ",").first { cur["journal"] = [String(j).trimmingCharacters(in: .whitespaces)] }
+                    if let y = Rx(#"((?:19|20)\d{2})"#).groups(rest)?[1] { cur["year"] = [y] }
+                }
+                flush()
+            }
+        }
+        flush()
+        return out
+    }
+}
+
+extension Store {
+    /// 按标题找一篇还没有全文的论文（拖入 PDF 时，把它挂到已经导入的题录上，而不是新建一篇）。
+    /// 知网下载的文件名是"标题_作者.pdf"，所以文件名和 PDF 里识别到的标题都拿来比。
+    public func findWithoutText(matching candidates: [String]) -> String? {
+        func norm(_ s: String) -> String { String(s.lowercased().unicodeScalars.filter { $0.properties.isAlphabetic || $0.properties.numericType != nil }) }
+        let cands = candidates.map(norm).filter { $0.count >= 4 }
+        guard !cands.isEmpty else { return nil }
+        let lib = library()
+        for pid in lib.order {
+            guard let m = lib.papers[pid], !hasText(pid) else { continue }
+            let t = norm(m.title)
+            guard t.count >= 4 else { continue }
+            if cands.contains(where: { $0 == t || ($0.count > 8 && t.count > 8 && ($0.hasPrefix(t) || t.hasPrefix($0))) }) { return pid }
+        }
+        return nil
     }
 }

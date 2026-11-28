@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import PDFKit
+import Vision
 
 /// 用 PDFKit 提取每页文本并切分章节。
 public enum PDFText {
@@ -10,20 +11,28 @@ public enum PDFText {
         public var title: String?
         /// PDFKit 给出的每页原始文字（没有清洗），和 PDF 里的选区位置一一对应
         public var raw: [String] = []
+        /// 文字来自系统文字识别（扫描件）
+        public var ocr = false
     }
 
     static let kindRules: [(String, Rx)] = [
-        ("references", Rx(#"^(references|bibliography|参考文献)\b"#)),
+        ("references", Rx(#"^(references|bibliography|works cited|参考文献|注释)"#)),
         ("appendix", Rx(#"^(appendix|appendices|supplementary|附录)"#)),
-        ("abstract", Rx(#"^(abstract|摘要)\b"#)),
-        ("intro", Rx(#"^(introduction|引言|绪论)"#)),
-        ("related", Rx(#"(related work|background|preliminar|prior work|literature)"#)),
-        ("experiments", Rx(#"(experiment|evaluation|results|benchmark|ablation|empirical|analysis|study)"#)),
-        ("conclusion", Rx(#"(conclusion|discussion|limitation|future work|broader impact|acknowledg|结论)"#)),
-        ("method", Rx(#"(method|approach|framework|model|formulation|proposed|our |architecture|design|pipeline|system|algorithm)"#)),
+        ("abstract", Rx(#"^(abstract|摘要)"#)),
+        ("intro", Rx(#"^(introduction|引言|绪论|导言|导论|问题的提出|研究缘起)"#)),
+        ("related", Rx(#"(related work|background|preliminar|prior work|literature|theor|conceptual|hypothes|文献|理论|假设|概念)"#)),
+        ("experiments", Rx(#"(experiment|evaluation|results|findings|benchmark|ablation|empirical|analysis|study|结果|发现|分析)"#)),
+        ("conclusion", Rx(#"(conclusion|discussion|limitation|future work|broader impact|implication|acknowledg|结论|讨论|结语|余论)"#)),
+        ("method", Rx(#"(method|approach|framework|model|formulation|proposed|our |architecture|design|pipeline|system|algorithm|data|sample|measure|procedure|participant|方法|设计|数据|样本|测量)"#)),
     ]
+    /// 没有编号的常见章节标题（社科期刊常见）
+    static let plainHeadRx = Rx(#"^(introduction|literature review|theoretical (framework|background)|conceptual framework|background|related work|research questions?( and hypotheses)?|hypotheses|methods?|methodology|data and methods?|materials and methods|research design|results|findings|analysis|discussion|general discussion|discussion and conclusions?|conclusions?|limitations( and future (research|directions))?|notes|引言|文献综述|研究方法|研究设计|研究发现|结论与讨论|结语|结论)\s*$"#, [.caseInsensitive])
+    /// 中文论文里用阿拉伯数字编号的章节："1 引言"、"2. 文献综述"
+    static let cnNumHeadRx = Rx(#"^(\d{1,2})[\s\.、．]+([\u4e00-\u9fff][^\s，。；,;：:]{1,24})$"#)
+    /// 中文论文的章节："一、引言"
+    static let cnHeadRx = Rx(#"^[一二三四五六七八九十]{1,3}[、．.]\s*[^\s，。；,;]{2,24}$"#)
     static let headRx = Rx(#"^(?:(\d{1,2}|[A-H])\.?\s+)?([A-Z][A-Za-z0-9 ,:;&/()'\-]{2,70})$"#)
-    static let bareRx = Rx(#"^(abstract|references|bibliography|appendix|appendices|acknowledge?ments?)\s*$"#, [.caseInsensitive])
+    static let bareRx = Rx(#"^(abstract|references|bibliography|works cited|appendix|appendices|acknowledge?ments?|参考文献|参考资料|致谢|附录)[:：]?\s*$"#, [.caseInsensitive])
     static let numPrefixRx = Rx(#"^\s*(\d{1,2}|[A-Z])(\.\d+)*\.?\s+"#)
     static let leadTokenRx = Rx(#"^\S+\s+"#)
     /// 有些排版把章节号和标题拆成两行（"1\nIntroduction"），合并回一行
@@ -141,7 +150,7 @@ public enum PDFText {
         var secs: [Tmp] = []
         var prevKind: String?
         var seenNumbered = false, afterRefs = false
-        var lastNum = 0
+        var lastNum = 0, plainHeads = 0
         var lastLetter: UInt32 = 64
         var pending: [Int: [String]] = [:]
         for (t, p) in toc ?? [] { pending[p, default: []].append(compact(numPrefixRx.replace(t, ""))) }
@@ -164,6 +173,14 @@ public enum PDFText {
                 if !isHead {
                     if bareRx.test(s) {
                         isHead = true
+                    } else if toc == nil, plainHeadRx.test(s) || cnHeadRx.test(s) {
+                        isHead = true
+                        plainHeads += 1
+                    } else if toc == nil, let cg = cnNumHeadRx.groups(s), let n = cg[1].flatMap(Int.init), n == lastNum + 1 || (lastNum == 0 && n <= 2) {
+                        isHead = true
+                        seenNumbered = true
+                        lastNum = n
+                        g = [s, cg[1], nil]
                     } else if toc == nil, let g, let num = g[1], let tt = g[2] {
                         // 没有 PDF 目录时靠版式猜：编号必须连续递增，避免把表格行、列表项当成章节
                         let words = tt.split(separator: " ")
@@ -185,7 +202,7 @@ public enum PDFText {
                 }
                 if isHead {
                     let hasNum = g?[1] != nil
-                    let kind = classify(hasNum ? leadTokenRx.replace(s, "") : s, prevKind)
+                    let kind = classify(hasNum ? leadTokenRx.replace(s, "") : Rx(#"^[一二三四五六七八九十]{1,3}[、．.]\s*"#).replace(s, ""), prevKind)
                     secs.append(Tmp(title: s, kind: kind, page: pno, lines: []))
                     prevKind = kind
                     afterRefs = afterRefs || kind == "references" || kind == "appendix"
@@ -207,7 +224,7 @@ public enum PDFText {
             out.append(Section(title: s.title, kind: s.kind, page: s.page,
                                text: body.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)))
         }
-        if !seenNumbered, out.count <= 3 {
+        if !seenNumbered, plainHeads < 3, out.count <= 3 {
             let full = pages.enumerated().map { "[[P\($0.offset + 1)]]\n\($0.element)" }.joined(separator: "\n")
             out = [Section(title: "全文", kind: "body", page: 1, text: full)]
         }
@@ -221,6 +238,40 @@ public enum PDFText {
         let chars = pages.reduce(0) { $0 + $1.count }
         return TextInfo(nPages: pages.count, nChars: chars, source: source, isPDF: isPDF,
                         time: Date().timeIntervalSince1970, sections: sections)
+    }
+
+    // MARK: 扫描版 PDF 的文字识别
+
+    /// 知网上较早的论文常常是扫描件，PDF 里没有文字层。用系统自带的文字识别（在本机完成，不联网）逐页识别。
+    public static func ocr(doc: PDFDocument, progress: ((Int, Int) -> Void)? = nil) -> [String] {
+        var out: [String] = []
+        for i in 0..<doc.pageCount {
+            autoreleasepool {
+                progress?(i + 1, doc.pageCount)
+                guard let page = doc.page(at: i) else { out.append(""); return }
+                let box = page.bounds(for: .cropBox)
+                let scale = 2200 / max(box.width, box.height, 1)
+                let img = page.thumbnail(of: NSSize(width: box.width * scale, height: box.height * scale), for: .cropBox)
+                guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { out.append(""); return }
+                let req = VNRecognizeTextRequest()
+                req.recognitionLevel = .accurate
+                req.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+                req.usesLanguageCorrection = true
+                try? VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+                // 识别结果按从上到下、从左到右排；双栏时先左栏后右栏
+                let obs = (req.results ?? []).filter { $0.topCandidates(1).first != nil }
+                let twoCol = obs.filter { $0.boundingBox.width < 0.48 }.count > obs.count * 6 / 10
+                let sorted = obs.sorted { a, b in
+                    if twoCol {
+                        let ca = a.boundingBox.midX < 0.5 ? 0 : 1, cb = b.boundingBox.midX < 0.5 ? 0 : 1
+                        if ca != cb { return ca < cb }
+                    }
+                    return a.boundingBox.midY > b.boundingBox.midY
+                }
+                out.append(sorted.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n"))
+            }
+        }
+        return out
     }
 
     // MARK: 页面图像（给多模态模型）

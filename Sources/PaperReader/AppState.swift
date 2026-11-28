@@ -1,0 +1,502 @@
+import AppKit
+import Combine
+import PaperCore
+import SwiftUI
+import UserNotifications
+
+struct PaperRow: Identifiable, Equatable {
+    var meta: PaperMeta
+    var hasText = false
+    var done = 0
+    var total = 0
+    var finished = false
+    var busy = false
+    var summary = ""
+    var pdfState = "none"
+    var id: String { meta.id }
+
+    /// run / finished / notext / ready / partial / done
+    var state: String {
+        if busy { return "run" }
+        if finished { return "finished" }
+        if !hasText { return "notext" }
+        if done == 0 { return "ready" }
+        return done >= total ? "done" : "partial"
+    }
+
+    static let stateText = ["run": "处理中", "finished": "已读完", "notext": "缺全文", "ready": "待带读", "partial": "带读中", "done": "已生成"]
+}
+
+struct PaperDetail {
+    var meta: PaperMeta
+    var nPages = 0
+    var nChars = 0
+    var isPDF = false
+    var hasText = false
+    var source = ""
+    var results: [String: ModuleResult] = [:]
+    var stale = Set<String>()
+    var progress = Progress()
+    var reviews = ""
+    var notes = ""
+    var chat: [ChatMsg] = []
+    var pdfState = "none"
+    var usage = Usage()
+}
+
+enum SheetKind: String, Identifiable {
+    case importer, compare, search, storage, editMeta, discover
+    var id: String { rawValue }
+}
+
+@MainActor
+final class AppState: ObservableObject {
+    let store: Store
+    let engine: Engine
+    let secrets: SecretStore
+
+    @Published var config: AppConfig { didSet { guard config != oldValue else { return }; store.saveConfig(config); engine.config = config } }
+    @Published var rows: [PaperRow] = []
+    @Published var modules: [ModuleDef] = []
+    @Published var selection = Set<String>()
+    @Published var currentID: String?
+    @Published var detail: PaperDetail?
+    @Published var tab = "profile"
+    @Published var showPDF = false
+    @Published var citeTarget: CiteTarget?
+    @Published var search = ""
+    @Published var statusFilter = ""
+    @Published var tagFilter = ""
+    @Published var sortKey = "added"
+    @Published var sheet: SheetKind?
+    @Published var toast: String?
+    @Published var quote = ""
+    @Published var regionMode = false
+    @Published var storageLine = ""
+    var pages: PaperPages?
+    private var bag = Set<AnyCancellable>()
+    private var noteTimer: Timer?
+    private var toastTimer: Timer?
+
+    static let extraTabs = [("reviews", "真实审稿"), ("chat", "问答"), ("notes", "笔记")]
+
+    init(store: Store = .shared, secrets: SecretStore = KeychainSecrets()) {
+        self.store = store
+        self.secrets = secrets
+        engine = Engine(store: store, secrets: secrets)
+        config = engine.config
+        modules = engine.modules()
+        watchMemory()
+        engine.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.syncBusy() }
+        }.store(in: &bag)
+        engine.onPaperChanged = { [weak self] pid in self?.paperChanged(pid) }
+        engine.onRunFinished = { [weak self] run in self?.runFinished(run) }
+        reloadRows()
+        if let last = UserDefaults.standard.string(forKey: "lastPaper"), rows.contains(where: { $0.id == last }) {
+            selection = [last]
+            open(last)
+        }
+        Task { await self.refreshStorage(enforce: true) }
+    }
+
+    // MARK: 列表
+
+    func row(for m: PaperMeta) -> PaperRow {
+        var r = PaperRow(meta: m)
+        r.hasText = store.hasText(m.id)
+        let done = store.doneModules(m.id)
+        let hasReviews = !store.readString(m.id, "reviews.md").isEmpty
+        let want = modules.filter { hasReviews || !$0.needsReviews }
+        r.total = want.count
+        r.done = want.filter { done.contains($0.id) }.count
+        r.finished = store.progress(m.id).finished
+        r.busy = engine.isBusy(m.id)
+        r.summary = store.readString(m.id, "summary.txt")
+        r.pdfState = engine.pdfState(m.id)
+        return r
+    }
+
+    func reloadRows() {
+        let lib = store.library()
+        rows = lib.order.compactMap { lib.papers[$0] }.map(row(for:))
+    }
+
+    func refreshRow(_ pid: String) {
+        guard let m = store.meta(pid) else { rows.removeAll { $0.id == pid }; return }
+        let r = row(for: m)
+        if let i = rows.firstIndex(where: { $0.id == pid }) { if rows[i] != r { rows[i] = r } } else { rows.append(r) }
+    }
+
+    func syncBusy() {
+        for i in rows.indices {
+            let b = engine.isBusy(rows[i].id)
+            if rows[i].busy != b { rows[i].busy = b }
+        }
+        NSApp.dockTile.badgeLabel = engine.activeCount > 0 ? "\(engine.activeCount)" : nil
+    }
+
+    var allTags: [String] { Array(Set(rows.flatMap(\.meta.tags))).sorted() }
+
+    var visibleRows: [PaperRow] {
+        let q = search.trimmingCharacters(in: .whitespaces).lowercased()
+        var out = rows.filter { r in
+            if !statusFilter.isEmpty, r.state != statusFilter, !(statusFilter == "partial" && r.state == "run"),
+               !(statusFilter == "starred" && r.meta.starred == true) { return false }
+            if !tagFilter.isEmpty, !r.meta.tags.contains(tagFilter) { return false }
+            return q.isEmpty || r.meta.title.lowercased().contains(q) || r.meta.tags.joined(separator: " ").lowercased().contains(q)
+        }
+        switch sortKey {
+        case "title": out.sort { $0.meta.title.localizedCompare($1.meta.title) == .orderedAscending }
+        case "score": out.sort { $0.meta.score > $1.meta.score }
+        case "recent": out.sort { ($0.meta.lastOpened ?? 0) > ($1.meta.lastOpened ?? 0) }
+        default: break
+        }
+        return out
+    }
+
+    // MARK: 当前论文
+
+    func open(_ pid: String, tab: String? = nil) {
+        guard store.meta(pid) != nil else { return }
+        if currentID != pid {
+            currentID = pid
+            pages = nil
+            quote = ""
+            regionMode = false
+            citeTarget = nil
+            UserDefaults.standard.set(pid, forKey: "lastPaper")
+            engine.touch(pid)
+            let mods = engine.modules(for: pid)
+            if mods != modules { modules = mods }
+        }
+        reloadDetail()
+        if let tab { self.tab = tab } else if let d = detail {
+            let saved = UserDefaults.standard.string(forKey: "tab:\(pid)")
+            self.tab = saved ?? modules.first { !d.progress.read.contains($0.id) && !$0.needsReviews }?.id ?? modules.first?.id ?? "profile"
+        }
+        if showPDF, !store.hasPDF(pid) { ensurePDFForViewing() }
+    }
+
+    func reloadDetail() {
+        guard let pid = currentID, let meta = store.meta(pid) else { detail = nil; return }
+        var d = PaperDetail(meta: meta)
+        if let t = store.textInfo(pid) {
+            d.hasText = true
+            d.nPages = t.nPages
+            d.nChars = t.nChars
+            d.isPDF = t.isPDF
+            d.source = t.source
+        }
+        for m in modules { if let r = store.moduleResult(pid, m.id) { d.results[m.id] = r } }
+        for m in modules {
+            guard let r = d.results[m.id] else { continue }
+            let depTimes = m.deps.compactMap { d.results[$0]?.meta.time }
+            if let newest = depTimes.max(), newest > r.meta.time + 1 { d.stale.insert(m.id) }
+        }
+        d.progress = store.progress(pid)
+        d.reviews = store.readString(pid, "reviews.md")
+        d.notes = store.readString(pid, "notes.md")
+        d.chat = store.chat(pid)
+        d.pdfState = engine.pdfState(pid)
+        d.usage = d.results.values.reduce(Usage()) { Usage(input: $0.input + $1.meta.usage.input, output: $0.output + $1.meta.usage.output) }
+        detail = d
+        if pages == nil, d.hasText { pages = engine.pages(for: pid) }
+    }
+
+    func paperChanged(_ pid: String) {
+        refreshRow(pid)
+        if pid == currentID { reloadDetail() }
+    }
+
+    func runFinished(_ run: LiveRun) {
+        syncBusy()
+        if run.status == .error, run.kind != "module" || run.paperID == currentID { show(run.title + "失败：" + run.error) }
+        if ["pipeline", "batch", "compare"].contains(run.kind), run.status != .cancelled {
+            notify(run.status == .done ? "\(run.title)完成" : "\(run.title)没有全部完成",
+                   run.paperID.flatMap { store.meta($0)?.title } ?? run.error)
+        }
+        if ["pipeline", "batch", "fetch"].contains(run.kind) { Task { await refreshStorage(enforce: true) } }
+    }
+
+    func setTab(_ t: String) {
+        tab = t
+        if let pid = currentID { UserDefaults.standard.set(t, forKey: "tab:\(pid)") }
+    }
+
+    var allTabs: [String] { modules.map(\.id) + AppState.extraTabs.map(\.0) }
+
+    func stepTab(_ delta: Int) {
+        guard let i = allTabs.firstIndex(of: tab) else { return }
+        setTab(allTabs[min(allTabs.count - 1, max(0, i + delta))])
+    }
+
+    func stepPaper(_ delta: Int, unfinishedOnly: Bool = false) {
+        let list = visibleRows
+        guard !list.isEmpty else { return }
+        var i = list.firstIndex { $0.id == currentID } ?? -1
+        for _ in list.indices {
+            i = (i + delta + list.count) % list.count
+            if !unfinishedOnly || !list[i].finished { selection = [list[i].id]; open(list[i].id); return }
+        }
+    }
+
+    // MARK: 提示
+
+    func show(_ s: String) {
+        toast = s
+        toastTimer?.invalidate()
+        toastTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in Task { @MainActor in self?.toast = nil } }
+    }
+
+    func notify(_ title: String, _ body: String) {
+        guard config.notify, !NSApp.isActive, Bundle.main.bundleIdentifier != nil else { return }
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { ok, _ in
+            guard ok else { return }
+            let c = UNMutableNotificationContent()
+            c.title = title
+            c.body = body
+            center.add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
+        }
+    }
+
+    func needModel() -> Bool {
+        if config.isConfigured { return true }
+        show("请先在设置里添加模型服务商，并选择主力模型")
+        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        return false
+    }
+
+    // MARK: 操作
+
+    func runPipeline(force: Bool = false, mode: String? = nil) {
+        guard let pid = currentID, needModel() else { return }
+        engine.runPipeline(pid, modeID: mode ?? config.defaultMode, force: force)
+        syncBusy()
+    }
+
+    func runModule(_ mid: String, role: String? = nil) {
+        guard let pid = currentID, needModel() else { return }
+        engine.runModule(pid, mid, roleOverride: role)
+        syncBusy()
+    }
+
+    func fetchText() {
+        guard let pid = currentID else { return }
+        engine.fetchText(pid)
+        syncBusy()
+    }
+
+    func importFile(_ url: URL, into pid: String? = nil) {
+        guard let data = try? Data(contentsOf: url) else { show("读不了这个文件"); return }
+        var id = pid
+        var created = false
+        let name = url.deletingPathExtension().lastPathComponent
+        if id == nil {
+            // 知网下载的文件名是"标题_作者"。先看能不能对上已经导入、还没有全文的题录
+            let stem = name.split(separator: "_").first.map(String.init) ?? name
+            id = store.findWithoutText(matching: [name, stem])
+        }
+        if id == nil {
+            let m = PaperMeta(id: CSVImport.paperID(title: name, url: ""), title: url.lastPathComponent)
+            store.upsert([m])
+            let f = config.defaultField
+            if f != "cs" { store.updateMeta(m.id) { $0.field = f } }
+            id = m.id
+            created = true
+        }
+        guard let id else { return }
+        Task {
+            do {
+                let info = try await engine.ingest(id, data: data, source: "手动导入：\(url.lastPathComponent)")
+                show("全文就绪：\(info.nPages) 页，识别到 \(info.sections.count) 个章节")
+                refreshRow(id)
+                if pid == nil { selection = [id]; open(id) }
+                await refreshStorage(enforce: true)
+            } catch {
+                show(error.localizedDescription)
+                if created { store.deletePaper(id); reloadRows() }
+            }
+        }
+    }
+
+    func importRows(_ metas: [PaperMeta], fetch: Bool, run: Bool) {
+        guard !metas.isEmpty else { show("没有解析到论文"); return }
+        let r = store.upsert(metas)
+        reloadRows()
+        show("导入完成：新增 \(r.added) 篇，更新 \(r.updated) 篇")
+        if currentID == nil, let first = r.ids.first { selection = [first]; open(first) }
+        // 清单里带了本地 PDF 路径（例如 Zotero 导出）的，直接读入
+        for m in metas { if let f = m.localFile, !store.hasText(m.id), FileManager.default.fileExists(atPath: f) { importFile(URL(fileURLWithPath: f), into: m.id) } }
+        if run, needModel() { engine.runBatch(r.ids) } else if fetch {
+            let need = r.ids.filter { !store.hasText($0) }
+            if !need.isEmpty { engine.runBatch(need, fetchOnly: true) }
+        }
+        // 粘贴的 arXiv 链接没有标题，后台查一下
+        for m in metas where m.title.hasPrefix("http") {
+            guard let g = Rx(#"arxiv\.org/(?:abs|pdf|html)/(\d{4}\.\d{4,5})"#).groups(m.url), let aid = g[1] else { continue }
+            Task {
+                if let t = await engine.fetcher.arxivTitle(id: aid), store.meta(m.id)?.title.hasPrefix("http") == true {
+                    store.updateMeta(m.id) { $0.title = t }
+                    if !engine.isBusy(m.id) { store.syncFolderName(m.id) }
+                    paperChanged(m.id)
+                }
+            }
+        }
+        syncBusy()
+    }
+
+    func delete(_ ids: [String]) {
+        for id in ids where !engine.isBusy(id) { store.deletePaper(id) }
+        if let c = currentID, ids.contains(c) { currentID = nil; detail = nil }
+        selection.subtract(ids)
+        reloadRows()
+    }
+
+    func markRead(_ mid: String, finish: Bool = false) {
+        guard let pid = currentID, var p = detail?.progress else { return }
+        if !p.read.contains(mid) { p.read.append(mid) }
+        if finish { p.finished = true }
+        store.saveProgress(pid, p)
+        detail?.progress = p
+        refreshRow(pid)
+    }
+
+    func toggleStar(_ pid: String) {
+        store.updateMeta(pid) { $0.starred = $0.starred == true ? nil : true }
+        paperChanged(pid)
+    }
+
+    func saveNotes(_ text: String) {
+        guard let pid = currentID else { return }
+        detail?.notes = text
+        noteTimer?.invalidate()
+        noteTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [store] _ in store.writeString(pid, "notes.md", text) }
+    }
+
+    func excerpt(_ text: String, page: Int? = nil) {
+        guard let pid = currentID else { return }
+        var notes = store.readString(pid, "notes.md")
+        if !notes.isEmpty, !notes.hasSuffix("\n") { notes += "\n" }
+        notes += "\n> " + text.replacingOccurrences(of: "\n", with: "\n> ") + (page.map { "【P\($0)】" } ?? "") + "\n"
+        store.writeString(pid, "notes.md", notes)
+        detail?.notes = notes
+        show("已摘录到笔记")
+    }
+
+    func saveReviews(_ text: String) {
+        guard let pid = currentID else { return }
+        store.writeString(pid, "reviews.md", text)
+        detail?.reviews = text
+        refreshRow(pid)
+    }
+
+    func ask(_ text: String) {
+        quote = text
+        setTab("chat")
+    }
+
+    func sendChat(_ message: String) {
+        guard let pid = currentID, needModel() else { return }
+        guard detail?.hasText == true else { show("请先获取全文"); return }
+        engine.chat(pid, message: message, quote: quote)
+        quote = ""
+        syncBusy()
+    }
+
+    func askRegion(image: Data, page: Int, question: String) {
+        guard let pid = currentID, needModel() else { return }
+        engine.chat(pid, message: question, image: image, page: page)
+        setTab("chat")
+        syncBusy()
+    }
+
+    func setField(_ pid: String, _ field: String) {
+        store.updateMeta(pid) { $0.field = field }
+        if pid == currentID { modules = engine.modules(for: pid) }
+        paperChanged(pid)
+    }
+
+    // MARK: 内存
+
+    /// 长时间开着也不能越用越多：系统提示内存紧张时，或者 App 在后台超过 10 分钟时，放掉可以重建的东西
+    /// （PDF 文档、页面文字缓存、已结束任务的记录）。回到前台后按需重新加载。
+    @Published var pdfSuspended = false
+    private var memorySource: DispatchSourceMemoryPressure?
+    private var idleTimer: Timer?
+
+    func watchMemory() {
+        let src = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        src.setEventHandler { [weak self] in self?.trimMemory(suspendPDF: true) }
+        src.resume()
+        memorySource = src
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.idleTimer?.invalidate()
+                self?.idleTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: false) { _ in Task { @MainActor in self?.trimMemory(suspendPDF: true) } }
+            }
+        }
+        nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.idleTimer?.invalidate(); self?.pdfSuspended = false }
+        }
+    }
+
+    func trimMemory(suspendPDF: Bool) {
+        engine.clearFinishedRuns()
+        engine.dropCaches(keep: currentID)
+        URLCache.shared.removeAllCachedResponses()
+        if suspendPDF, showPDF, !NSApp.isActive || memorySource?.data.contains(.critical) == true { pdfSuspended = true }
+    }
+
+    // MARK: 发现
+
+    func addFromDiscover(_ items: [FeedItem], read: Bool) {
+        let ids = engine.addFeedItems(items)
+        reloadRows()
+        show("已加入 \(ids.count) 篇" + (read ? "，开始在后台速读" : ""))
+        if read, needModel() { engine.runBatch(ids, modeID: "quick") } else if config.autoFetch { engine.runBatch(ids.filter { !store.hasText($0) }, fetchOnly: true) }
+        syncBusy()
+    }
+
+    // MARK: 原文
+
+    func togglePDF() {
+        showPDF.toggle()
+        if showPDF { ensurePDFForViewing() }
+    }
+
+    func ensurePDFForViewing() {
+        guard let pid = currentID, detail?.isPDF == true, !store.hasPDF(pid) else { return }
+        engine.restorePDF(pid)
+        syncBusy()
+    }
+
+    func jump(_ t: CiteTarget) {
+        guard detail?.hasText == true else { return }
+        if !showPDF { showPDF = true }
+        ensurePDFForViewing()
+        citeTarget = t
+    }
+
+    // MARK: 存储
+
+    func refreshStorage(enforce: Bool) async {
+        if enforce {
+            let r = await engine.enforceCap(keep: Set([currentID].compactMap { $0 }))
+            if r.archived + r.released > 0 {
+                show("本地 PDF 超过上限：已归档 \(r.archived) 个、释放 \(r.released) 个最久没打开的")
+                reloadRows()
+            }
+        }
+        let rep = await engine.storageReport()
+        storageLine = "本地 PDF \(StorageReport.size(rep.localPDF))" + (rep.count("archived") + rep.count("released") > 0 ? " · 云端 \(rep.count("archived") + rep.count("released")) 篇" : "")
+    }
+
+    func export(_ ids: [String]) {
+        let r = engine.exportAll(ids)
+        show("已导出 \(r.count) 篇")
+        NSWorkspace.shared.activateFileViewerSelecting([r.dir])
+    }
+}

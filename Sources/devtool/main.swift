@@ -13,6 +13,12 @@ if args.first == "--sections" {
     exit(0)
 }
 if args.first == "--icon" {
+    let ok = IconMaker.make()
+    print(ok ? "图标已生成：Resources/AppIcon/AppIcon.icns" : "图标生成失败")
+    exit(ok ? 0 : 1)
+}
+if args.first == "--demo", args.count > 1 {
+    await Checks.demo(args[1])
     exit(0)
 }
 await Checks.runAll()

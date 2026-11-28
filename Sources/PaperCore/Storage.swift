@@ -155,6 +155,7 @@ public struct StorageReport: Sendable {
     }
 
     public var items: [Item] = []
+    public init() {}
     public var localPDF: Int { items.filter { $0.state == "local" }.reduce(0) { $0 + $1.pdfBytes } }
     public var archivedPDF: Int { items.filter { $0.state == "archived" }.reduce(0) { $0 + $1.pdfBytes } }
     public var other: Int { items.reduce(0) { $0 + $1.otherBytes } }

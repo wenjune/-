@@ -22,6 +22,12 @@ public struct CiteCheck: Hashable {
     public var page: Int
     /// 在该页原始文本中的 UTF-16 范围，用于在 PDF 里高亮
     public var range: NSRange?
+
+    public init(status: Status, page: Int, range: NSRange?) {
+        self.status = status
+        self.page = page
+        self.range = range
+    }
 }
 
 public enum CiteParser {
@@ -164,7 +170,7 @@ public final class PaperPages {
 
         // 近似匹配：按词比对，允许模型漏掉或改动少量词。只在标注页及相邻页找。
         let qWords = Self.words(q).map(\.0)
-        if qWords.count >= 5, valid {
+        if qWords.count >= (q.unicodeScalars.contains { $0.value >= 0x2E80 } ? 10 : 5), valid {
             for p in [c.page, c.page + 1, c.page - 1] where p >= 1 && p <= raw.count {
                 if let r = fuzzy(qWords, in: raw[p - 1]) { return CiteCheck(status: .approx, page: p, range: r) }
             }
@@ -177,7 +183,11 @@ public final class PaperPages {
         var cur = "", start = 0, offset = 0
         for ch in s {
             let len = ch.utf16.count
-            if ch.isLetter || ch.isNumber {
+            if let u = ch.unicodeScalars.first, u.value >= 0x2E80, ch.isLetter {
+                // 中日韩文字没有空格分词，一个字算一个词
+                if !cur.isEmpty { out.append((cur, start, offset)); cur = "" }
+                out.append((String(ch), offset, offset + len))
+            } else if ch.isLetter || ch.isNumber {
                 if cur.isEmpty { start = offset }
                 cur += ch.lowercased()
             } else if !cur.isEmpty {

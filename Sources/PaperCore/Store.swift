@@ -165,6 +165,8 @@ public final class Store: @unchecked Sendable {
                 if !r.note.isEmpty { old.note = r.note }
                 if !r.venue.isEmpty { old.venue = r.venue }
                 if !r.score.isEmpty { old.score = r.score }
+                if let f = r.field { old.field = f }
+                if let f = r.localFile { old.localFile = f }
                 for (k, v) in r.extra { old.extra[k] = v }
                 lib.papers[r.id] = old
                 updated += 1
@@ -312,51 +314,66 @@ public struct PromptLibrary {
     public let store: Store
     public init(store: Store = .shared) { self.store = store }
 
-    func url(_ name: String) -> (url: URL, customized: Bool) {
-        let user = store.userPromptsDir.appendingPathComponent(name)
-        if FileManager.default.fileExists(atPath: user.path) { return (user, true) }
-        return (Resources.prompts.appendingPathComponent(name), false)
+    /// 查找顺序：用户改过的学科版 → 自带的学科版 → 用户改过的通用版 → 自带的通用版
+    func url(_ name: String, _ field: String) -> (url: URL, customized: Bool) {
+        let fm = FileManager.default
+        let cands: [(URL, Bool)] = [
+            (store.userPromptsDir.appendingPathComponent("\(field)/\(name)"), true),
+            (Resources.prompts.appendingPathComponent("\(field)/\(name)"), false),
+            (store.userPromptsDir.appendingPathComponent(name), true),
+            (Resources.prompts.appendingPathComponent(name), false),
+        ]
+        return cands.first { fm.fileExists(atPath: $0.0.path) } ?? cands[3]
     }
 
-    public func raw(_ name: String) -> String {
-        (try? String(contentsOf: url(name).url, encoding: .utf8)) ?? ""
+    /// 这个提示词是学科专用的还是各学科共用的
+    func isFieldSpecific(_ name: String, _ field: String) -> Bool {
+        FileManager.default.fileExists(atPath: Resources.prompts.appendingPathComponent("\(field)/\(name)").path)
     }
 
-    public func builtin(_ name: String) -> String {
-        (try? String(contentsOf: Resources.prompts.appendingPathComponent(name), encoding: .utf8)) ?? ""
+    func userURL(_ name: String, _ field: String) -> URL {
+        isFieldSpecific(name, field) ? store.userPromptsDir.appendingPathComponent("\(field)/\(name)") : store.userPromptsDir.appendingPathComponent(name)
     }
 
-    public func isCustomized(_ name: String) -> Bool { url(name).customized }
-
-    public func save(_ name: String, _ text: String) {
-        try? text.write(to: store.userPromptsDir.appendingPathComponent(name), atomically: true, encoding: .utf8)
+    public func raw(_ name: String, _ field: String = "cs") -> String {
+        (try? String(contentsOf: url(name, field).url, encoding: .utf8)) ?? ""
     }
 
-    public func reset(_ name: String) {
-        try? FileManager.default.removeItem(at: store.userPromptsDir.appendingPathComponent(name))
+    public func isCustomized(_ name: String, _ field: String = "cs") -> Bool { url(name, field).customized }
+
+    public func save(_ name: String, _ text: String, _ field: String = "cs") {
+        let u = userURL(name, field)
+        try? FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? text.write(to: u, atomically: true, encoding: .utf8)
+    }
+
+    public func reset(_ name: String, _ field: String = "cs") {
+        try? FileManager.default.removeItem(at: userURL(name, field))
     }
 
     /// 不带文件头的提示词正文（_system.md 这类辅助文件）
-    public func text(_ name: String) -> String {
-        raw(name).trimmingCharacters(in: .whitespacesAndNewlines)
+    public func text(_ name: String, _ field: String = "cs") -> String {
+        raw(name, field).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    public func allFiles() -> [String] {
+    public func allFiles(_ field: String = "cs") -> [String] {
         let fm = FileManager.default
-        let a = (try? fm.contentsOfDirectory(atPath: Resources.prompts.path)) ?? []
-        let b = (try? fm.contentsOfDirectory(atPath: store.userPromptsDir.path)) ?? []
-        return Array(Set(a + b)).filter { $0.hasSuffix(".md") }.sorted()
+        var names: [String] = []
+        for d in [Resources.prompts, Resources.prompts.appendingPathComponent(field), store.userPromptsDir, store.userPromptsDir.appendingPathComponent(field)] {
+            names += (try? fm.contentsOfDirectory(atPath: d.path)) ?? []
+        }
+        return Array(Set(names)).filter { $0.hasSuffix(".md") }.sorted()
     }
 
     /// 带读模块：文件名以数字开头的 .md，文件头（--- 之前）声明 id、title、order、role、deps、focus 等
-    public func modules() -> [ModuleDef] {
+    public func modules(_ field: String = "cs") -> [ModuleDef] {
         var out: [ModuleDef] = []
-        for name in allFiles() where name.first?.isNumber == true {
-            let raw = self.raw(name)
+        for name in allFiles(field) where name.first?.isNumber == true {
+            let raw = self.raw(name, field)
             guard let sep = raw.range(of: "\n---\n") else { continue }
             var m = ModuleDef(id: "", title: "", order: 99, role: "strong", deps: [], focus: ["all"], needsReviews: false,
                               desc: "", body: String(raw[sep.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines),
-                              pageImages: "", fileName: name, customized: isCustomized(name))
+                              pageImages: "", fileName: name, customized: isCustomized(name, field))
             for line in raw[..<sep.lowerBound].split(separator: "\n") {
                 guard let c = line.firstIndex(of: ":") else { continue }
                 let k = line[..<c].trimmingCharacters(in: .whitespaces)

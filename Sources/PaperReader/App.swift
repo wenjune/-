@@ -1,0 +1,214 @@
+import AppKit
+import PaperCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+@main
+struct PaperReaderApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    @StateObject private var state = AppState(secrets: ProcessInfo.processInfo.environment["PAPER_NO_KEYCHAIN"] == nil ? KeychainSecrets() : MemorySecrets())
+
+    var body: some Scene {
+        Window("论文带读助手", id: "main") {
+            RootView().environmentObject(state)
+                .onAppear {
+                    delegate.state = state
+                    state.engine.openReviewFetch = { forum, wantPDF, log in
+                        try await OpenReviewSession.shared.fetch(forumID: forum, wantPDF: wantPDF, log: log)
+                    }
+                    delegate.selfTestIfRequested()
+                }
+        }
+        .defaultSize(width: 1280, height: 820)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("导入论文…") { state.sheet = .importer }.keyboardShortcut("i")
+                Button("全库搜索…") { state.sheet = .search }.keyboardShortcut("f", modifiers: [.command, .shift])
+                Button("发现新论文…") { state.sheet = .discover }.keyboardShortcut("d", modifiers: [.command, .shift])
+            }
+            CommandMenu("带读") {
+                Button("一键带读") { state.runPipeline() }.keyboardShortcut("r")
+                Button("上一步") { state.stepTab(-1) }.keyboardShortcut("[")
+                Button("下一步") { state.stepTab(1) }.keyboardShortcut("]")
+                Divider()
+                Button("上一篇") { state.stepPaper(-1) }.keyboardShortcut(.upArrow, modifiers: [.command, .option])
+                Button("下一篇") { state.stepPaper(1) }.keyboardShortcut(.downArrow, modifiers: [.command, .option])
+                Divider()
+                Button("显示或隐藏原文") { state.togglePDF() }.keyboardShortcut("p", modifiers: [.command, .shift])
+                Button("框选图表提问") { if !state.showPDF { state.togglePDF() }; state.regionMode = true }.keyboardShortcut("g", modifiers: [.command, .shift])
+                Divider()
+                Button("存储管理…") { state.sheet = .storage }
+            }
+        }
+        Settings { SettingsView().environmentObject(state) }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var state: AppState?
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// 把 PDF 拖到 Dock 图标上
+    func application(_ application: NSApplication, open urls: [URL]) {
+        Task { @MainActor in urls.filter { $0.pathExtension.lowercased() == "pdf" }.forEach { self.state?.importFile($0) } }
+    }
+
+    /// 开发自检：PAPER_SNAPSHOT=目录 时把主窗口渲染成图片后退出；PAPER_OPENREVIEW_TEST=论文id 时在后台试一次 OpenReview 获取
+    @MainActor func selfTestIfRequested() {
+        let env = ProcessInfo.processInfo.environment
+        if env["PAPER_LIGHT"] != nil { NSApp.appearance = NSAppearance(named: .aqua) }
+        if let pid = env["PAPER_OPEN"], let state {
+            state.selection = [pid]
+            state.open(pid, tab: env["PAPER_TAB"])
+            if env["PAPER_SHOW_PDF"] != nil { state.togglePDF() }
+            if let p = env["PAPER_CITE_PAGE"].flatMap(Int.init), let q = env["PAPER_CITE_QUOTE"], let pages = state.pages {
+                let c = pages.check(Citation(page: p, label: "", quote: q))
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { state.jump(CiteTarget(page: c.page, range: c.range, found: c.range != nil)) }
+            }
+        }
+        if let dir = env["PAPER_SNAPSHOT"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + (Double(env["PAPER_SNAPSHOT_DELAY"] ?? "") ?? 2.5)) {
+                for (i, w) in NSApp.windows.enumerated() where w.isVisible {
+                    guard let v = w.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { continue }
+                    v.cacheDisplay(in: v.bounds, to: rep)
+                    // 视图本身不带窗口底色，补上再保存
+                    let img = NSImage(size: v.bounds.size)
+                    img.lockFocus()
+                    NSColor.windowBackgroundColor.setFill()
+                    v.bounds.fill()
+                    rep.draw(in: v.bounds)
+                    img.unlockFocus()
+                    if let tiff = img.tiffRepresentation, let out = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                        try? out.write(to: URL(fileURLWithPath: dir).appendingPathComponent("window\(i).png"))
+                    }
+                }
+                NSApp.terminate(nil)
+            }
+        }
+        if let forum = env["PAPER_OPENREVIEW_TEST"], let out = env["PAPER_OPENREVIEW_OUT"] {
+            Task { @MainActor in
+                var lines: [String] = []
+                do {
+                    let p = try await OpenReviewSession.shared.fetch(forumID: forum, wantPDF: true, interactive: false) { lines.append($0) }
+                    let r = OpenReviewFormat.format(notesJSON: p.notesJSON, forumID: forum)
+                    lines.append("OK title=\(r?.title ?? "-") scores=\(r?.scores ?? "-") reviews=\(r?.reviewCount ?? 0) pdf=\(p.pdf?.count ?? 0)")
+                } catch { lines.append("FAIL \(error.localizedDescription)") }
+                try? lines.joined(separator: "\n").write(to: URL(fileURLWithPath: out), atomically: true, encoding: .utf8)
+                NSApp.terminate(nil)
+            }
+        }
+    }
+}
+
+struct RootView: View {
+    @EnvironmentObject var state: AppState
+    @State private var showJobs = false
+
+    var body: some View {
+        NavigationSplitView {
+            SidebarView().navigationSplitViewColumnWidth(min: 240, ideal: 300, max: 420)
+        } detail: {
+            Group {
+                if state.detail != nil { PaperView() } else { WelcomeView() }
+            }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .navigation) {
+                Button { state.sheet = .importer } label: { Label("导入", systemImage: "plus") }.help("导入论文（⌘I）")
+            }
+            ToolbarItemGroup {
+                if let pid = state.currentID, state.detail != nil {
+                    if state.engine.activeRun(pid, "pipeline") == nil {
+                        Menu {
+                            ForEach(state.config.modes) { m in Button("\(m.name)（\(m.modules.count) 个模块）") { state.runPipeline(mode: m.id) } }
+                            Divider()
+                            Button("全部重新生成") { state.runPipeline(force: true) }
+                        } label: { Label("一键带读", systemImage: "play.fill") } primaryAction: { state.runPipeline() }
+                            .help("按「\(state.config.mode(state.config.defaultMode).name)」模式带读，已生成的模块会跳过（⌘R）")
+                    }
+                    Button { state.togglePDF() } label: { Label("原文", systemImage: "doc.richtext") }.help("显示或隐藏原文（⇧⌘P）")
+                    Menu {
+                        Button("编辑论文信息…") { state.sheet = .editMeta }
+                        Button("重新获取全文") { state.fetchText() }.disabled(state.detail?.hasText == true)
+                        Button("导出 Markdown") { state.export([pid]) }
+                        Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([state.store.paperDir(pid)]) }
+                    } label: { Label("更多", systemImage: "ellipsis.circle") }
+                }
+                Button { state.sheet = .discover } label: { Label("发现", systemImage: "sparkle.magnifyingglass") }.help("发现新论文：arXiv 每日更新、顶会顶刊")
+                Button { state.sheet = .compare } label: { Label("对比", systemImage: "square.split.2x1") }.help("多篇对比")
+                Button { state.sheet = .search } label: { Label("搜索", systemImage: "magnifyingglass") }.help("全库搜索（⇧⌘F）")
+                Button { showJobs.toggle() } label: {
+                    Label("任务", systemImage: state.engine.activeCount > 0 ? "arrow.triangle.2.circlepath.circle.fill" : "list.bullet.circle")
+                }
+                .help("后台任务").popover(isPresented: $showJobs) { JobsPopover().environmentObject(state) }
+            }
+        }
+        .sheet(item: $state.sheet) { kind in
+            Group {
+                switch kind {
+                case .importer: ImportSheet()
+                case .compare: CompareSheet()
+                case .search: SearchSheet()
+                case .storage: StorageSheet()
+                case .editMeta: EditMetaSheet()
+                case .discover: DiscoverSheet()
+                }
+            }.environmentObject(state)
+        }
+        .overlay(alignment: .bottom) {
+            if let t = state.toast {
+                Text(t).font(.callout).padding(.horizontal, 14).padding(.vertical, 9).foregroundStyle(.white)
+                    .background(Color.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 9)).padding(.bottom, 46).frame(maxWidth: 520)
+                    .onTapGesture { state.toast = nil }.transition(.opacity)
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            for p in providers {
+                _ = p.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    Task { @MainActor in
+                        if url.pathExtension.lowercased() == "csv", let s = try? String(contentsOf: url, encoding: .utf8) {
+                            state.importRows(CSVImport.parse(s), fetch: state.config.autoFetch, run: false)
+                        } else { state.importFile(url) }
+                    }
+                }
+            }
+            return true
+        }
+    }
+}
+
+struct WelcomeView: View {
+    @EnvironmentObject var state: AppState
+    static let steps: [(String, String)] = [
+        ("配置模型", "分计算机科学和传播学两个版本，各有一套评审标准。支持 MiniMax 订阅 Plan、OpenAI、Claude、Gemini、DeepSeek、Kimi、通义、智谱、豆包、硅基流动、OpenRouter、Ollama，以及任何兼容 OpenAI 或 Anthropic 协议的服务。"),
+        ("导入论文", "把 PDF 拖进窗口（知网下载的 PDF 会自动对上题录，扫描件自动识别文字），粘贴链接，导入 CSV 或知网、Zotero 的导出；也可以在「发现」里筛选 arXiv 每日新论文和顶会论文。"),
+        ("一键带读", "先建立论文档案，再并行分析动机、方法、实验、创新性，最后汇总不足、模拟审稿和研究启发。"),
+        ("对照原文", "每个判断都附原文引句并自动核对：绿色表示核对到了，红色表示可能是模型编的。点击跳到原文并高亮那句话。"),
+        ("追问与图表", "选中任意文字右键追问；在原文上框选图、表、公式让模型讲解；可以获取 OpenReview 的真实审稿做对照。"),
+        ("不占空间", "分析和笔记是普通文件，始终在本地。PDF 可以归档到云端或释放，需要时自动取回。"),
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("论文带读助手").font(.largeTitle.weight(.semibold))
+            Text("以审稿人的视角逐篇深读论文。").foregroundStyle(.secondary)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 12)], spacing: 12) {
+                ForEach(Array(Self.steps.enumerated()), id: \.0) { i, s in
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("\(i + 1)  \(s.0)").font(.headline)
+                        Text(s.1).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(12).frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
+                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                }
+            }
+            HStack {
+                SettingsLink { Text(state.config.isConfigured ? "模型设置" : "第一步：配置模型") }
+                Button("导入论文…") { state.sheet = .importer }
+            }
+            Spacer()
+        }.padding(30).frame(maxWidth: 940, alignment: .leading)
+    }
+}

@@ -1,0 +1,53 @@
+#!/bin/bash
+# 构建 论文带读助手.app（Apple 芯片）
+#   ./build.sh            只构建，产物在 dist/
+#   ./build.sh --install  构建后安装到 /Applications 并打开
+set -euo pipefail
+cd "$(dirname "$0")"
+
+# macOS 27 SDK 里 SwiftUI 的 @State 是宏实现，只装了命令行工具（没有完整 Xcode）时缺少宏插件，编不过。
+# 这种情况下改用命令行工具自带的上一版 SDK。
+SDK_ARGS=()
+if ! xcodebuild -version >/dev/null 2>&1; then
+    SDKS=/Library/Developer/CommandLineTools/SDKs
+    OLD=$(ls -d "$SDKS"/MacOSX26*.sdk "$SDKS"/MacOSX15*.sdk 2>/dev/null | head -1 || true)
+    [ -n "$OLD" ] && SDK_ARGS=(--sdk "$OLD")
+fi
+if [ "${1:-}" = "--sdk-args" ]; then echo "${SDK_ARGS[@]:-}"; exit 0; fi
+
+echo "==> 编译中（arm64）…"
+swift build -c release --arch arm64 "${SDK_ARGS[@]}" 2>&1 | grep -E "error|warning: unre|Compiling|Build complete" | grep -v "^\[" | tail -5 || true
+BIN="$(swift build -c release --arch arm64 "${SDK_ARGS[@]}" --show-bin-path)/PaperReader"
+[ -x "$BIN" ] || { echo "编译失败"; exit 1; }
+
+NAME="论文带读助手"
+APP="dist/$NAME.app"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN" "$APP/Contents/MacOS/PaperReader"
+strip -x "$APP/Contents/MacOS/PaperReader" 2>/dev/null || true
+cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp -R Resources/prompts "$APP/Contents/Resources/prompts"
+printf 'APPL????' > "$APP/Contents/PkgInfo"
+
+if [ ! -f Resources/AppIcon/AppIcon.icns ]; then
+    echo "==> 生成图标…"
+    swift run "${SDK_ARGS[@]}" devtool --icon >/dev/null 2>&1 || true
+fi
+[ -f Resources/AppIcon/AppIcon.icns ] && cp Resources/AppIcon/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+
+# 没有 Developer ID 证书时用 ad-hoc 签名：只能在本机用；每次重新构建后，系统会要求重新确认一次钥匙串访问。
+# 想避免反复确认，可以在「钥匙串访问」里创建一个自签名的代码签名证书，然后 SIGN_IDENTITY="证书名" ./build.sh
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+codesign --force --deep --sign "$SIGN_IDENTITY" "$APP" >/dev/null 2>&1 || echo "  (签名失败)"
+codesign --verify "$APP" 2>&1 | head -2
+
+echo "==> 完成: ${APP}  ($(du -sh "$APP" | cut -f1))"
+if [ "${1:-}" = "--install" ]; then
+    rm -rf "/Applications/$NAME.app"
+    cp -R "$APP" /Applications/
+    echo "==> 已安装到 /Applications/$NAME.app"
+    open "/Applications/$NAME.app"
+else
+    echo "    安装并打开: ./build.sh --install"
+fi

@@ -1,0 +1,392 @@
+import AppKit
+import PaperCore
+import SwiftUI
+
+struct SettingsView: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        TabView {
+            ModelSettings().tabItem { Label("模型", systemImage: "cpu") }
+            ReadingSettings().tabItem { Label("带读", systemImage: "book") }
+            PromptSettings().tabItem { Label("提示词", systemImage: "text.quote") }
+            StorageSettings().tabItem { Label("存储", systemImage: "externaldrive") }
+        }
+        .frame(width: 760, height: 620)
+    }
+}
+
+// MARK: - 模型
+
+struct ModelSettings: View {
+    @EnvironmentObject var state: AppState
+    @State private var preset = Presets.all[0].id
+    @State private var models: [String: [String]] = [:]
+    @State private var keys: [String: String] = [:]
+    @State private var keysLoaded = false
+    @State private var status: [String: String] = [:]
+
+    static let roles: [(String, String, String)] = [
+        ("strong", "主力模型", "动机、方法、实验、不足、审稿等深度分析"),
+        ("fast", "快速模型", "论文档案、速览、自测。留空则用主力模型"),
+        ("chat", "问答模型", "追问。留空则用主力模型"),
+        ("vision", "多模态模型", "框选图表讲解，需要支持图像输入。留空则用问答模型"),
+        ("backup", "备用模型", "主模型失败或额度用尽时自动切换。留空则不启用"),
+    ]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("服务商").font(.headline)
+                Text("可以添加多个。API Key 保存在系统钥匙串里，不写入配置文件。").font(.caption).foregroundStyle(.secondary)
+                ForEach($state.config.providers) { $p in providerCard($p) }
+                HStack {
+                    Picker("", selection: $preset) { ForEach(Presets.all) { Text($0.name).tag($0.id) } }.labelsHidden().frame(width: 260)
+                    Button("添加服务商") { add() }
+                }
+                Divider()
+                Text("模型分配").font(.headline)
+                Text("深度分析用强模型，抽取和速览用快模型，可以明显省时间和额度。").font(.caption).foregroundStyle(.secondary)
+                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 8) {
+                    GridRow { Text("用途"); Text("服务商"); Text("模型"); Text("思考强度"); Text("最大输出"); Text("") }.font(.caption).foregroundStyle(.secondary)
+                    ForEach(Self.roles, id: \.0) { id, name, hint in roleRow(id, name, hint) }
+                }
+            }.padding(18)
+        }
+        .onAppear(perform: loadKeys)
+    }
+
+    func loadKeys() {
+        guard !keysLoaded else { return }
+        keysLoaded = true
+        for p in state.config.providers { keys[p.id] = state.secrets.key(for: p.id) }
+    }
+
+    func add() {
+        guard let ps = Presets.preset(preset) else { return }
+        let p = Provider(name: ps.name, kind: ps.kind, baseURL: ps.baseURL, preset: ps.id)
+        state.config.providers.append(p)
+        if !ps.models.isEmpty { models[p.id] = ps.models }
+        if (state.config.roles["strong"]?.provider ?? "").isEmpty {
+            state.config.roles["strong"]?.provider = p.id
+            if let m = ps.models.first { state.config.roles["strong"]?.model = m }
+        }
+    }
+
+    func providerCard(_ p: Binding<Provider>) -> some View {
+        let id = p.wrappedValue.id
+        let ps = Presets.preset(p.wrappedValue.preset)
+        return GroupBox {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    TextField("名称", text: p.name).frame(width: 200)
+                    Picker("", selection: Binding(get: { p.wrappedValue.kind }, set: { k in
+                        p.wrappedValue.baseURL = Presets.swapProtocol(p.wrappedValue.baseURL, to: k)
+                        p.wrappedValue.kind = k
+                    })) {
+                        Text("OpenAI 兼容").tag("openai")
+                        Text("Anthropic 兼容").tag("anthropic")
+                    }.labelsHidden().frame(width: 150)
+                    Spacer()
+                    Button("获取模型列表") { Task { await fetchModels(p.wrappedValue) } }
+                    Button("删除", role: .destructive) { remove(id) }
+                }
+                TextField("接口地址", text: p.baseURL, prompt: Text("https://…/v1"))
+                SecureField("API Key", text: Binding(get: { keys[id] ?? "" }, set: { keys[id] = $0; state.secrets.setKey($0, for: id) }), prompt: Text("本地模型可以留空"))
+                if let h = ps?.hint, !h.isEmpty { Text(h).font(.caption).foregroundStyle(.secondary) }
+                if p.wrappedValue.isMiniMax {
+                    HStack {
+                        Button("查询订阅额度") { Task { let q = await state.engine.refreshQuota(id); status[id] = q?.summary ?? "查询失败：请检查 Key 和地址" } }
+                        if FileManager.default.fileExists(atPath: Self.quotaToolConfig.path), (keys[id] ?? "").isEmpty {
+                            Button("从 MiniMaxQuota 导入 Key") { importQuotaKey(id) }
+                        }
+                    }
+                }
+                if let s = status[id] { Text(s).font(.caption).foregroundStyle(s.contains("失败") ? .red : .green) }
+            }.textFieldStyle(.roundedBorder).padding(4)
+        }
+    }
+
+    static var quotaToolConfig: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("MiniMaxQuota/config.json")
+    }
+
+    /// 你的另一个小工具 MiniMaxQuota 里已经存了订阅 Key，点按钮时才读取
+    func importQuotaKey(_ id: String) {
+        guard let d = try? Data(contentsOf: Self.quotaToolConfig), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let k = j["apiKey"] as? String, !k.isEmpty else { status[id] = "导入失败：MiniMaxQuota 里没有 Key"; return }
+        keys[id] = k
+        state.secrets.setKey(k, for: id)
+        status[id] = "已导入 Key"
+    }
+
+    func remove(_ id: String) {
+        state.config.providers.removeAll { $0.id == id }
+        for k in state.config.roles.keys where state.config.roles[k]?.provider == id { state.config.roles[k]?.provider = "" }
+        state.secrets.setKey("", for: id)
+    }
+
+    func fetchModels(_ p: Provider) async {
+        do {
+            let list = try await state.engine.client.listModels(p, apiKey: keys[p.id] ?? "")
+            models[p.id] = list
+            status[p.id] = "获取到 \(list.count) 个模型，可以在下面的模型输入框里选择"
+        } catch { status[p.id] = "获取失败：\(error.localizedDescription)" }
+    }
+
+    func roleRow(_ id: String, _ name: String, _ hint: String) -> some View {
+        let rc = Binding<RoleConfig>(get: { state.config.roles[id] ?? RoleConfig(maxTokens: 8000) }, set: { state.config.roles[id] = $0 })
+        let known = models[rc.wrappedValue.provider] ?? Presets.preset(state.config.provider(rc.wrappedValue.provider)?.preset)?.models ?? []
+        return GridRow {
+            VStack(alignment: .leading, spacing: 1) { Text(name); Text(hint).font(.caption2).foregroundStyle(.secondary).frame(width: 150, alignment: .leading) }
+            Picker("", selection: rc.provider) {
+                Text(id == "strong" ? "请选择" : "不单独指定").tag("")
+                ForEach(state.config.providers) { Text($0.name).tag($0.id) }
+            }.labelsHidden().frame(width: 150)
+            HStack(spacing: 2) {
+                TextField("模型名称", text: rc.model).textFieldStyle(.roundedBorder).frame(width: 170)
+                if !known.isEmpty {
+                    Menu("") { ForEach(known, id: \.self) { m in Button(m) { rc.wrappedValue.model = m } } }.menuStyle(.borderlessButton).frame(width: 18)
+                }
+            }
+            Picker("", selection: Binding(get: { rc.wrappedValue.effort ?? "" }, set: { rc.wrappedValue.effort = $0.isEmpty ? nil : $0 })) {
+                Text("默认").tag("")
+                ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
+            }.labelsHidden().frame(width: 84)
+            TextField("", value: Binding(get: { rc.wrappedValue.maxTokens ?? 8000 }, set: { rc.wrappedValue.maxTokens = $0 }), format: .number.grouping(.never))
+                .textFieldStyle(.roundedBorder).frame(width: 70)
+            Button("测试") { Task { await test(id) } }
+        }
+        .help(status["role:\(id)"] ?? hint)
+        .overlay(alignment: .bottomLeading) {
+            if let s = status["role:\(id)"] { Text(s).font(.caption2).foregroundStyle(s.hasPrefix("连接成功") ? .green : .red).offset(x: 160, y: 13).lineLimit(1) }
+        }
+    }
+
+    func test(_ id: String) async {
+        let rc = state.config.role(id)
+        guard let p = state.config.provider(rc.provider), !rc.model.isEmpty else { status["role:\(id)"] = "请先选择服务商并填写模型名称"; return }
+        status["role:\(id)"] = "测试中…"
+        let t0 = Date()
+        do {
+            var req = LLMRequest(provider: p, apiKey: keys[p.id] ?? state.secrets.key(for: p.id), model: rc.model,
+                                 messages: [LLMMessage(role: "user", text: "请只回复：连接成功")], temperature: nil, maxTokens: 1024, effort: rc.effort)
+            req.maxRetries = 0
+            let r = try await state.engine.client.stream(req)
+            status["role:\(id)"] = String(format: "连接成功（%.1f 秒）：%@", Date().timeIntervalSince(t0), String((r.text.isEmpty ? r.thinking : r.text).prefix(30)))
+        } catch { status["role:\(id)"] = "失败：\(error.localizedDescription)" }
+    }
+}
+
+// MARK: - 带读
+
+struct ReadingSettings: View {
+    @EnvironmentObject var state: AppState
+    @State private var asks = ""
+
+    var body: some View {
+        Form {
+            Section("学科版本") {
+                Picker("新导入论文默认使用", selection: $state.config.defaultField) { ForEach(Field.all) { Text($0.name).tag($0.id) } }
+                Text("每个版本有一套独立的提示词和评审标准：计算机科学按顶会审稿，传播学按期刊匿名评审（适配定量、定性、计算和思辨性论文，以及知网的中文期刊）。每篇论文可以在标题下方单独切换。").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("阅读模式") {
+                Picker("一键带读默认使用", selection: $state.config.defaultMode) { ForEach(state.config.modes) { Text($0.name).tag($0.id) } }
+                ForEach($state.config.modes) { $mode in
+                    DisclosureGroup("\(mode.name)：\(mode.modules.count) 个模块") {
+                        ForEach(state.modules) { m in
+                            Toggle("\(m.order). \(m.title)", isOn: Binding(get: { mode.modules.contains(m.id) }, set: { on in
+                                if on { mode.modules.append(m.id) } else { mode.modules.removeAll { $0 == m.id } }
+                            }))
+                        }
+                    }
+                }
+            }
+            Section("模拟审稿") {
+                Picker("方式", selection: $state.config.reviewStyle) {
+                    Text("单审稿人").tag("single")
+                    Text("三位审稿人 + AC 汇总").tag("panel")
+                }
+                Text("三位审稿人分别侧重方法、实验、创新与价值，独立审稿后由 AC 对照原文裁决分歧。更接近真实审稿，这一步的消耗约为单审稿人的 4 倍。").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("各模块使用的模型") {
+                ForEach(state.modules) { m in
+                    Picker("\(m.order). \(m.title)", selection: Binding(get: { state.config.moduleRoles[m.id] ?? m.role }, set: { state.config.moduleRoles[m.id] = $0 == m.role ? nil : $0 })) {
+                        Text("主力").tag("strong")
+                        Text("快速").tag("fast")
+                    }
+                }
+            }
+            Section("偏好") {
+                TextField("我的研究方向", text: $state.config.focus, axis: .vertical).lineLimit(2...3)
+                TextField("每次送入的全文字符上限", value: $state.config.maxChars, format: .number.grouping(.never))
+                Text("超出时按模块关注的章节截取。1M 上下文的模型（如 MiniMax-M3.1）可以设到 400000；32k 上下文的模型建议 50000。").font(.caption).foregroundStyle(.secondary)
+                Stepper("同时进行的模型调用：\(state.config.concurrency)", value: $state.config.concurrency, in: 1...8)
+                Toggle("实验审查时附带实验章节的页面截图（需要多模态模型，更费额度）", isOn: $state.config.attachPageImages)
+                Toggle("MiniMax 订阅额度用尽时，等到重置后自动继续", isOn: $state.config.waitForQuota)
+                Toggle("导入后自动获取全文", isOn: $state.config.autoFetch)
+                Toggle("后台任务完成时发通知", isOn: $state.config.notify)
+            }
+            Section("追问的快捷问题（每行一个）") {
+                TextEditor(text: $asks).frame(height: 90).font(.system(size: 12))
+                    .onChange(of: asks) { _, t in state.config.quickAsks = t.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { asks = state.config.quickAsks.joined(separator: "\n") }
+    }
+}
+
+// MARK: - 提示词
+
+struct PromptSettings: View {
+    @EnvironmentObject var state: AppState
+    @State private var files: [String] = []
+    @State private var current = ""
+    @State private var text = ""
+    @State private var dirty = false
+    @State private var field = "cs"
+
+    static let names = ["_system.md": "总原则（所有模块共用）", "_chat.md": "追问", "_compare.md": "多篇对比", "_figure.md": "图表讲解", "_screen.md": "发现：筛选与总结",
+                        "_panel_r1.md": "审稿人 A（方法）", "_panel_r2.md": "审稿人 B（实验）", "_panel_r3.md": "审稿人 C（创新与价值）", "_panel_ac.md": "AC 汇总"]
+
+    var body: some View {
+        HSplitView {
+            List(files, id: \.self, selection: Binding(get: { current }, set: { if let f = $0 { select(f) } })) { f in
+                HStack {
+                    Text(label(f)).lineLimit(1)
+                    if state.engine.prompts.isCustomized(f, field) { Spacer(); Image(systemName: "pencil.circle.fill").foregroundStyle(.orange).help("已修改") }
+                }.tag(f)
+            }.frame(minWidth: 210, maxWidth: 260)
+            VStack(alignment: .leading, spacing: 6) {
+                Picker("学科版本", selection: $field) { ForEach(Field.all) { Text($0.name).tag($0.id) } }.pickerStyle(.segmented).frame(width: 260)
+                    .onChange(of: field) { _, _ in reload(); select(current) }
+                Text("带读模块的文件开头（--- 之前）声明模块的名称、顺序、依赖（deps）、优先送入的章节（focus）和默认模型（role）。").font(.caption).foregroundStyle(.secondary)
+                TextEditor(text: $text).font(.system(size: 12, design: .monospaced)).onChange(of: text) { _, _ in dirty = true }
+                HStack {
+                    Button("恢复默认") { state.engine.prompts.reset(current, field); reload(); select(current) }.disabled(!state.engine.prompts.isCustomized(current, field))
+                    Spacer()
+                    Button("保存") { state.engine.prompts.save(current, text, field); dirty = false; reload() }.disabled(!dirty).keyboardShortcut("s")
+                }
+            }.padding(10)
+        }
+        .onAppear { reload(); if current.isEmpty, let f = files.first { select(f) } }
+    }
+
+    func label(_ f: String) -> String {
+        if let n = Self.names[f] { return n }
+        if let m = state.engine.modules(field).first(where: { $0.fileName == f }) { return "\(m.order). \(m.title)" }
+        return f
+    }
+
+    func reload() {
+        files = state.engine.prompts.allFiles(field).sorted { ($0.hasPrefix("_") ? 1 : 0, $0) < ($1.hasPrefix("_") ? 1 : 0, $1) }
+        state.modules = state.currentID.map { state.engine.modules(for: $0) } ?? state.engine.modules()
+    }
+
+    func select(_ f: String) {
+        current = f
+        text = state.engine.prompts.raw(f, field)
+        DispatchQueue.main.async { dirty = false }
+    }
+}
+
+// MARK: - 存储
+
+struct StorageSettings: View {
+    @EnvironmentObject var state: AppState
+    @State private var davPassword = ""
+    @State private var message = ""
+
+    var body: some View {
+        Form {
+            Section("PDF 归档位置") {
+                Picker("归档到", selection: $state.config.archive.kind) {
+                    Text("不归档").tag("none")
+                    Text("文件夹（iCloud 云盘、同步盘、移动硬盘、NAS）").tag("folder")
+                    Text("WebDAV 网盘（坚果云、Nextcloud、群晖等）").tag("webdav")
+                }
+                if state.config.archive.kind == "folder" {
+                    HStack {
+                        Text(state.config.archive.path.isEmpty ? "还没有选择" : state.config.archive.path).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("选择文件夹…") { if let u = pickFolder() { state.config.archive.path = u.path } }
+                    }
+                    Text("选在 iCloud 云盘里时，文件上传完成后会让系统清掉本地副本，只在云端保留。").font(.caption).foregroundStyle(.secondary)
+                }
+                if state.config.archive.kind == "webdav" {
+                    TextField("地址", text: $state.config.archive.url, prompt: Text("https://dav.example.com/dav/papers"))
+                    TextField("账号", text: $state.config.archive.user)
+                    SecureField("密码或应用密码", text: $davPassword).onChange(of: davPassword) { _, p in state.secrets.setKey(p, for: Engine.webdavSecret) }
+                    Button("测试连接") { Task { await testDAV() } }
+                }
+            }
+            Section("本地空间") {
+                TextField("本地 PDF 总大小上限（MB，0 表示不限）", value: $state.config.pdfCapMB, format: .number.grouping(.never))
+                Text("超过上限时，从最久没打开的 PDF 开始处理：设置了归档位置就归档；没有设置时只释放来自 arXiv 的（随时可以重新下载同一版本）。手动导入的、做过标注的、来自其他网站的 PDF 不会被自动删除。分析、笔记和全文文字始终留在本地，PDF 不在本地时带读、问答和引文核验照常可用。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("打开存储管理…") { state.sheet = .storage }
+            }
+            Section("资料库位置") {
+                Text(state.store.root.path).font(.caption).textSelection(.enabled).foregroundStyle(.secondary)
+                Text("每篇论文一个文件夹（标题 [编号]），里面是 paper.pdf、notes.md、analysis/各模块.md、chat.json 等普通文件，可以直接在访达里查看或用别的工具同步、备份。").font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Button("在访达中显示") { NSWorkspace.shared.open(state.store.root) }
+                    Button("移到别的位置…") { moveLibrary() }
+                    if state.store.root != Store.defaultRoot { Button("改回默认位置（不移动文件）") { UserDefaults.standard.removeObject(forKey: Store.libraryPathKey); message = "重新打开 App 后生效" } }
+                }
+            }
+            Section("从网页版迁移") {
+                Text("把之前网页版（论文带读助手文件夹里的 data 目录）的论文、分析、笔记、问答和模型配置搬过来。").font(.caption).foregroundStyle(.secondary)
+                Button("选择网页版的 data 文件夹…") { migrate() }
+            }
+            if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
+        }
+        .formStyle(.grouped)
+        .onAppear { davPassword = state.config.archive.kind == "webdav" ? state.secrets.key(for: Engine.webdavSecret) : "" }
+    }
+
+    func pickFolder() -> URL? {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true
+        p.canChooseFiles = false
+        p.canCreateDirectories = true
+        return p.runModal() == .OK ? p.url : nil
+    }
+
+    func testDAV() async {
+        guard let b = state.engine.archiveBackend() as? WebDAVArchive else { message = "请先填写地址"; return }
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("paperreader-test.txt")
+        try? "test".write(to: tmp, atomically: true, encoding: .utf8)
+        do {
+            try await b.put(tmp, name: ".paperreader-test.txt")
+            try await b.delete(".paperreader-test.txt")
+            message = "WebDAV 连接正常，可以读写"
+        } catch { message = "WebDAV 测试失败：\(error.localizedDescription)" }
+    }
+
+    func moveLibrary() {
+        guard state.engine.activeCount == 0 else { message = "有任务在进行，结束后再移动"; return }
+        guard let dir = pickFolder() else { return }
+        let dest = dir.appendingPathComponent("PaperReader 资料库")
+        do {
+            try Engine.copyLibrary(from: state.store.root, to: dest)
+            UserDefaults.standard.set(dest.path, forKey: Store.libraryPathKey)
+            message = "已复制到 \(dest.path)。重新打开 App 后使用新位置；确认无误后可以手动删除旧文件夹。"
+        } catch { message = "移动失败：\(error.localizedDescription)" }
+    }
+
+    func migrate() {
+        guard let dir = pickFolder() else { return }
+        let rep = Migration.importWebData(from: dir, store: state.store, secrets: state.secrets)
+        state.config = state.store.loadConfig()
+        state.reloadRows()
+        Task {
+            for pid in rep.needsText {
+                if let d = try? Data(contentsOf: state.store.pdfURL(pid)) { _ = try? await state.engine.ingest(pid, data: d, source: state.store.meta(pid)?.pdfURL ?? "迁移") }
+            }
+            state.reloadRows()
+            message = "迁移完成：\(rep.papers) 篇论文，\(rep.analyses) 份分析，\(rep.providers) 个服务商"
+        }
+    }
+}

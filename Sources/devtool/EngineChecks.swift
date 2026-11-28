@@ -372,3 +372,76 @@ final class Counter: @unchecked Sendable {
     func inc() { lock.lock(); n += 1; lock.unlock() }
     var value: Int { lock.lock(); defer { lock.unlock() }; return n }
 }
+
+extension Checks {
+    /// 生成一份演示资料库（真实 PDF + 模拟模型的输出），用来检查界面
+    @MainActor
+    static func demo(_ path: String) async {
+        let dir = URL(fileURLWithPath: path)
+        try? FileManager.default.removeItem(at: dir)
+        let store = Store(root: dir)
+        let client = LLMClient(session: MockLLM.session())
+        let eng = Engine(store: store, secrets: MemorySecrets(), client: client)
+        var cfg = AppConfig()
+        cfg.providers = [provider("openai")]
+        cfg.roles["strong"] = RoleConfig(provider: "po", model: "mock-strong")
+        eng.config = cfg
+        store.saveConfig(cfg)
+        var a = PaperMeta(id: "ax_1706.03762", title: "Attention Is All You Need")
+        a.url = "https://arxiv.org/abs/1706.03762"; a.tags = ["Transformer", "经典"]; a.score = "3/3/4"; a.starred = true
+        var b = PaperMeta(id: "or_iC2Y5WF0yT", title: "Vibe Building")
+        b.url = "https://openreview.net/forum?id=iC2Y5WF0yT"; b.tags = ["建筑", "Agent"]
+        var c = PaperMeta(id: "ax_2308.04079", title: "3D Gaussian Splatting for Real-Time Radiance Field Rendering")
+        c.tags = ["3D重建"]
+        store.upsert([a, b, c])
+        if let pdf = try? Data(contentsOf: fixtures.appendingPathComponent("1706.03762.pdf")) {
+            _ = try? await eng.ingest(a.id, data: pdf, source: "https://arxiv.org/pdf/1706.03762")
+            await eng.runPipeline(a.id, modeID: "deep").wait()
+        }
+        if let pdf = try? Data(contentsOf: fixtures.appendingPathComponent("2308.04079.pdf")) {
+            _ = try? await eng.ingest(c.id, data: pdf, source: "https://arxiv.org/pdf/2308.04079")
+            try? eng.releasePDF(c.id)
+        }
+        let sample = """
+        ## 整体框架
+
+        数据流：`输入序列 → Embedding + 位置编码 → N 层编码器 → N 层解码器 → Softmax`【P3·图1 "The Transformer - model architecture"】。
+
+        ## 模块逐个拆解
+
+        ### Scaled Dot-Product Attention
+        - **做什么**：对 query 和所有 key 做点积，除以 `√d_k` 后经 softmax 得到权重【P4 "We call our particular attention Scaled Dot-Product Attention"】
+        - **为什么这么设计**：点积注意力可以用高度优化的矩阵乘法实现【P4 "dot-product attention is much faster and more space-efficient in practice"】
+          - 嵌套要点：缩放是为了避免 softmax 进入梯度极小的区域
+        - **审稿人判断**：作者声称完全不需要循环结构【P2 "relying entirely on an attention mechanism to draw global dependencies"】，但这句是模型编的【P5 "our model strictly dominates every recurrent architecture ever proposed"】。
+
+        ## 设计选择与替代方案
+
+        | 设计选择 | 作者方案 | 可能的替代 | 是否有对比实验 |
+        |---|---|---|---|
+        | 位置编码 | 正弦函数 | 可学习的位置嵌入 | 有【P9·表3】 |
+        | 注意力头数 | 8 | 1、4、16、32 | 有，**单头明显变差** |
+        | 层数 | 6 | 2、4、8 | 有 |
+
+        ## 方法层面的疑点
+
+        1. 自注意力的复杂度是 `O(n²·d)`，长序列的代价文中只做了理论讨论
+        2. 没有分析不同位置编码外推到更长序列的效果
+
+        > 一段话复述：Transformer 用多头自注意力替代循环和卷积，让任意两个位置之间的路径长度变为常数，因而更容易并行，也更容易学到长距离依赖。
+
+        ```python
+        attn = softmax(Q @ K.T / sqrt(d_k)) @ V
+        ```
+        """
+        var meta = store.moduleResult(a.id, "method")?.meta ?? ModuleMeta()
+        meta.seconds = 41; meta.usage = Usage(input: 18234, output: 2210)
+        store.saveModule(a.id, "method", text: sample, meta: meta)
+        store.saveModule(a.id, "quiz", text: "### Q1. 为什么点积注意力要除以 √d_k？\n\n> **参考答案**：维度大时点积的数值会变大，softmax 进入梯度极小的区域【P4 \"pushing the softmax function into regions where it has extremely small gradients\"】。\n\n### Q2. 如果去掉位置编码会怎样？\n\n> **参考答案**：模型将无法区分词序。", meta: meta)
+        store.writeString(a.id, "notes.md", "位置编码这块值得细看。")
+        var p = Progress(); p.read = ["profile", "overview", "motivation"]
+        store.saveProgress(a.id, p)
+        UserDefaults.standard.set("method", forKey: "tab:ax_1706.03762")
+        print("演示资料库：\(dir.path)")
+    }
+}

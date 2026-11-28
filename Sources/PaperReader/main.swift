@@ -1,3 +1,0 @@
-import PaperCore
-
-print("placeholder")

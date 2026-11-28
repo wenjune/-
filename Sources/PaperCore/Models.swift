@@ -26,6 +26,10 @@ public struct PaperMeta: Codable, Identifiable, Hashable, Sendable {
     public var pdfEdited: Bool?
     public var lastOpened: Double?
     public var starred: Bool?
+    /// 学科版本：cs（计算机科学）或 comm（传播学）。nil 表示用设置里的默认值。
+    public var field: String?
+    /// 导入清单里给出的本地 PDF 路径（例如 Zotero 导出的附件路径）
+    public var localFile: String?
 
     public init(id: String, title: String) {
         self.id = id
@@ -210,6 +214,8 @@ public struct AppConfig: Codable, Equatable {
     /// 订阅额度用尽时自动等待重置后继续
     public var waitForQuota: Bool = true
     public var notify: Bool = true
+    /// 新导入论文默认的学科版本
+    public var defaultField: String = "cs"
     /// PDF 归档位置
     public var archive: ArchiveConfig = ArchiveConfig()
     /// 本地 PDF 的总大小上限（MB），0 表示不限制。超出后把最久没打开的自动归档或释放。
@@ -241,6 +247,17 @@ public struct AppConfig: Codable, Equatable {
         return !s.model.isEmpty && provider(s.provider) != nil
     }
     public func mode(_ id: String) -> ReadingMode { modes.first { $0.id == id } ?? modes.first ?? AppConfig.defaultModes[1] }
+}
+
+public struct Field: Identifiable, Hashable {
+    public var id: String
+    public var name: String
+    public var hint: String
+    public static let all = [
+        Field(id: "cs", name: "计算机科学", hint: "按顶会审稿的标准：技术正确性、实验证据、创新性、可复现性"),
+        Field(id: "comm", name: "传播学", hint: "按期刊匿名评审的标准：理论对话、研究设计、测量与抽样、论证与贡献"),
+    ]
+    public static func name(_ id: String) -> String { all.first { $0.id == id }?.name ?? id }
 }
 
 // MARK: - 工具
