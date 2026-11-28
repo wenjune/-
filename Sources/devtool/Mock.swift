@@ -119,7 +119,7 @@ final class MockLLM: URLProtocol {
         }
         var text = "<think>先读全文。</think>## 模拟输出\n\n- 模型：`\(model)`\n- 任务：\(task.isEmpty ? "对比" : task)\n"
         text += "- 证据：并行化更好【P2 \"The Transformer allows for significantly more parallelization\"】，编造的引句【P3 \"this sentence was never written by the authors at all\"】，见【P4·图1】。\n"
-        if task.contains("速览") { text += "\n## 一句话看懂\n\n只用注意力机制做序列转换【P1】。\n" }
+        if task.contains("速览") || task.contains("速读") { text += "\n## 一句话看懂\n\n只用注意力机制做序列转换【P1】。\n" }
         if task.contains("独立审稿") { text += "\n### 评分\n- Rating：3\n" }
         if model == "cut-model" { text += "未完" }
         let chunks = stride(from: 0, to: text.count, by: 9).map { i -> String in

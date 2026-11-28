@@ -2,7 +2,7 @@ id: review
 title: 模拟审稿
 order: 8
 role: strong
-deps: profile, motivation, method, experiments, novelty, weaknesses
+deps: motivation, method, experiments, novelty, weaknesses
 focus: all
 desc: 按 ICLR 2027 审稿表格写一份完整、公正的审稿意见并打分
 ---

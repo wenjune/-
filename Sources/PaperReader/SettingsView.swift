@@ -25,6 +25,11 @@ struct ModelSettings: View {
     @State private var keys: [String: String] = [:]
     @State private var keysLoaded = false
     @State private var status: [String: String] = [:]
+    @State private var quickKey = ""
+    @State private var quickPreset = Presets.all[0].id
+    @State private var quickStatus = ""
+    @State private var quickBusy = false
+    @State private var advanced = false
 
     static let roles: [(String, String, String)] = [
         ("strong", "主力模型", "动机、方法、实验、不足、审稿等深度分析"),
@@ -37,19 +42,35 @@ struct ModelSettings: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("服务商").font(.headline)
-                Text("可以添加多个。API Key 保存在系统钥匙串里，不写入配置文件。").font(.caption).foregroundStyle(.secondary)
-                ForEach($state.config.providers) { $p in providerCard($p) }
+                Text("快速配置").font(.headline)
+                Text("粘贴 API Key 就行：会自动识别服务商、选好深度分析和速读用的模型，并测试连接。这些服务只提供 Key，没有网页登录的方式。").font(.caption).foregroundStyle(.secondary)
                 HStack {
-                    Picker("", selection: $preset) { ForEach(Presets.all) { Text($0.name).tag($0.id) } }.labelsHidden().frame(width: 260)
-                    Button("添加服务商") { add() }
+                    SecureField("API Key", text: $quickKey).textFieldStyle(.roundedBorder)
+                        .onChange(of: quickKey) { _, k in if let id = Presets.detect(key: k) { quickPreset = id } }
+                    Picker("", selection: $quickPreset) { ForEach(Presets.all.filter { !$0.baseURL.isEmpty }) { Text($0.name).tag($0.id) } }.labelsHidden().frame(width: 220)
+                    Button(quickBusy ? "连接中…" : "连接") {
+                        quickBusy = true
+                        Task { quickStatus = await state.quickSetup(key: quickKey, presetID: quickPreset); quickBusy = false; if quickStatus.hasPrefix("连接成功") { quickKey = ""; keysLoaded = false; loadKeys() } }
+                    }.disabled(quickBusy || (quickKey.isEmpty && quickPreset != "ollama")).keyboardShortcut(.defaultAction)
                 }
-                Divider()
-                Text("模型分配").font(.headline)
-                Text("深度分析用强模型，抽取和速览用快模型，可以明显省时间和额度。").font(.caption).foregroundStyle(.secondary)
-                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 8) {
-                    GridRow { Text("用途"); Text("服务商"); Text("模型"); Text("思考强度"); Text("最大输出"); Text("") }.font(.caption).foregroundStyle(.secondary)
-                    ForEach(Self.roles, id: \.0) { id, name, hint in roleRow(id, name, hint) }
+                if !quickStatus.isEmpty { Text(quickStatus).font(.callout).foregroundStyle(quickStatus.hasPrefix("连接成功") ? .green : .red) }
+                if state.config.isConfigured {
+                    let s = state.config.role("strong"), f = state.config.role("fast")
+                    Text("当前：深度分析 \(s.model)，速读 \(f.model)（\(state.config.provider(s.provider)?.name ?? "")）").font(.callout)
+                }
+                DisclosureGroup("高级：多个服务商、各用途分别指定模型、思考强度、最大输出", isExpanded: $advanced) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach($state.config.providers) { $p in providerCard($p) }
+                        HStack {
+                            Picker("", selection: $preset) { ForEach(Presets.all) { Text($0.name).tag($0.id) } }.labelsHidden().frame(width: 260)
+                            Button("添加服务商") { add() }
+                        }
+                        Text("思考过程也占输出额度。输出被截断时会自动续写；经常续写的话把最大输出调大，或者把思考强度调低。").font(.caption).foregroundStyle(.secondary)
+                        Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 8) {
+                            GridRow { Text("用途"); Text("服务商"); Text("模型"); Text("思考强度"); Text("最大输出"); Text("") }.font(.caption).foregroundStyle(.secondary)
+                            ForEach(Self.roles, id: \.0) { id, name, hint in roleRow(id, name, hint) }
+                        }
+                    }.padding(.top, 8)
                 }
             }.padding(18)
         }

@@ -273,6 +273,30 @@ public final class Store: @unchecked Sendable {
     public func loadConfig() -> AppConfig {
         guard let d = try? Data(contentsOf: configURL) else { return AppConfig() }
         var cfg = lenientDecode(d, default: AppConfig())
+        // 旧配置升级：换成精简后的阅读模式；输出上限调大（思考过程也占输出额度，太小会被截断）；过高的思考强度降下来
+        let hadVersion = ((try? JSONSerialization.jsonObject(with: d)) as? [String: Any])?["configVersion"] != nil
+        if !hadVersion {
+            cfg.modes = AppConfig.defaultModes
+            cfg.defaultMode = "quick"
+            for (k, def) in AppConfig().roles {
+                guard var r = cfg.roles[k] else { continue }
+                r.maxTokens = max(r.maxTokens ?? 0, def.maxTokens ?? 32000)
+                if ["xhigh", "max"].contains(r.effort ?? "") { r.effort = "medium" }
+                cfg.roles[k] = r
+            }
+            cfg.configVersion = 2
+        }
+        if cfg.configVersion < 3 {
+            // 速读用低思考强度：没有单独指定快速模型时，沿用主力模型但把思考强度降到最低档
+            if let s = cfg.roles["strong"], !s.model.isEmpty, (cfg.roles["fast"]?.model ?? "").isEmpty, cfg.provider(s.provider)?.isMiniMax == true {
+                var f = s
+                f.effort = "low"
+                f.maxTokens = 32000
+                cfg.roles["fast"] = f
+            }
+            cfg.configVersion = 3
+            saveConfig(cfg)
+        }
         for (k, v) in AppConfig().roles where cfg.roles[k] == nil { cfg.roles[k] = v }
         if cfg.modes.isEmpty { cfg.modes = AppConfig.defaultModes }
         cfg.concurrency = min(max(cfg.concurrency, 1), 8)

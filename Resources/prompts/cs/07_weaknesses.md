@@ -2,7 +2,7 @@ id: weaknesses
 title: 不足与风险
 order: 7
 role: strong
-deps: profile, motivation, method, experiments, novelty
+deps: motivation, method, experiments, novelty
 focus: method, experiments, conclusion, appendix
 desc: 综合前面的分析，按严重程度梳理问题、适用边界与复现风险
 ---

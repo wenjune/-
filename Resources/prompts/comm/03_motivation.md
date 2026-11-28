@@ -2,7 +2,7 @@ id: motivation
 title: 研究问题与理论框架
 order: 3
 role: strong
-deps: profile
+deps: 
 focus: abstract, intro, related, front
 desc: 审查问题的提出、文献对话、概念界定和假设的推导
 ---

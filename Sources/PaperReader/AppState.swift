@@ -73,6 +73,8 @@ final class AppState: ObservableObject {
     @Published var quote = ""
     @Published var regionMode = false
     @Published var storageLine = ""
+    /// 侧边栏顶部的学科切换：决定列表里显示哪个学科的论文，也是新导入论文的默认学科
+    @Published var fieldTab = "cs" { didSet { if fieldTab != oldValue { config.defaultField = fieldTab } } }
     var pages: PaperPages?
     private var bag = Set<AnyCancellable>()
     private var noteTimer: Timer?
@@ -93,7 +95,9 @@ final class AppState: ObservableObject {
         engine.onPaperChanged = { [weak self] pid in self?.paperChanged(pid) }
         engine.onRunFinished = { [weak self] run in self?.runFinished(run) }
         reloadRows()
-        if let last = UserDefaults.standard.string(forKey: "lastPaper"), rows.contains(where: { $0.id == last }) {
+        fieldTab = config.defaultField
+        if let last = UserDefaults.standard.string(forKey: "lastPaper"), let r = rows.first(where: { $0.id == last }) {
+            fieldTab = r.meta.field ?? "cs"
             selection = [last]
             open(last)
         }
@@ -107,7 +111,8 @@ final class AppState: ObservableObject {
         r.hasText = store.hasText(m.id)
         let done = store.doneModules(m.id)
         let hasReviews = !store.readString(m.id, "reviews.md").isEmpty
-        let want = modules.filter { hasReviews || !$0.needsReviews }
+        let inMode = Set(config.mode(config.defaultMode).modules)
+        let want = modules.filter { inMode.contains($0.id) && (hasReviews || !$0.needsReviews) }
         r.total = want.count
         r.done = want.filter { done.contains($0.id) }.count
         r.finished = store.progress(m.id).finished
@@ -141,6 +146,7 @@ final class AppState: ObservableObject {
     var visibleRows: [PaperRow] {
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
         var out = rows.filter { r in
+            if (r.meta.field ?? "cs") != fieldTab { return false }
             if !statusFilter.isEmpty, r.state != statusFilter, !(statusFilter == "partial" && r.state == "run"),
                !(statusFilter == "starred" && r.meta.starred == true) { return false }
             if !tagFilter.isEmpty, !r.meta.tags.contains(tagFilter) { return false }
@@ -299,10 +305,9 @@ final class AppState: ObservableObject {
             id = store.findWithoutText(matching: [name, stem])
         }
         if id == nil {
-            let m = PaperMeta(id: CSVImport.paperID(title: name, url: ""), title: url.lastPathComponent)
+            var m = PaperMeta(id: CSVImport.paperID(title: name, url: ""), title: url.lastPathComponent)
+            m.field = fieldTab
             store.upsert([m])
-            let f = config.defaultField
-            if f != "cs" { store.updateMeta(m.id) { $0.field = f } }
             id = m.id
             created = true
         }
@@ -414,8 +419,38 @@ final class AppState: ObservableObject {
 
     func setField(_ pid: String, _ field: String) {
         store.updateMeta(pid) { $0.field = field }
-        if pid == currentID { modules = engine.modules(for: pid) }
+        if pid == currentID { modules = engine.modules(for: pid); fieldTab = field }
         paperChanged(pid)
+    }
+
+    // MARK: 快速配置模型
+
+    /// 只需要一个 API Key：识别服务商、取模型列表、分配主力和快速模型、测试连接
+    func quickSetup(key: String, presetID: String) async -> String {
+        guard let ps = Presets.preset(presetID), !ps.baseURL.isEmpty else { return "失败：这个服务商需要先填接口地址，请在下面手动添加" }
+        let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        var p = config.providers.first { $0.baseURL == ps.baseURL } ?? Provider(name: ps.name, kind: ps.kind, baseURL: ps.baseURL, preset: ps.id)
+        p.name = ps.name; p.kind = ps.kind; p.preset = ps.id
+        secrets.setKey(k, for: p.id)
+        var models = ps.models
+        if models.isEmpty { models = (try? await engine.client.listModels(p, apiKey: k)) ?? [] }
+        let pick = Presets.pick(models)
+        guard !pick.strong.isEmpty else { return "失败：没有取到模型列表，请检查 Key 是否正确" }
+        var req = LLMRequest(provider: p, apiKey: k, model: pick.fast, messages: [LLMMessage(role: "user", text: "请只回复：连接成功")], temperature: nil, maxTokens: 2048,
+                             effort: p.isMiniMax ? "low" : nil)
+        req.maxRetries = 0
+        do { _ = try await engine.client.stream(req) } catch { return "失败：\(error.localizedDescription)" }
+        var cfg = config
+        // 同一个地址只留一个服务商
+        cfg.providers.removeAll { $0.baseURL == ps.baseURL && $0.id != p.id }
+        if let i = cfg.providers.firstIndex(where: { $0.id == p.id }) { cfg.providers[i] = p } else { cfg.providers.append(p) }
+        var strong = RoleConfig(provider: p.id, model: pick.strong, maxTokens: 64000), fast = RoleConfig(provider: p.id, model: pick.fast, maxTokens: 32000)
+        if p.isMiniMax { strong.effort = "medium"; fast.effort = "low" }
+        cfg.roles["strong"] = strong
+        cfg.roles["fast"] = fast
+        for r in ["chat", "vision"] { cfg.roles[r]?.provider = ""; cfg.roles[r]?.model = "" }
+        config = cfg
+        return "连接成功。深度分析用 \(pick.strong)，速读用 \(pick.fast)" + (p.isMiniMax ? "（思考强度分别为中、低，可以在下面调整）" : "")
     }
 
     // MARK: 内存

@@ -2,7 +2,7 @@ id: overview
 title: 速览与阅读路线
 order: 2
 role: fast
-deps: profile
+deps: 
 focus: abstract, intro, conclusion
 desc: 先建立整体认知：一句话看懂、核心直觉、先修知识、推荐阅读路线
 ---

@@ -2,7 +2,7 @@ id: method
 title: 研究设计与方法
 order: 4
 role: strong
-deps: profile
+deps: 
 focus: method, front, appendix
 desc: 逐项审查设计、抽样、测量、分析过程和研究伦理，按论文自身的范式评价
 ---

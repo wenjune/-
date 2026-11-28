@@ -2,7 +2,7 @@ id: insights
 title: 研究启发
 order: 10
 role: strong
-deps: profile, weaknesses
+deps: weaknesses
 focus: method, experiments, conclusion, references
 desc: 结合你的研究方向，提炼可借鉴的理论、方法、后续选题与追读文献
 ---

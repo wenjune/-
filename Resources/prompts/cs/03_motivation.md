@@ -2,7 +2,7 @@ id: motivation
 title: 动机与问题定义
 order: 3
 role: strong
-deps: profile
+deps: 
 focus: abstract, intro, related, front
 desc: 拆解作者的论证链条，审查动机是否成立、缺口是否真实
 ---

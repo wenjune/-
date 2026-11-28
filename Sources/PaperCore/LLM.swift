@@ -39,6 +39,27 @@ public enum Presets {
 
     public static func preset(_ id: String?) -> ProviderPreset? { all.first { $0.id == id } }
 
+    /// 根据 Key 的前缀猜服务商，猜不出返回 nil
+    public static func detect(key: String) -> String? {
+        let k = key.trimmingCharacters(in: .whitespaces)
+        if k.hasPrefix("sk-cp-") || k.hasPrefix("sk-api-") { return "minimax-cn" }
+        if k.hasPrefix("sk-ant-") { return "anthropic" }
+        if k.hasPrefix("sk-or-") { return "openrouter" }
+        if k.hasPrefix("AIza") { return "gemini" }
+        if k.hasPrefix("sk-proj-") { return "openai" }
+        return nil
+    }
+
+    /// 从模型列表里挑一个做深度分析的、一个做速读的
+    public static func pick(_ models: [String]) -> (strong: String, fast: String) {
+        guard let first = models.first else { return ("", "") }
+        let chat = models.filter { m in !["embed", "tts", "whisper", "image", "audio", "rerank", "moderation", "video", "speech"].contains { m.lowercased().contains($0) } }
+        func best(_ keys: [String]) -> String? { keys.lazy.compactMap { k in chat.last { $0.lowercased().contains(k) } }.first }
+        let strong = best(["opus", "reasoner", "pro", "sonnet", "max", "plus", "large", "m3"]) ?? chat.first ?? first
+        let fast = best(["flash", "haiku", "mini", "lite", "turbo", "chat", "small"]) ?? strong
+        return (strong, fast)
+    }
+
     /// MiniMax 两种协议的地址只差后缀，切换协议时自动换
     public static func swapProtocol(_ baseURL: String, to kind: String) -> String {
         guard (URL(string: baseURL)?.host ?? "").contains("minimax") else { return baseURL }
@@ -273,6 +294,7 @@ public final class LLMClient: @unchecked Sendable {
                     if opts.effort != nil, low.contains("effort") || low.contains("output_config") || low.contains("reasoning") { opts.effort = nil; continue }
                     if low.contains("temperature"), opts.temperature != nil { opts.temperature = nil; continue }
                     if low.contains("max_tokens") || low.contains("max_completion_tokens"), opts.maxTokens != nil, r.provider.kind != "anthropic" { opts.maxTokens = nil; continue }
+                    if low.contains("max_tokens"), let m = opts.maxTokens, m > 4096, r.provider.kind == "anthropic" { opts.maxTokens = m / 2; continue }
                 }
                 if [408, 409, 429, 500, 502, 503, 504, 529].contains(code), attempt < min(waits.count, r.maxRetries) {
                     onEvent(.note("服务端返回 \(code)，\(Int(waits[attempt])) 秒后重试…"))

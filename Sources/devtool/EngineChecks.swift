@@ -100,22 +100,22 @@ extension Checks {
         check("导入 PDF：页数与章节", info?.nPages == 15 && (info?.sections.count ?? 0) >= 8)
         check("标题是链接时用 PDF 里识别的标题替换", store.meta(m.id)?.title == "Attention Is All You Need", store.meta(m.id)?.title ?? "")
 
-        check("模块定义加载", eng.modules().map(\.id) == ["profile", "overview", "motivation", "method", "experiments", "novelty", "weaknesses", "review", "realreview", "insights", "quiz"], "\(eng.modules().map(\.id))")
+        check("模块定义加载", eng.modules().map(\.id) == ["brief", "profile", "overview", "motivation", "method", "experiments", "novelty", "weaknesses", "review", "realreview", "insights", "quiz"], "\(eng.modules().map(\.id))")
         let waves = Engine_waves(eng)
-        check("依赖编排：档案最先，汇总类最后", waves.first == ["profile"] && waves.last?.contains("review") == true && waves.count >= 3, "\(waves)")
-        check("速读模式只需 3 个模块", eng.pendingModules(m.id, modeID: "quick") == ["profile", "overview", "weaknesses"])
+        check("依赖编排：互不依赖的模块同一批并行，汇总类最后", waves.first?.contains("brief") == true && waves.first?.contains("method") == true && waves.last?.contains("review") == true && waves.count >= 3, "\(waves)")
+        check("速读模式只需一次调用", eng.pendingModules(m.id, modeID: "quick") == ["brief"])
 
         MockLLM.reset()
         let run = eng.runPipeline(m.id, modeID: "deep")
         await run.wait()
         check("一键带读完成", run.status == .done, run.error)
         let done = store.doneModules(m.id)
-        check("生成 10 个模块（没有真实审稿时跳过对照）", done.count == 10 && !done.contains("realreview"), "\(done.sorted())")
-        let prof = store.moduleResult(m.id, "profile"), meth = store.moduleResult(m.id, "method")
-        check("档案用快速模型、方法用主力模型", prof?.meta.model == "mock-fast" && meth?.meta.model == "mock-strong", "\(prof?.meta.model ?? "") \(meth?.meta.model ?? "")")
+        check("精读模式生成 6 个模块", done.count == 6 && done.contains("brief") && done.contains("weaknesses"), "\(done.sorted())")
+        let prof = store.moduleResult(m.id, "brief"), meth = store.moduleResult(m.id, "method")
+        check("速读用快速模型、方法用主力模型", prof?.meta.model == "mock-fast" && meth?.meta.model == "mock-strong", "\(prof?.meta.model ?? "") \(meth?.meta.model ?? "")")
         check("思考过程单独保存，不混进正文", meth?.meta.think.contains("推理") == true && meth?.text.contains("<think>") == false)
-        let methodReq = MockLLM.seen.first { MockLLM.userText($0).contains("任务：方法深读") }
-        check("后续模块带上了论文档案", MockLLM.userText(methodReq).contains("前序带读结果") && MockLLM.userText(methodReq).contains("【论文档案】"))
+        let weakReq = MockLLM.seen.first { MockLLM.userText($0).contains("任务：不足与风险") }
+        check("汇总类模块带上了前面的分析", MockLLM.userText(weakReq).contains("前序带读结果") && MockLLM.userText(weakReq).contains("【方法深读】"))
         check("一句话总结写入列表摘要", store.readString(m.id, "summary.txt") == "只用注意力机制做序列转换。", store.readString(m.id, "summary.txt"))
         check("再次一键带读不重复生成", eng.pendingModules(m.id, modeID: "deep").isEmpty)
 
@@ -138,7 +138,7 @@ extension Checks {
 
         // 真实审稿对照
         store.writeString(m.id, "reviews.md", "Reviewer 1: rating 3 ...")
-        check("有真实审稿后，对照模块进入待生成", eng.pendingModules(m.id, modeID: "deep") == ["realreview"])
+        check("有真实审稿后，对照模块进入待生成", eng.pendingModules(m.id, modeID: "review").contains("realreview"))
 
         // 问答与图表
         MockLLM.reset()
@@ -199,7 +199,7 @@ extension Checks {
         check("全库搜索命中笔记", hits.contains { $0.place == "notes" && $0.paperID == m.id })
         check("全库搜索命中分析内容和标签", !LibrarySearch.search("模拟输出", store: store, modules: eng.modules()).isEmpty && LibrarySearch.search("测试", store: store, modules: eng.modules()).contains { $0.place == "title" })
         let est = eng.estimate([m2.id], modeID: "deep")
-        check("批量前估算调用次数和 token", est.calls == 9 && est.inputTokens > 50_000, "\(est)")
+        check("批量前估算调用次数和 token", est.calls == 6 && est.inputTokens > 50_000, "\(est)")
 
         // 取消
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "fail500")
@@ -260,7 +260,7 @@ extension Checks {
 
         // 提示词覆盖
         let pl = PromptLibrary(store: s2)
-        check("自带提示词可读", pl.text("_system.md").contains("证据优先") && pl.modules().count == 11)
+        check("自带提示词可读", pl.text("_system.md").contains("证据优先") && pl.modules().count == 12)
         let name = "04_method.md"
         pl.save(name, pl.raw(name).replacingOccurrences(of: "title: 方法深读", with: "title: 方法精读"))
         check("用户修改的提示词覆盖自带版本", pl.modules().first { $0.id == "method" }?.title == "方法精读" && pl.isCustomized(name))

@@ -2,7 +2,7 @@ id: realreview
 title: 真实审稿对照
 order: 9
 role: strong
-deps: profile, review
+deps: review
 focus: all
 needs_reviews: true
 desc: 对照真实的评审意见：共识、分歧、争议点、作者回应与修改

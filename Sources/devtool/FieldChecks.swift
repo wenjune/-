@@ -14,7 +14,7 @@ extension Checks {
         let store = Store(root: dir)
         let pl = PromptLibrary(store: store)
         let cs = pl.modules("cs"), comm = pl.modules("comm")
-        check("两个版本各 11 个模块，模块编号一致", cs.count == 11 && cs.map(\.id) == comm.map(\.id), "\(comm.map(\.id))")
+        check("两个版本各 12 个模块，模块编号一致", cs.count == 12 && cs.map(\.id) == comm.map(\.id), "\(comm.map(\.id))")
         check("传播学版的模块名称和内容不同", comm.first { $0.id == "method" }?.title == "研究设计与方法" && comm.first { $0.id == "experiments" }?.body.contains("替代解释") == true)
         check("两个版本的总原则都要求全面视角", pl.text("_system.md", "cs").contains("全面视角") && pl.text("_system.md", "comm").contains("全面视角") && pl.text("_system.md", "comm").contains("传播学"))
         check("通用提示词两个版本共用", pl.text("_chat.md", "comm") == pl.text("_chat.md", "cs") && !pl.text("_screen.md", "cs").isEmpty)

@@ -75,7 +75,7 @@ struct ImportSheet: View {
                 }
             }
         }
-        .onAppear { field = state.config.defaultField; if field == "comm" { mode = "cite" } }
+        .onAppear { field = state.fieldTab; if field == "comm" { mode = "cite" } }
     }
 
     var editor: some View {

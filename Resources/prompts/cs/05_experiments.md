@@ -2,7 +2,7 @@ id: experiments
 title: 实验审查
 order: 5
 role: strong
-deps: profile
+deps: 
 focus: experiments, appendix, conclusion
 page_images: experiments
 desc: 声称-证据对照、公平性、消融充分性、统计可靠性、缺失实验

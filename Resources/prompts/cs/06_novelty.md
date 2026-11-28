@@ -2,7 +2,7 @@ id: novelty
 title: 创新性与相关工作
 order: 6
 role: strong
-deps: profile
+deps: 
 focus: intro, related, method, references
 desc: 定位最接近的工作，逐条评估创新点是本质改进还是工程组合
 ---

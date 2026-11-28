@@ -2,7 +2,7 @@ id: review
 title: 模拟审稿
 order: 8
 role: strong
-deps: profile, motivation, method, experiments, novelty, weaknesses
+deps: motivation, method, experiments, novelty, weaknesses
 focus: all
 desc: 按期刊匿名评审的格式写一份完整、公正的评审意见并给出处理建议
 ---

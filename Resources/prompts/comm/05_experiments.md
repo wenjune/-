@@ -2,7 +2,7 @@ id: experiments
 title: 证据与分析
 order: 5
 role: strong
-deps: profile
+deps: 
 focus: experiments, conclusion, appendix
 page_images: experiments
 desc: 逐条核对发现与证据、替代解释、效应大小、结论的边界

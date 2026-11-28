@@ -194,10 +194,10 @@ public struct AppConfig: Codable, Equatable {
     public var providers: [Provider] = []
     /// strong / fast / chat / vision
     public var roles: [String: RoleConfig] = [
-        "strong": RoleConfig(maxTokens: 16000),
-        "fast": RoleConfig(maxTokens: 8000),
-        "chat": RoleConfig(temperature: 0.5, maxTokens: 8000),
-        "vision": RoleConfig(maxTokens: 8000),
+        "strong": RoleConfig(maxTokens: 64000),
+        "fast": RoleConfig(maxTokens: 32000),
+        "chat": RoleConfig(temperature: 0.5, maxTokens: 32000),
+        "vision": RoleConfig(maxTokens: 32000),
     ]
     public var moduleRoles: [String: String] = [:]
     public var focus: String = "3D 生成、城市场景、建筑、CAD，以及 LLM Agent 与这些方向的结合"
@@ -207,7 +207,9 @@ public struct AppConfig: Codable, Equatable {
     /// single = 单审稿人；panel = 三位审稿人加 AC 汇总
     public var reviewStyle: String = "single"
     public var modes: [ReadingMode] = AppConfig.defaultModes
-    public var defaultMode: String = "deep"
+    public var defaultMode: String = "quick"
+    /// 配置格式的版本，用于升级旧配置
+    public var configVersion: Int = 3
     /// 实验审查时附带实验章节的页面截图（需要多模态模型）
     public var attachPageImages: Bool = false
     public var maxPageImages: Int = 8
@@ -227,9 +229,9 @@ public struct AppConfig: Codable, Equatable {
     public init() {}
 
     public static let defaultModes: [ReadingMode] = [
-        ReadingMode(id: "quick", name: "速读", modules: ["profile", "overview", "weaknesses"]),
-        ReadingMode(id: "deep", name: "精读", modules: ["profile", "overview", "motivation", "method", "experiments", "novelty", "weaknesses", "review", "realreview", "insights", "quiz"]),
-        ReadingMode(id: "review", name: "审稿", modules: ["profile", "motivation", "method", "experiments", "novelty", "weaknesses", "review", "realreview"]),
+        ReadingMode(id: "quick", name: "速读", modules: ["brief"]),
+        ReadingMode(id: "deep", name: "精读", modules: ["brief", "motivation", "method", "experiments", "novelty", "weaknesses"]),
+        ReadingMode(id: "review", name: "审稿", modules: ["method", "experiments", "novelty", "weaknesses", "review", "realreview"]),
     ]
 
     public func role(_ name: String) -> RoleConfig {

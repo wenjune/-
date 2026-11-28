@@ -2,7 +2,7 @@ id: quiz
 title: 理解自测
 order: 11
 role: fast
-deps: profile, method
+deps: method
 focus: method, experiments
 desc: 8 道检验真正读懂的题目，答案默认折叠
 ---

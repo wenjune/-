@@ -465,21 +465,41 @@ public final class Engine: ObservableObject {
                                                                          LLMMessage(role: "user", text: user, images: ctx.images)])
         try Task.checkCancellation()
         var text = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 正文为空但有思考内容：输出额度被思考过程用完了
+        if text.isEmpty, c.result.cut { throw LLMError.config("模型的思考过程用完了输出额度，正文没有写出来。请在设置里调低思考强度，或者调大最大输出") }
         guard !text.isEmpty else { throw LLMError.empty }
-        if c.result.cut { text += Engine.cutNote }
+        // 输出到上限被截断时自动接着写，最多续两次
+        var cut = c.result.cut, usage = c.result.usage, rounds = 0
+        while cut, rounds < 2 {
+            rounds += 1
+            run.addLog("输出到达长度上限，自动续写（第 \(rounds) 次）")
+            let more = try await call(run, role: role, messages: [
+                LLMMessage(role: "system", text: prompts.text("_system.md", field(pid))), LLMMessage(role: "user", text: user),
+                LLMMessage(role: "assistant", text: text),
+                LLMMessage(role: "user", text: "你的回答因为长度上限中断了。请从中断的地方接着写完，不要重复已经写过的内容，不要加任何开场白。"),
+            ]) { _ in }
+            try Task.checkCancellation()
+            let part = more.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if part.isEmpty { break }
+            text += (text.hasSuffix("|") || part.hasPrefix("|") ? "\n" : "") + part
+            usage = Usage(input: usage.input + more.result.usage.input, output: usage.output + more.result.usage.output)
+            cut = more.result.cut
+            run.replaceLive(text)
+        }
+        if cut { text += Engine.cutNote }
         var meta = ModuleMeta()
         meta.model = c.role.model
         meta.provider = c.provider.name
         meta.role = role
         meta.time = Date().timeIntervalSince1970
         meta.seconds = (Date().timeIntervalSince(t0) * 10).rounded() / 10
-        meta.usage = c.result.usage
+        meta.usage = usage
         meta.truncated = ctx.truncated
-        meta.outputCut = c.result.cut
+        meta.outputCut = cut
         meta.charsIn = user.count
         meta.think = String(c.result.thinking.suffix(20000))
         store.saveModule(pid, m.id, text: text, meta: meta)
-        if m.id == "overview" { saveSummary(pid, text) }
+        if m.id == "overview" || m.id == "brief" { saveSummary(pid, text) }
     }
 
     /// 从"速览"里摘出一句话总结，显示在论文列表里

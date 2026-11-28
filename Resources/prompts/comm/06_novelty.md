@@ -2,7 +2,7 @@ id: novelty
 title: 理论贡献与学术对话
 order: 6
 role: strong
-deps: profile
+deps: 
 focus: intro, related, conclusion, references
 desc: 定位最接近的研究，判断贡献是推进理论、提供新证据还是情境迁移
 ---

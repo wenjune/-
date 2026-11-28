@@ -2,7 +2,7 @@ id: method
 title: 方法深读
 order: 4
 role: strong
-deps: profile
+deps: 
 focus: method, front, appendix
 desc: 逐模块拆解方法：做什么、为什么、公式直觉、隐含假设、替代方案
 ---
