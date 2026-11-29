@@ -339,7 +339,8 @@ struct ChatTab: View {
                         HStack { ForEach(state.config.quickAsks, id: \.self) { q in Button(q) { send(q) }.controlSize(.small).buttonStyle(.bordered) } }
                     }
                     HStack(alignment: .bottom) {
-                        TextField("问点什么…（⌘ + 回车发送）", text: $input, axis: .vertical).lineLimit(1...5).textFieldStyle(.roundedBorder)
+                        TextField("直接问，口语也行。回车发送，⌥ + 回车换行", text: $input, axis: .vertical).lineLimit(1...5).textFieldStyle(.roundedBorder)
+                            .onSubmit { send(input) }
                         Button("发送") { send(input) }.keyboardShortcut(.return, modifiers: .command).disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
                         if !d.chat.isEmpty {
                             Button("清空") { state.store.saveChat(pid, []); state.reloadDetail() }
