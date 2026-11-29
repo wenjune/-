@@ -317,9 +317,21 @@ public final class LLMClient: @unchecked Sendable {
         }
     }
 
+    /// 等响应头的最长时间（秒）
+    nonisolated(unsafe) public static var headerTimeout: Double = 90
+
     /// 逐行读取 SSE。HTTP 状态不是 2xx 时把响应体读出来当错误信息。
     func sse(_ req: URLRequest, _ onData: (String) throws -> Bool) async throws {
-        let (bytes, resp) = try await session.bytes(for: req)
+        // 流式接口在开始生成之前就会返回响应头。90 秒还没有任何回应，多半是连接卡住了（代理、网络切换），
+        // 放弃这次连接交给外层重试，不要干等到 5 分钟的空闲超时。
+        let session = self.session
+        let (bytes, resp) = try await withThrowingTaskGroup(of: (URLSession.AsyncBytes, URLResponse)?.self) { g in
+            g.addTask { try await session.bytes(for: req) }
+            g.addTask { try await Task.sleep(nanoseconds: UInt64(LLMClient.headerTimeout * 1e9)); return nil }
+            defer { g.cancelAll() }
+            guard let first = try await g.next(), let got = first else { throw URLError(.timedOut) }
+            return got
+        }
         let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
         guard (200..<300).contains(code) else {
             var data = Data()

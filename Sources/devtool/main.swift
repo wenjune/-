@@ -21,6 +21,14 @@ if args.first == "--demo", args.count > 1 {
     await Checks.demo(args[1])
     exit(0)
 }
+if args.first == "--quota" {
+    await Checks.liveQuota()
+    exit(0)
+}
+if args.first == "--ask" {
+    await Checks.liveAsk(Array(args.dropFirst()))
+    exit(0)
+}
 if args.first == "--live" {
     await Checks.live(args.count > 1 ? args[1] : "brief")
     exit(0)

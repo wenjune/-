@@ -451,7 +451,7 @@ public final class Engine: ObservableObject {
 
     static let cutNote = "\n\n> 注意：输出达到长度上限被截断了。可以在设置里调大这个模型的 max_tokens，然后重新生成。"
 
-    func execModule(_ run: LiveRun, _ pid: String, _ m: ModuleDef, roleOverride: String?) async throws {
+    func execModule(_ run: LiveRun, _ pid: String, _ m: ModuleDef, roleOverride: String?, instruction: String = "") async throws {
         let title = store.meta(pid)?.title ?? ""
         let role = roleOverride ?? config.moduleRoles[m.id] ?? m.role
         let t0 = Date()
@@ -462,10 +462,16 @@ public final class Engine: ObservableObject {
         let ctx = try context(pid, m)
         if ctx.truncated { run.addLog("全文超过字符预算，已按本模块关注的章节截取") }
         let system = prompts.text("_system.md", field(pid))
-        let base = ctx.parts.joined(separator: "\n\n")
-        let rule = "\n\n写作要求：精炼，只写有信息量的判断，不要复述速读里已经说过的内容，不要铺垫和总结套话。每一节控制在 5 条或 200 字以内，表格不超过 6 行。"
+        var base = ctx.parts.joined(separator: "\n\n")
+        var extra = ""
+        if !instruction.isEmpty {
+            // 按要求改写：带上上一版，没被要求改的地方保持原来的判断，不要整篇推倒重来
+            if let old = store.moduleResult(pid, m.id) { base += "\n\n<这一部分的上一版分析>\n\(old.text.prefix(12000))\n</这一部分的上一版分析>" }
+            extra = "\n\n研究者读了上一版之后提出的要求（必须满足）：\(instruction)\n在上一版的基础上修改：要求涉及的地方按要求重写，其余部分保留原来的判断和出处，不要无故改动。"
+        }
+        let rule = extra + (m.id == "brief" ? "" : "\n\n写作要求：精炼，只写有信息量的判断，不要复述速读里已经说过的内容，不要铺垫和总结套话。每一节控制在 5 条或 200 字以内，表格不超过 6 行。")
         let groups = Engine.sectionGroups(m.body, per: 2)
-        var user = base + "\n\n" + taskPrompt(m, title: title) + (m.id == "brief" ? "" : rule)
+        var user = base + "\n\n" + taskPrompt(m, title: title) + rule
         var c: Call
         if groups.count <= 1 {
             c = try await callStrippingImages(run, role: role, messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user, images: ctx.images)])
@@ -478,9 +484,7 @@ public final class Engine: ObservableObject {
                 user = base + "\n\n" + taskPrompt(m, body: g.intro + "\n\n本次只写下面这几节，标题保持原样，写完就停，不要写其他节：\n\n" + g.body, title: title) + rule
                 var msgs = [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user, images: i == 0 ? ctx.images : [])]
                 if !done.isEmpty { msgs[1].text += "\n\n<已经写好的部分（不要重复）>\n\(done.suffix(6000))\n</已经写好的部分>" }
-                let head = done
-                let part = try await callStrippingImages(run, role: role, messages: msgs.map { $0 })
-                _ = head
+                let part = try await callStrippingImages(run, role: role, messages: msgs)
                 done += (done.isEmpty ? "" : "\n\n") + part.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 usageAll = Usage(input: usageAll.input + part.result.usage.input, output: usageAll.output + part.result.usage.output)
                 run.done = i + 1
@@ -605,12 +609,13 @@ public final class Engine: ObservableObject {
     }
 
     @discardableResult
-    public func runModule(_ pid: String, _ mid: String, roleOverride: String? = nil) -> LiveRun {
+    /// instruction：研究者对这一节的要求。非空时在上一版的基础上按要求改写
+    public func runModule(_ pid: String, _ mid: String, roleOverride: String? = nil, instruction: String = "") -> LiveRun {
         guard let m = modules(for: pid).first(where: { $0.id == mid }) else {
             return start(kind: "module", pid: pid, module: mid, title: mid, key: nil) { _ in throw FetchError.failed("未知模块 \(mid)") }
         }
         return start(kind: "module", pid: pid, module: mid, title: m.title, key: "\(pid):\(mid)") { [unowned self] run in
-            try await self.execModule(run, pid, m, roleOverride: roleOverride)
+            try await self.execModule(run, pid, m, roleOverride: roleOverride, instruction: instruction)
         }
     }
 
@@ -712,7 +717,8 @@ public final class Engine: ObservableObject {
     // MARK: 问答与图表提问
 
     @discardableResult
-    public func chat(_ pid: String, message: String, quote: String = "", image: Data? = nil, page: Int? = nil) -> LiveRun {
+    /// viewing：研究者提问时正在看的带读部分。只告诉模型，不写进对话记录
+    public func chat(_ pid: String, message: String, quote: String = "", image: Data? = nil, page: Int? = nil, viewing: String = "") -> LiveRun {
         start(kind: "chat", pid: pid, title: image == nil ? "问答" : "图表讲解", key: "\(pid):chat") { [unowned self] run in
             guard let meta = self.store.meta(pid), let info = self.store.textInfo(pid) else { throw FetchError.failed("还没有全文") }
             let (paper, _) = Engine.paperContext(info, focus: ["all"], budget: self.config.maxChars)
@@ -744,6 +750,7 @@ public final class Engine: ObservableObject {
                     + "\n\n<第 \(page) 页的文字>\n[[P\(page)]]\n\(pageText.prefix(12000))\n</第 \(page) 页的文字>\n\n研究者的问题：\(message.isEmpty ? "请讲解这块区域。" : message)"
                 if q.isEmpty { q = "请讲解第 \(page) 页框选的这块区域。" }
             }
+            if !viewing.isEmpty { sent = "（研究者提问时正在看带读里的「\(viewing)」这一部分，指代不明时优先按这部分的内容理解）\n\n" + sent }
             msgs.append(LLMMessage(role: "user", text: sent, images: image.map { [$0] } ?? []))
             let c = try await self.callStrippingImages(run, role: image == nil ? "chat" : "vision", messages: msgs)
             try Task.checkCancellation()

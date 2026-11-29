@@ -126,9 +126,15 @@ struct MarkdownView: NSViewRepresentable {
             tv.textStorage?.setAttributedString(text)
             if scrollToTop, !isChat {
                 tv.scroll(.zero)
-            } else if (streaming && nearBottom) || (isChat && scrollToTop) {
-                tv.layoutManager?.ensureLayout(for: tv.textContainer!)
-                tv.scrollToEndOfDocument(nil)
+            } else if (streaming && nearBottom) || (isChat && (scrollToTop || !streaming)) {
+                // 问答记录总是停在最新一条。刚创建时视图还没有尺寸，等布局完成后再滚一次
+                let toEnd = { [weak tv] in
+                    guard let tv, let box = tv.textContainer else { return }
+                    tv.layoutManager?.ensureLayout(for: box)
+                    tv.scrollToEndOfDocument(nil)
+                }
+                toEnd()
+                if scrollToTop { DispatchQueue.main.async(execute: toEnd) }
             }
         }
 

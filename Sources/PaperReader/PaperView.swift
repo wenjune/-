@@ -13,6 +13,7 @@ struct PaperView: View {
                 StepBar()
                 Divider()
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                ChatDock()
             }
             .frame(minWidth: 420)
             if state.showPDF { PDFPane().frame(minWidth: 340, idealWidth: 560) }
@@ -28,7 +29,6 @@ struct PaperView: View {
 
     @ViewBuilder var content: some View {
         switch state.tab {
-        case "chat": ChatTab()
         case "notes": NotesTab()
         case "reviews": ReviewsTab()
         default: ModuleTab()
@@ -133,7 +133,6 @@ struct StepBar: View {
 
     func badge(_ id: String) -> String {
         guard let d = state.detail else { return "" }
-        if id == "chat", !d.chat.isEmpty { return " \(d.chat.count / 2)" }
         if id == "reviews", !d.reviews.isEmpty { return " ●" }
         if id == "notes", !d.notes.isEmpty { return " ●" }
         return ""
@@ -179,8 +178,6 @@ struct ModuleTab: View {
                 } else {
                     empty(pid, d, m)
                 }
-                Divider()
-                QuickAsk(pid: pid, context: m.title)
                 Divider()
                 footer(d, m, hasResult: d.results[m.id] != nil, running: run != nil)
             }
@@ -251,8 +248,10 @@ struct ModuleTab: View {
     }
 
     func footer(_ d: PaperDetail, _ m: ModuleDef, hasResult: Bool, running: Bool) -> some View {
-        let i = state.modules.firstIndex(of: m) ?? 0
-        let prev = i > 0 ? state.modules[i - 1] : nil, next = i + 1 < state.modules.count ? state.modules[i + 1] : nil
+        // 上一步、下一步只在步骤栏上直接显示的几步之间走；从"更多"里打开的模块不参与
+        let seq = StepBar.primary.contains(m.id) ? state.modules.filter { StepBar.primary.contains($0.id) } : [m]
+        let i = seq.firstIndex(of: m) ?? 0
+        let prev = i > 0 ? seq[i - 1] : nil, next = i + 1 < seq.count ? seq[i + 1] : nil
         return HStack {
             if let prev { Button("← \(prev.title)") { state.setTab(prev.id) } }
             Spacer()
@@ -306,73 +305,7 @@ struct LiveModule: View {
     }
 }
 
-// MARK: - 问答、笔记、真实审稿
-
-struct ChatTab: View {
-    @EnvironmentObject var state: AppState
-    @State private var input = ""
-
-    var body: some View {
-        if let pid = state.currentID, let d = state.detail {
-            VStack(spacing: 0) {
-                if let run = state.engine.activeRun(pid, "chat") {
-                    LiveChat(run: run, msgs: d.chat, dir: state.store.paperDir(pid), pid: pid)
-                } else if d.chat.isEmpty {
-                    VStack(spacing: 8) {
-                        Spacer()
-                        Text("就这篇论文提问").font(.headline)
-                        Text("回答会带着全文和已有分析，并标注出处。\n在分析或原文里选中文字后右键，可以针对那段话追问；在原文上框选图表可以让模型讲解。").multilineTextAlignment(.center).foregroundStyle(.secondary)
-                        Spacer()
-                    }.frame(maxWidth: .infinity)
-                } else {
-                    MarkdownView(source: .chat(d.chat, live: nil, note: "", dir: state.store.paperDir(pid)), pages: state.pages, identity: "\(pid)/chat",
-                                 onCite: state.jump, onAsk: state.ask, onExcerpt: { state.excerpt($0) })
-                }
-                Divider()
-                VStack(alignment: .leading, spacing: 6) {
-                    if !state.quote.isEmpty {
-                        HStack(alignment: .top) {
-                            Text(state.quote).font(.caption).lineLimit(3).foregroundStyle(.secondary)
-                            Spacer()
-                            Button { state.quote = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless)
-                        }.padding(6).background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
-                    }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack { ForEach(state.config.quickAsks, id: \.self) { q in Button(q) { send(q) }.controlSize(.small).buttonStyle(.bordered) } }
-                    }
-                    HStack(alignment: .bottom) {
-                        TextField("直接问，口语也行。回车发送，⌥ + 回车换行", text: $input, axis: .vertical).lineLimit(1...5).textFieldStyle(.roundedBorder)
-                            .onSubmit { send(input) }
-                        Button("发送") { send(input) }.keyboardShortcut(.return, modifiers: .command).disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
-                        if !d.chat.isEmpty {
-                            Button("清空") { state.store.saveChat(pid, []); state.reloadDetail() }
-                        }
-                    }
-                }.padding(.horizontal, 20).padding(.vertical, 8)
-            }
-        }
-    }
-
-    func send(_ text: String) {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return }
-        state.sendChat(t)
-        input = ""
-    }
-}
-
-struct LiveChat: View {
-    @EnvironmentObject var state: AppState
-    @ObservedObject var run: LiveRun
-    var msgs: [ChatMsg]
-    var dir: URL
-    var pid: String
-
-    var body: some View {
-        MarkdownView(source: .chat(msgs + [ChatMsg(role: "user", content: "（正在回答上一个问题…）")], live: run.text, note: run.model, dir: dir),
-                     pages: state.pages, identity: "\(pid)/chat", onCite: state.jump)
-    }
-}
+// MARK: - 笔记、真实审稿
 
 struct NotesTab: View {
     @EnvironmentObject var state: AppState
@@ -437,48 +370,144 @@ struct ReviewsTab: View {
 }
 
 
-/// 分析栏下面的短问答：就着正在看的内容随手问一句，回答显示在输入框上方；完整记录在「问答」里
-struct QuickAsk: View {
+// MARK: - 底部问答栏
+//
+// 上面的主栏和这里分工不同：
+// - 主栏是这篇论文的带读稿，要反复看、要引用，所以只在研究者明确要求时才变：生成或重新生成、按要求改写这一节、把一条回答补充进去。
+// - 问答栏是读的过程中随手问的问题：解释概念、核对说法、翻译、讲图表、和别的工作比较。问和答都留在这里，不切走也不改动主栏。
+
+struct ChatDock: View {
     @EnvironmentObject var state: AppState
-    var pid: String
-    var context: String
-    @State private var input = ""
-    @State private var showAnswer = false
+    @AppStorage("chatDockHeight") private var height = 250.0
+    @State private var dragFrom: Double?
+    @FocusState private var focused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let run = state.engine.activeRun(pid, "chat") {
-                QuickAnswer(run: run)
-            } else if showAnswer, let last = state.detail?.chat.last, last.role == "assistant" {
-                HStack(alignment: .top) {
-                    MarkdownView(source: .doc(last.content, streaming: false), pages: state.pages, identity: "quick/\(last.id)", onCite: state.jump).frame(maxHeight: 190)
-                    Button { showAnswer = false } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless).foregroundStyle(.secondary)
-                }.background(Color.accentColor.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        if let pid = state.currentID, let d = state.detail {
+            let run = state.engine.activeRun(pid, "chat")
+            VStack(spacing: 0) {
+                grip
+                bar(d, running: run != nil)
+                if state.chatOpen, run != nil || !d.chat.isEmpty {
+                    Group {
+                        if let run {
+                            LiveChat(run: run, msgs: d.chat, pending: state.pendingQuestion, dir: state.store.paperDir(pid), pid: pid)
+                        } else {
+                            MarkdownView(source: .chat(d.chat, live: nil, note: "", dir: state.store.paperDir(pid)), pages: state.pages, identity: "\(pid)/chat",
+                                         onCite: state.jump, onAsk: state.ask, onExcerpt: { state.excerpt($0) })
+                        }
+                    }
+                    .frame(height: height)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08)))
+                    .padding(.horizontal, 14).padding(.bottom, 6)
+                }
+                composer(d, running: run != nil)
             }
-            HStack {
-                Image(systemName: "bubble.left.and.text.bubble.right").foregroundStyle(.secondary)
-                TextField(state.quote.isEmpty ? "就这篇论文随手问一句…" : "针对选中的文字提问…", text: $input).textFieldStyle(.plain).onSubmit(send)
-                if !input.isEmpty { Button("发送", action: send).controlSize(.small) }
+            .background(.bar)
+            .onChange(of: state.chatFocus) { _, _ in focused = true }
+        }
+    }
+
+    /// 顶部的拖动条：上下拖动调整问答栏的高度
+    var grip: some View {
+        ZStack {
+            Divider()
+            Capsule().fill(Color.primary.opacity(state.chatOpen ? 0.18 : 0)).frame(width: 36, height: 4)
+        }
+        .frame(height: 9).contentShape(Rectangle())
+        .onHover { inside in if inside, state.chatOpen { NSCursor.resizeUpDown.push() } else { NSCursor.pop() } }
+        .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+            .onChanged { v in
+                guard state.chatOpen else { return }
+                if dragFrom == nil { dragFrom = height }
+                height = min(620, max(110, (dragFrom ?? height) - v.translation.height))
             }
-            .padding(.horizontal, 10).padding(.vertical, 7)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
-        }.padding(.horizontal, 20).padding(.vertical, 8)
+            .onEnded { _ in dragFrom = nil })
+    }
+
+    func bar(_ d: PaperDetail, running: Bool) -> some View {
+        HStack(spacing: 8) {
+            Button { state.chatOpen.toggle() } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).rotationEffect(.degrees(state.chatOpen ? 90 : 0))
+                    Text("问答").font(.callout.weight(.semibold))
+                    if !d.chat.isEmpty { Text("\(d.chat.count / 2)").font(.caption2).padding(.horizontal, 5).padding(.vertical, 1).background(Color.primary.opacity(0.08), in: Capsule()) }
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).help(state.chatOpen ? "收起问答记录" : "展开问答记录")
+            Text("在这里提问，回答也在这里，不会改动上面的分析").font(.caption).foregroundStyle(.tertiary).lineLimit(1)
+            Spacer()
+            if running {
+                ProgressView().controlSize(.small)
+                Button("停止") { state.currentID.flatMap { state.engine.activeRun($0, "chat") }?.cancel() }
+            } else if state.lastExchange != nil {
+                Menu("这条回答") {
+                    Button("存入笔记") { state.saveAnswerToNotes() }
+                    if let m = state.viewingModule, d.results[m.id] != nil { Button("补充到「\(m.title)」的末尾") { state.pinAnswer() } }
+                    Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(state.lastExchange?.a ?? "", forType: .string); state.show("已复制") }
+                    Divider()
+                    Button("清空问答记录…") { state.clearChat() }
+                }.fixedSize().help("回答默认只留在问答里。觉得有用，再存入笔记或补充到上面的分析")
+            }
+        }
+        .controlSize(.small).padding(.horizontal, 18).padding(.bottom, 6)
+    }
+
+    func composer(_ d: PaperDetail, running: Bool) -> some View {
+        let draft = state.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(alignment: .leading, spacing: 6) {
+            if !state.quote.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "quote.opening").font(.caption).foregroundStyle(Color.accentColor)
+                    Text(state.quote).font(.caption).lineLimit(2).foregroundStyle(.secondary)
+                    Spacer()
+                    Button { state.quote = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless).foregroundStyle(.secondary)
+                }.padding(7).background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                Menu {
+                    ForEach(state.config.quickAsks, id: \.self) { q in Button(q) { if state.sendChat(q) { state.chatDraft = "" } } }
+                } label: { Image(systemName: "text.badge.star") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("常用问题").disabled(running || !d.hasText)
+                TextField(placeholder(d), text: $state.chatDraft, axis: .vertical).lineLimit(1...5).textFieldStyle(.plain)
+                    .focused($focused).onSubmit { send() }.disabled(!d.hasText)
+                if !draft.isEmpty, let m = state.viewingModule {
+                    Button(d.results[m.id] == nil ? "按此要求生成本节" : "按此要求改写本节") { if state.reviseModule(draft) { state.chatDraft = "" } }
+                        .controlSize(.small).help("这不是提问：把这句话作为要求，重新写上面的「\(m.title)」。改写前会再确认一次")
+                }
+                Button { send() } label: { Image(systemName: "arrow.up.circle.fill").font(.system(size: 21)) }
+                    .buttonStyle(.plain).foregroundStyle(draft.isEmpty || running ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.accentColor))
+                    .disabled(draft.isEmpty || running).help("发送（回车）")
+            }
+            .padding(.horizontal, 11).padding(.vertical, 8)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 11))
+            .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(focused ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.1)))
+        }.padding(.horizontal, 14).padding(.bottom, 10)
+    }
+
+    func placeholder(_ d: PaperDetail) -> String {
+        if !d.hasText { return "获取全文之后就可以提问" }
+        if !state.quote.isEmpty { return "针对引用的这段文字提问…" }
+        return "问这篇论文：解释概念、核对说法、和别的工作比较…（回车发送，⌥ 回车换行）"
     }
 
     func send() {
-        let t = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = state.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        state.sendChat("（我正在看「\(context)」这一部分）" + t)
-        input = ""
-        showAnswer = true
+        if state.sendChat(t) { state.chatDraft = "" }
     }
 }
 
-struct QuickAnswer: View {
+struct LiveChat: View {
     @EnvironmentObject var state: AppState
     @ObservedObject var run: LiveRun
+    var msgs: [ChatMsg]
+    var pending: String
+    var dir: URL
+    var pid: String
+
     var body: some View {
-        MarkdownView(source: .doc(run.text.isEmpty ? "思考中…" : run.text, streaming: true), pages: state.pages, identity: "quick/live", onCite: state.jump)
-            .frame(maxHeight: 190).background(Color.accentColor.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        MarkdownView(source: .chat(msgs + [ChatMsg(role: "user", content: pending.isEmpty ? "（正在回答…）" : pending)], live: run.text.isEmpty ? "思考中…" : run.text, note: run.model, dir: dir),
+                     pages: state.pages, identity: "\(pid)/chat", onCite: state.jump)
     }
 }

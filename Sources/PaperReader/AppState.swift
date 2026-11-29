@@ -71,6 +71,12 @@ final class AppState: ObservableObject {
     @Published var sheet: SheetKind?
     @Published var toast: String?
     @Published var quote = ""
+    /// 底部问答栏。问答只在这里进行，不会切走或改动上面的分析
+    @Published var chatOpen = UserDefaults.standard.object(forKey: "chatOpen") as? Bool ?? true { didSet { UserDefaults.standard.set(chatOpen, forKey: "chatOpen") } }
+    @Published var chatDraft = ""
+    @Published var chatFocus = 0
+    /// 已经发出、还没有回答完的问题（回答完才写进记录）
+    @Published var pendingQuestion = ""
     @Published var regionMode = false
     @Published var storageLine = ""
     /// 侧边栏顶部的学科切换：决定列表里显示哪个学科的论文，也是新导入论文的默认学科
@@ -80,7 +86,7 @@ final class AppState: ObservableObject {
     private var noteTimer: Timer?
     private var toastTimer: Timer?
 
-    static let extraTabs = [("reviews", "真实审稿"), ("chat", "问答"), ("notes", "笔记")]
+    static let extraTabs = [("reviews", "真实审稿"), ("notes", "笔记")]
 
     init(store: Store = .shared, secrets: SecretStore = KeychainSecrets()) {
         self.store = store
@@ -178,7 +184,7 @@ final class AppState: ObservableObject {
         }
         reloadDetail()
         if let tab { self.tab = tab } else if let d = detail {
-            let saved = UserDefaults.standard.string(forKey: "tab:\(pid)")
+            let saved = UserDefaults.standard.string(forKey: "tab:\(pid)").flatMap { $0 == "chat" ? nil : $0 }
             self.tab = saved ?? modules.first { !d.progress.read.contains($0.id) && !$0.needsReviews }?.id ?? modules.first?.id ?? "profile"
         }
         if showPDF, !store.hasPDF(pid) { ensurePDFForViewing() }
@@ -218,6 +224,11 @@ final class AppState: ObservableObject {
     func runFinished(_ run: LiveRun) {
         syncBusy()
         if run.status == .error, run.kind != "module" || run.paperID == currentID { show(run.title + "失败：" + run.error) }
+        if run.kind == "chat", run.paperID == currentID {
+            // 没答出来的问题放回输入框，不用重新打一遍
+            if run.status != .done, chatDraft.isEmpty { chatDraft = pendingQuestion.components(separatedBy: "\n\n").last ?? "" }
+            pendingQuestion = ""
+        }
         if ["pipeline", "batch", "compare"].contains(run.kind), run.status != .cancelled {
             notify(run.status == .done ? "\(run.title)完成" : "\(run.title)没有全部完成",
                    run.paperID.flatMap { store.meta($0)?.title } ?? run.error)
@@ -397,24 +408,94 @@ final class AppState: ObservableObject {
         refreshRow(pid)
     }
 
+    /// 针对一段选中的文字提问：把它作为引用放进问答栏，等研究者输入问题
     func ask(_ text: String) {
         quote = text
-        setTab("chat")
+        chatOpen = true
+        chatFocus += 1
     }
 
-    func sendChat(_ message: String) {
-        guard let pid = currentID, needModel() else { return }
-        guard detail?.hasText == true else { show("请先获取全文"); return }
-        engine.chat(pid, message: message, quote: quote)
+    /// 正在看的带读部分的标题（不在带读模块上时为空）
+    var viewingModule: ModuleDef? { modules.first { $0.id == tab } }
+
+    @discardableResult
+    func sendChat(_ message: String) -> Bool {
+        guard let pid = currentID, needModel() else { return false }
+        guard detail?.hasText == true else { show("请先获取全文"); return false }
+        guard engine.activeRun(pid, "chat") == nil else { show("上一个问题还在回答"); return false }
+        engine.chat(pid, message: message, quote: quote, viewing: viewingModule?.title ?? "")
+        pendingQuestion = (quote.isEmpty ? "" : "> " + quote.prefix(200).replacingOccurrences(of: "\n", with: " ") + "\n\n") + message
         quote = ""
+        chatOpen = true
         syncBusy()
+        return true
     }
 
     func askRegion(image: Data, page: Int, question: String) {
         guard let pid = currentID, needModel() else { return }
         engine.chat(pid, message: question, image: image, page: page)
-        setTab("chat")
+        pendingQuestion = question.isEmpty ? "请讲解第 \(page) 页框选的这块区域。" : question
+        chatOpen = true
         syncBusy()
+    }
+
+    // MARK: 问答和分析之间的三个出口
+    // 问答只回答问题。要让上面的分析发生变化，必须由研究者明确选择下面的某一个动作。
+
+    /// 最近一轮问答
+    var lastExchange: (q: String, a: String)? {
+        guard let c = detail?.chat, c.count >= 2, c[c.count - 1].role == "assistant" else { return nil }
+        return (c[c.count - 2].content, c[c.count - 1].content)
+    }
+
+    /// 把最近一条回答存进笔记
+    func saveAnswerToNotes() {
+        guard let pid = currentID, let x = lastExchange else { return }
+        var notes = store.readString(pid, "notes.md")
+        if !notes.isEmpty, !notes.hasSuffix("\n") { notes += "\n" }
+        notes += "\n**问：**\(x.q.replacingOccurrences(of: "\n", with: " "))\n\n\(x.a)\n"
+        store.writeString(pid, "notes.md", notes)
+        detail?.notes = notes
+        show("已存入笔记")
+    }
+
+    /// 把最近一条回答补充到正在看的这一节分析的末尾（原有内容不动）
+    func pinAnswer() {
+        guard let pid = currentID, let m = viewingModule, let r = store.moduleResult(pid, m.id), let x = lastExchange else { return }
+        let head = "## 问答补充"
+        var text = r.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.contains("\n" + head) { text += "\n\n---\n\n" + head }
+        text += "\n\n**问：**\(x.q.replacingOccurrences(of: "\n", with: " "))\n\n\(x.a)"
+        store.saveModule(pid, m.id, text: text, meta: r.meta)
+        reloadDetail()
+        show("已补充到「\(m.title)」的末尾")
+    }
+
+    /// 按研究者的要求改写正在看的这一节。这是唯一会替换分析内容的入口，先确认
+    func reviseModule(_ instruction: String) -> Bool {
+        guard let pid = currentID, let m = viewingModule, needModel() else { return false }
+        guard detail?.hasText == true else { show("请先获取全文"); return false }
+        if detail?.results[m.id] != nil {
+            let a = NSAlert()
+            a.messageText = "按这个要求改写「\(m.title)」？"
+            a.informativeText = "现有的这一节会被新版本替换。只是想问个问题的话，直接按回车发送即可，不会改动分析。\n\n要求：\(instruction)"
+            a.addButton(withTitle: "改写"); a.addButton(withTitle: "取消")
+            if a.runModal() != .alertFirstButtonReturn { return false }
+        }
+        engine.runModule(pid, m.id, instruction: instruction)
+        syncBusy()
+        return true
+    }
+
+    func clearChat() {
+        guard let pid = currentID, let n = detail?.chat.count, n > 0 else { return }
+        let a = NSAlert()
+        a.messageText = "清空这篇论文的问答记录？"
+        a.informativeText = "共 \(n / 2) 轮问答，清空后不能恢复。已经存入笔记或补充到分析里的内容不受影响。"
+        a.addButton(withTitle: "清空"); a.addButton(withTitle: "取消")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        store.saveChat(pid, [])
+        reloadDetail()
     }
 
     func setField(_ pid: String, _ field: String) {

@@ -160,6 +160,16 @@ extension Checks {
         check("图表提问：截图存档并附在问题上", c2.status == .done && fig.count == 4 && fig[2].image?.hasPrefix("figures/") == true && fig[2].page == 3, c2.error)
         check("模型不支持图像时退回纯文字", MockLLM.seen.count == 2 && c2.log.contains { $0.contains("不接受图像") })
         check("图表提问带上了该页文字", MockLLM.userText(MockLLM.seen.last).contains("<第 3 页的文字>"))
+        // 问答和分析的分工：提问时带上正在看的部分，但不写进记录；按要求改写会带上上一版
+        MockLLM.reset()
+        let before = store.moduleResult(m.id, "method")?.text ?? ""
+        await eng.chat(m.id, message: "这个为什么有效？", viewing: "方法深读").wait()
+        check("问答带上正在看的部分，记录里只留问题本身", MockLLM.userText(MockLLM.seen.last).contains("正在看带读里的「方法深读」") && store.chat(m.id).suffix(2).first?.content == "这个为什么有效？")
+        check("问答不改动分析", store.moduleResult(m.id, "method")?.text == before && !before.isEmpty)
+        MockLLM.reset()
+        await eng.runModule(m.id, "method", instruction: "多讲讲位置编码").wait()
+        let rev = MockLLM.seen.map { MockLLM.userText($0) }
+        check("按要求改写：带上要求和上一版", !rev.isEmpty && rev.allSatisfy { $0.contains("多讲讲位置编码") && $0.contains("<这一部分的上一版分析>") }, "\(rev.count)")
 
         // 备用模型
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "fail500")

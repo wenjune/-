@@ -20,4 +20,41 @@ extension Checks {
         if let st { print("引文 \(st.total) 条：核对到 \(st.exact)，相近 \(st.approx)，未找到 \(st.missing)，仅页码 \(st.pageOnly)") }
         print("—— 开头 ——\n\(r.text.prefix(420))\n—— 结尾 ——\n\(r.text.suffix(160))")
     }
+
+    /// 用真实配置在问答里连着问几个问题（用法：--ask 正在看的部分 问题1 问题2 …）。跑完把问答记录恢复原样
+    @MainActor
+    static func liveAsk(_ args: [String]) async {
+        let store = Store()
+        let eng = Engine(store: store, secrets: KeychainSecrets())
+        guard let pid = store.library().order.first(where: { store.hasText($0) }), args.count >= 2 else { print("用法：--ask 正在看的部分 问题…"); return }
+        let saved = store.chat(pid)
+        defer { store.saveChat(pid, saved) }
+        store.saveChat(pid, [])
+        for q in args.dropFirst() {
+            let t0 = Date()
+            let run = eng.chat(pid, message: q, viewing: args[0])
+            await run.wait()
+            guard run.status == .done, let a = store.chat(pid).last else { print("问：\(q)\n失败：\(run.error)"); continue }
+            let st = eng.pages(for: pid)?.stats(CiteParser.extract(a.content).cites)
+            print(String(format: "问：%@\n答（%.0f 秒，%d 字，引文 %d 条、核对到 %d）：\n%@\n", q, Date().timeIntervalSince(t0), a.content.count, st?.total ?? 0, (st?.exact ?? 0) + (st?.approx ?? 0), a.content))
+        }
+    }
+
+    /// 查询真实配置里 MiniMax 订阅的剩余额度
+    @MainActor
+    static func liveQuota() async {
+        let store = Store()
+        let cfg = store.loadConfig(), secrets = KeychainSecrets()
+        let f = DateFormatter()
+        f.dateFormat = "M 月 d 日 HH:mm"
+        for p in cfg.providers where p.isMiniMax {
+            do {
+                let q = try await PlanQuota.fetch(provider: p, apiKey: secrets.key(for: p.id), session: .shared)
+                for it in q.items where !it.notInPlan {
+                    print("\(p.name) · \(it.model)：本窗口剩 \(Int(it.intervalPercent))%（\(f.string(from: it.intervalEnd)) 重置），本周剩 \(Int(it.weeklyPercent))%（\(f.string(from: it.weeklyEnd)) 重置）")
+                }
+                if let b = q.balance { print("\(p.name)：余额 \(b)") }
+            } catch { print("\(p.name)：查询失败 \(error.localizedDescription)") }
+        }
+    }
 }

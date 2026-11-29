@@ -251,8 +251,8 @@ struct PDFPane: View {
     func handle(_ key: String, _ text: String, _ page: Int) {
         switch key {
         case "ask": state.ask(text)
-        case "explain": state.quote = text; state.setTab("chat"); state.sendChat("用通俗的话解释这段内容（原文第 \(page) 页），并说明它在论文里的作用。")
-        case "translate": state.quote = text; state.setTab("chat"); state.sendChat("把这段话准确地翻译成中文，术语保留英文原词，再用一句话说明要点。")
+        case "explain": state.quote = text; state.sendChat("用通俗的话解释这段内容（原文第 \(page) 页），并说明它在论文里的作用。")
+        case "translate": state.quote = text; state.sendChat("把这段话准确地翻译成中文，术语保留英文原词，再用一句话说明要点。")
         case "excerpt": state.excerpt(text, page: page)
         default: break
         }

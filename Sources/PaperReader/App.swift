@@ -61,7 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let pid = env["PAPER_OPEN"], let state {
             state.selection = [pid]
             state.open(pid, tab: env["PAPER_TAB"])
-            if env["PAPER_SHOW_PDF"] != nil { state.togglePDF() }
+            if (env["PAPER_SHOW_PDF"] != nil) != state.showPDF { state.togglePDF() }
             if let p = env["PAPER_CITE_PAGE"].flatMap(Int.init), let q = env["PAPER_CITE_QUOTE"], let pages = state.pages {
                 let c = pages.check(Citation(page: p, label: "", quote: q))
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { state.jump(CiteTarget(page: c.page, range: c.range, found: c.range != nil)) }
