@@ -57,4 +57,24 @@ extension Checks {
             } catch { print("\(p.name)：查询失败 \(error.localizedDescription)") }
         }
     }
+
+    /// 用真实配置深挖带读稿里的一条（用法：--dig 模块 这一条开头的文字）。会改动这一节的分析，调用前自行备份
+    @MainActor
+    static func liveDig(_ mid: String, _ shown: String) async {
+        let store = Store()
+        let eng = Engine(store: store, secrets: KeychainSecrets())
+        guard let pid = store.library().order.first(where: { store.hasText($0) }), let before = store.moduleResult(pid, mid) else { print("没有这一节的分析"); return }
+        guard let t = Dig.find(before.text, shown: shown) else { print("没有定位到这一条"); return }
+        print("定位到第 \(t.line + 1) 行：\(t.text.prefix(80))…")
+        let t0 = Date()
+        let run = eng.dig(pid, mid, shown: shown)
+        await run.wait()
+        guard run.status == .done, let after = store.moduleResult(pid, mid) else { print("失败：\(run.error) \(run.log.joined(separator: " | "))"); return }
+        let lines = after.text.components(separatedBy: "\n")
+        let i = lines.firstIndex { $0.contains(Dig.marker) } ?? 0
+        let block = lines[i...].prefix { $0.trimmingCharacters(in: .whitespaces).hasPrefix(">") }.joined(separator: "\n")
+        let st = eng.pages(for: pid)?.stats(CiteParser.extract(block).cites)
+        print(String(format: "完成：%.0f 秒，这一节从 %d 字变成 %d 字，引文 %d 条、核对到 %d。日志：%@", Date().timeIntervalSince(t0), before.text.count, after.text.count, st?.total ?? 0, (st?.exact ?? 0) + (st?.approx ?? 0), run.log.joined(separator: " | ")))
+        print("—— 插在第 \(i + 1) 行（这一条在第 \(t.line + 1) 行）——\n\(block)")
+    }
 }

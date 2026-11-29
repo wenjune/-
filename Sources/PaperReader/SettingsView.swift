@@ -268,7 +268,7 @@ struct PromptSettings: View {
     @State private var dirty = false
     @State private var field = "cs"
 
-    static let names = ["_system.md": "总原则（所有模块共用）", "_chat.md": "追问", "_compare.md": "多篇对比", "_figure.md": "图表讲解", "_screen.md": "发现：筛选与总结",
+    static let names = ["_system.md": "总原则（所有模块共用）", "_chat.md": "追问", "_compare.md": "多篇对比", "_figure.md": "图表讲解", "_dig.md": "逐点深挖", "_screen.md": "发现：筛选与总结",
                         "_panel_r1.md": "审稿人 A（方法）", "_panel_r2.md": "审稿人 B（实验）", "_panel_r3.md": "审稿人 C（创新与价值）", "_panel_ac.md": "AC 汇总"]
 
     var body: some View {

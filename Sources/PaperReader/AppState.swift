@@ -487,6 +487,14 @@ final class AppState: ObservableObject {
         return true
     }
 
+    /// 逐点深挖：针对带读稿里的一条回原文查证，结果写在这一条下面
+    func dig(_ mid: String, _ shown: String) {
+        guard let pid = currentID, needModel() else { return }
+        guard engine.activeRun(pid, "dig") == nil else { show("上一条还在深挖，等它写完"); return }
+        engine.dig(pid, mid, shown: shown)
+        syncBusy()
+    }
+
     func clearChat() {
         guard let pid = currentID, let n = detail?.chat.count, n > 0 else { return }
         let a = NSAlert()

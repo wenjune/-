@@ -260,7 +260,16 @@ public final class Engine: ObservableObject {
     // MARK: 上下文拼装
 
     /// 全文超过字符预算时：优先保留本模块关注的章节，其余章节按比例各保留开头一段
-    public static func paperContext(_ info: TextInfo, focus: [String], budget: Int) -> (text: String, truncated: Bool) {
+    /// 论文够长（值得省），而且这一步关注的章节确实能认出来、占了相当的篇幅时，才只发这些章节
+    public static func canFocus(_ info: TextInfo, focus: [String]) -> Bool {
+        guard !focus.contains("all") else { return false }
+        let body = info.sections.filter { $0.kind != "references" }
+        let total = body.reduce(0) { $0 + $1.text.count }
+        let hit = body.filter { focus.contains($0.kind) }.reduce(0) { $0 + $1.text.count }
+        return total > 40000 && hit >= 6000 && Double(hit) >= Double(total) * 0.2 && hit < total * 4 / 5
+    }
+
+    public static func paperContext(_ info: TextInfo, focus: [String], budget: Int, focusOnly: Bool = false) -> (text: String, truncated: Bool) {
         let wantRefs = focus.contains("references")
         let use = info.sections.filter { $0.kind != "references" || wantRefs }
         let sizes = use.map { $0.kind == "references" ? min($0.text.count, 8000) : $0.text.count }
@@ -279,6 +288,9 @@ public final class Engine: ObservableObject {
             }
             let restTotal = rest.reduce(0) { $0 + sizes[$1] }
             for i in rest { allow[i] = restTotal > 0 ? max(600, Int(Double(sizes[i]) * Double(left) / Double(restTotal))) : 0 }
+        }
+        if focusOnly, total <= budget {
+            for i in use.indices where !(focus.contains(use[i].kind) || ["abstract", "front", "body"].contains(use[i].kind)) { allow[i] = min(sizes[i], 600) }
         }
         var parts: [String] = []
         for (i, s) in use.enumerated() {
@@ -308,8 +320,12 @@ public final class Engine: ObservableObject {
     func context(_ pid: String, _ m: ModuleDef, withDeps: Bool = true) throws -> Context {
         guard let meta = store.meta(pid) else { throw FetchError.failed("论文不存在") }
         guard let info = store.textInfo(pid) else { throw FetchError.failed("还没有全文：请先获取全文或拖入 PDF") }
-        let (paper, truncated) = Engine.paperContext(info, focus: m.focus, budget: config.maxChars)
+        // 已经有速读的时候，深读各步不需要再把整篇论文发一遍：论文较长、而且能认出这一步关注的章节时，
+        // 只带这些章节的全文，其余章节只留开头。论文短、或者章节认不准时仍然发全文。
+        let focused = m.id != "brief" && store.moduleResult(pid, "brief") != nil && Engine.canFocus(info, focus: m.focus)
+        let (paper, truncated) = Engine.paperContext(info, focus: m.focus, budget: config.maxChars, focusOnly: focused)
         var parts = ["<论文信息>\n\(Engine.metaBlock(meta))\n</论文信息>", "<论文全文>\n\(paper)\n</论文全文>"]
+        if focused { parts.append("（为了聚焦，上面只给出了和这一步相关的章节的全文，其余章节只保留了开头。全文的概况见下面的速读。）") }
         if withDeps {
             let all = Dictionary(uniqueKeysWithValues: modules(for: pid).map { ($0.id, $0) })
             let depIDs = (m.id == "brief" || m.deps.contains("brief") ? [] : ["brief"]) + m.deps
@@ -760,6 +776,38 @@ public final class Engine: ObservableObject {
             hist.append(ChatMsg(role: "user", content: q, image: imagePath, page: page))
             hist.append(ChatMsg(role: "assistant", content: answer, model: c.role.model))
             self.store.saveChat(pid, hist)
+        }
+    }
+
+    // MARK: 逐点深挖
+
+    /// 针对带读稿里的一条，只带相关的几页原文去查证，把结果写在这一条下面。shown 是界面上这一条显示出来的文字
+    @discardableResult
+    public func dig(_ pid: String, _ mid: String, shown: String) -> LiveRun {
+        start(kind: "dig", pid: pid, module: mid, title: "逐点深挖", key: "\(pid):dig") { [unowned self] run in
+            guard let meta = self.store.meta(pid), let info = self.store.textInfo(pid), let r = self.store.moduleResult(pid, mid) else { throw FetchError.failed("还没有可以深挖的分析") }
+            let f = self.field(pid)
+            let m = self.modules(f).first { $0.id == mid }
+            let point = Dig.find(r.text, shown: shown)?.text ?? shown
+            // 只带相关的原文：这一条标注的页和前后各一页；没有标页码时带这一步关注的章节
+            let cited = Set(CiteParser.extract(point).cites.map(\.page))
+            var paper = ""
+            if !cited.isEmpty, let pp = self.pages(for: pid) {
+                let want = Set(cited.flatMap { [$0 - 1, $0, $0 + 1] }).filter { $0 >= 1 && $0 <= pp.raw.count }.sorted()
+                paper = want.prefix(9).map { "[[P\($0)]]\n\(pp.raw[$0 - 1].prefix(9000))" }.joined(separator: "\n\n")
+            }
+            if paper.isEmpty { paper = Engine.paperContext(info, focus: m?.focus ?? ["all"], budget: min(self.config.maxChars, 36000)).text }
+            let user = ["<论文信息>\n\(Engine.metaBlock(meta))\n</论文信息>", "<相关原文（只是全文的一部分）>\n\(paper)\n</相关原文>",
+                        "<带读稿：\(m?.title ?? mid)>\n\(r.text.prefix(9000))\n</带读稿>", "研究者点的这一条：\n> \(point)"].joined(separator: "\n\n")
+            let c = try await self.callStrippingImages(run, role: "chat", messages: [
+                LLMMessage(role: "system", text: self.prompts.text("_system.md", f) + "\n\n" + self.prompts.text("_dig.md", f)), LLMMessage(role: "user", text: user)])
+            try Task.checkCancellation()
+            let answer = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !answer.isEmpty else { throw LLMError.empty }
+            // 生成期间这一节可能被改过，重新读一遍再定位
+            guard let cur = self.store.moduleResult(pid, mid) else { return }
+            self.store.saveModule(pid, mid, text: Dig.insert(cur.text, Dig.find(cur.text, shown: shown), point: shown, answer: answer), meta: cur.meta)
+            self.onPaperChanged?(pid)
         }
     }
 

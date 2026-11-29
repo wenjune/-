@@ -178,6 +178,7 @@ struct ModuleTab: View {
                 } else {
                     empty(pid, d, m)
                 }
+                if let dig = state.engine.activeRun(pid, "dig"), dig.moduleID == m.id { DigLive(run: dig) }
                 Divider()
                 footer(d, m, hasResult: d.results[m.id] != nil, running: run != nil)
             }
@@ -205,7 +206,7 @@ struct ModuleTab: View {
             }
             .controlSize(.small).padding(.horizontal, 20).padding(.vertical, 5)
             MarkdownView(source: .doc(r.text, streaming: false), pages: state.pages, identity: "\(pid)/\(m.id)",
-                         onCite: state.jump, onAsk: state.ask, onExcerpt: { state.excerpt($0) })
+                         onCite: state.jump, onAsk: state.ask, onExcerpt: { state.excerpt($0) }, onDig: { state.dig(m.id, $0) })
         }
     }
 
@@ -302,6 +303,26 @@ struct LiveModule: View {
     var status: String {
         if let until = run.waitingUntil { return "订阅额度已用尽，等到 \(until.formatted(date: .omitted, time: .shortened)) 重置后自动继续" }
         return [run.model, run.log.last ?? "排队中…"].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+/// 逐点深挖进行中：在分析栏底部显示正在写的内容，写完后它会出现在被点的那一条下面
+struct DigLive: View {
+    @EnvironmentObject var state: AppState
+    @ObservedObject var run: LiveRun
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在深挖这一条，写完会放到它的下面").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("停止") { run.cancel() }.controlSize(.small)
+            }.padding(.horizontal, 20).padding(.top, 6)
+            if !run.text.isEmpty {
+                MarkdownView(source: .doc(run.text, streaming: true), pages: state.pages, identity: "dig/live", onCite: state.jump).frame(height: 118)
+            }
+        }.padding(.bottom, 4).background(Color.accentColor.opacity(0.06))
     }
 }
 

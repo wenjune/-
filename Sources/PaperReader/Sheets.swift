@@ -298,7 +298,7 @@ struct EditMetaSheet: View {
 
 struct JobsPopover: View {
     @EnvironmentObject var state: AppState
-    static let kind = ["batch": "批量", "pipeline": "一键带读", "module": "模块", "fetch": "获取全文", "compare": "对比", "chat": "问答", "openreview": "OpenReview", "restore": "取回 PDF"]
+    static let kind = ["batch": "批量", "pipeline": "一键带读", "module": "模块", "fetch": "获取全文", "compare": "对比", "chat": "问答", "dig": "逐点深挖", "openreview": "OpenReview", "restore": "取回 PDF"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {

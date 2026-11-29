@@ -58,6 +58,8 @@ struct MarkdownView: NSViewRepresentable {
     var onCite: (CiteTarget) -> Void = { _ in }
     var onAsk: (String) -> Void = { _ in }
     var onExcerpt: (String) -> Void = { _ in }
+    /// 不为空时，每一条列表项后面显示"深挖"入口
+    var onDig: ((String) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -118,7 +120,7 @@ struct MarkdownView: NSViewRepresentable {
             switch parent.source {
             case let .doc(md, s):
                 streaming = s
-                text = MarkdownRenderer.render(md, pages: parent.pages, .init(streaming: s, revealed: revealed))
+                text = MarkdownRenderer.render(md, pages: parent.pages, .init(streaming: s, revealed: revealed, dig: parent.onDig != nil))
             case let .chat(msgs, live, note, dir):
                 streaming = live != nil
                 text = MarkdownRenderer.renderChat(msgs, live: live, liveNote: note, pages: parent.pages, dir: dir)
@@ -145,6 +147,10 @@ struct MarkdownView: NSViewRepresentable {
             if url.scheme == MarkdownRenderer.revealScheme, let n = Int(url.host ?? "") {
                 if !revealed.insert(n).inserted { revealed.remove(n) }
                 rerender(scrollToTop: false)
+                return true
+            }
+            if url.scheme == MarkdownRenderer.digScheme {
+                if let t = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "t" })?.value { parent?.onDig?(t) }
                 return true
             }
             if url.scheme == MarkdownRenderer.citeScheme {

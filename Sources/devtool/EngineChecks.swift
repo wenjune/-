@@ -171,6 +171,32 @@ extension Checks {
         let rev = MockLLM.seen.map { MockLLM.userText($0) }
         check("按要求改写：带上要求和上一版", !rev.isEmpty && rev.allSatisfy { $0.contains("多讲讲位置编码") && $0.contains("<这一部分的上一版分析>") }, "\(rev.count)")
 
+        // 逐点深挖
+        let doc = "## 审稿人会怎么看\n\n- **站得住的**：\n  - 点积注意力实现简单【P4 \"dot-product attention is much faster\"】，\n    而且省空间\n  - 并行度高\n- **存疑的**：长序列的代价只做了理论讨论【P6】\n\n## 值不值得精读\n\n必读。"
+        let t1 = Dig.find(doc, shown: "点积注意力实现简单⟦C0⟧，而且省空间")
+        check("深挖：把显示的文字对回源文件里的那一条（嵌套、折行、带引文）", t1?.line == 3 && t1?.insertAt == 5 && t1?.pad == "    " && t1?.text.contains("【P4") == true && t1?.text.hasSuffix("而且省空间") == true, "\(String(describing: t1))")
+        let d1 = Dig.insert(doc, t1, point: "点积", answer: "**依据**　有。\n\n# 判断\n成立。")
+        let l1 = d1.components(separatedBy: "\n")
+        check("深挖：结果作为引用块插在这一条下面、子列表之前", l1[5] == "" && l1[6] == "    > " + Dig.marker && l1[7] == "    >" && l1[8] == "    > **依据**　有。" && l1[9] == "    >" && l1[10] == "    > 判断" && l1[12] == "" && l1[13] == "  - 并行度高", d1)
+        let d2 = Dig.insert(d1, Dig.find(d1, shown: "点积注意力实现简单，而且省空间"), point: "点积", answer: "新的结论")
+        check("深挖：再点一次是替换，不是叠加", d2.components(separatedBy: Dig.marker).count == 2 && d2.contains("> 新的结论") && !d2.contains("依据") && d2.contains("  - 并行度高"), d2)
+        check("深挖：标签条目和对不上的文字不定位", Dig.find(doc, shown: "完全没有出现过的一句话内容") == nil && Dig.find(doc, shown: "短") == nil)
+        check("深挖：对不上位置时追加到文末", Dig.insert(doc, nil, point: "某一条", answer: "结论").hasSuffix("## 逐点深挖\n\n**针对**：某一条\n\n> 结论\n"))
+        MockLLM.reset()
+        let briefBefore = store.moduleResult(m.id, "brief")?.text ?? ""
+        store.saveModule(m.id, "brief", text: doc, meta: ModuleMeta())
+        await eng.dig(m.id, "brief", shown: "存疑的：长序列的代价只做了理论讨论⟦C1⟧").wait()
+        let digReq = MockLLM.userText(MockLLM.seen.last), dug = store.moduleResult(m.id, "brief")?.text ?? ""
+        check("深挖：只带标注页的前后几页，不发全文", MockLLM.seen.count == 1 && digReq.contains("[[P5]]") && digReq.contains("[[P6]]") && digReq.contains("[[P7]]") && !digReq.contains("[[P2]]") && !digReq.contains("<论文全文>"), "\(MockLLM.seen.count)")
+        check("深挖：结果写回这一条下面，其余内容不动", dug.contains("【P6】\n\n  > " + Dig.marker) && dug.hasSuffix("## 值不值得精读\n\n必读。") && dug.contains("  - 并行度高"), dug)
+        store.saveModule(m.id, "brief", text: briefBefore, meta: store.moduleResult(m.id, "brief")?.meta ?? ModuleMeta())
+        // 长论文的深读只带相关章节
+        let secs: [[String: Any]] = [("abstract", 800), ("intro", 9000), ("method", 20000), ("experiments", 18000), ("appendix", 30000)].enumerated().map { i, x in
+            ["title": x.0, "kind": x.0, "page": i + 1, "text": String(repeating: "字", count: x.1)] }
+        let longJSON = try! JSONSerialization.data(withJSONObject: ["nPages": 30, "nChars": 77800, "source": "t", "isPDF": true, "time": 0, "sections": secs])
+        let long = try! JSONDecoder().decode(TextInfo.self, from: longJSON)
+        let fo = Engine.paperContext(long, focus: ["method"], budget: 200000, focusOnly: true).text
+        check("长论文的深读只带相关章节，其余只留开头", Engine.canFocus(long, focus: ["method"]) && !Engine.canFocus(long, focus: ["all"]) && !Engine.canFocus(long, focus: ["related"]) && fo.count < 24000 && fo.count > 21000, "\(fo.count)")
         // 备用模型
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "fail500")
         cfg.roles["backup"] = RoleConfig(provider: "pa", model: "mock-fast")
