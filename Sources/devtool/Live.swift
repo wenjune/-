@@ -97,4 +97,45 @@ extension Checks {
             print("\(it.score.map { "\($0)" } ?? "-") | \(it.title.prefix(78)) | \(it.venue.prefix(34)) | 被引 \(it.cited.map { "\($0)" } ?? "-") | \(it.pdfURL.isEmpty ? "无全文" : "有全文")\n    \(it.summary ?? "")〔\(it.reason ?? "")〕")
         }
     }
+
+    /// 按真实配置列出各用途的模型支持哪些思考强度、实际会发出什么（--keys 时向服务商的模型列表接口确认，会读钥匙串）
+    @MainActor
+    static func liveCaps(useKeys: Bool) async {
+        let store = Store()
+        var cfg = store.loadConfig()
+        if useKeys {
+            let secrets = KeychainSecrets(), client = LLMClient()
+            for p in cfg.providers {
+                do {
+                    let info = try await client.modelInfo(p, apiKey: secrets.key(for: p.id))
+                    print("\(p.name)：模型列表 \(info.names.joined(separator: ", "))；接口给出能力的模型：\(info.caps.keys.sorted().joined(separator: ", "))")
+                    for (m, c) in info.caps { cfg.modelCaps[AppConfig.capsKey(p.id, m)] = c; print("  \(m)：\(c.efforts) 默认 \(c.defaultEffort ?? "-") 图像 \(c.vision.map { "\($0)" } ?? "-") 最大输出 \(c.maxOutput ?? 0)") }
+                } catch { print("\(p.name)：模型列表获取失败 \(error.localizedDescription)") }
+            }
+        }
+        for k in ["strong", "fast", "chat", "vision"] {
+            guard let r = cfg.roles[k], !r.model.isEmpty else { print("\(k)：未单独指定"); continue }
+            let c = cfg.caps(provider: r.provider, model: r.model)
+            print("\(k)：\(cfg.provider(r.provider)?.name ?? "?") / \(r.model)　设置的 \(r.effort ?? "默认") → 实际发送 \(cfg.effectiveEffort(r) ?? "不发送")　可选：\(c.map { (($0.canDisable ? ["none"] : []) + $0.efforts).joined(separator: "、") + "（默认 \($0.defaultEffort ?? "-")，来源 \($0.source)）" } ?? "无法确认")")
+        }
+    }
+
+    /// 用真实的 Key 对某个用途的模型逐档发一个极短的请求，看服务端接受哪些思考强度（会消耗少量额度）
+    @MainActor
+    static func liveProbe(_ role: String) async {
+        let cfg = Store().loadConfig()
+        let r = cfg.role(role)
+        guard let p = cfg.provider(r.provider) else { print("没有配置 \(role)"); return }
+        let key = KeychainSecrets().key(for: p.id), client = LLMClient()
+        for e in ["none", "low", "medium", "high", "xhigh", "max"] {
+            var req = LLMRequest(provider: p, apiKey: key, model: r.model, messages: [LLMMessage(role: "user", text: "1+1=? 只回答数字")], temperature: nil, maxTokens: 2048, effort: e)
+            req.maxRetries = 0
+            req.autoAdjust = false
+            let t0 = Date()
+            do {
+                let res = try await client.stream(req)
+                print(String(format: "%@ / %@ effort=%@：接受，%.1f 秒，思考 %d 字，回答 %@", p.name, r.model, e, Date().timeIntervalSince(t0), res.thinking.count, String(res.text.prefix(10))))
+            } catch { print("\(p.name) / \(r.model) effort=\(e)：拒绝 \(error.localizedDescription.prefix(120))") }
+        }
+    }
 }

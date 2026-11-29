@@ -29,6 +29,14 @@ if args.first == "--find", args.count >= 2 {
     await Checks.liveFind(args[1])
     exit(0)
 }
+if args.first == "--caps" {
+    await Checks.liveCaps(useKeys: args.count > 1 && args[1] == "--keys")
+    exit(0)
+}
+if args.first == "--probe", args.count >= 2 {
+    await Checks.liveProbe(args[1])
+    exit(0)
+}
 if args.first == "--quota" {
     await Checks.liveQuota()
     exit(0)

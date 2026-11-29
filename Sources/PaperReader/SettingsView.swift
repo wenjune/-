@@ -33,7 +33,7 @@ struct ModelSettings: View {
 
     static let roles: [(String, String, String)] = [
         ("strong", "主力模型", "动机、方法、实验、不足、审稿等深度分析"),
-        ("fast", "快速模型", "论文档案、速览、自测。留空则用主力模型"),
+        ("fast", "快速模型", "速读、阅读身份、筛选论文、引文修正。留空则用主力模型"),
         ("chat", "问答模型", "追问。留空则用主力模型"),
         ("vision", "多模态模型", "框选图表讲解，需要支持图像输入。留空则用问答模型"),
         ("backup", "备用模型", "主模型失败或额度用尽时自动切换。留空则不启用"),
@@ -149,7 +149,9 @@ struct ModelSettings: View {
 
     func fetchModels(_ p: Provider) async {
         do {
-            let list = try await state.engine.client.listModels(p, apiKey: keys[p.id] ?? "")
+            let info = try await state.engine.client.modelInfo(p, apiKey: keys[p.id] ?? "")
+            let list = info.names
+            state.storeCaps(p.id, info.caps)
             models[p.id] = list
             status[p.id] = "获取到 \(list.count) 个模型，可以在下面的模型输入框里选择"
         } catch { status[p.id] = "获取失败：\(error.localizedDescription)" }
@@ -170,10 +172,7 @@ struct ModelSettings: View {
                     Menu("") { ForEach(known, id: \.self) { m in Button(m) { rc.wrappedValue.model = m } } }.menuStyle(.borderlessButton).frame(width: 18)
                 }
             }
-            Picker("", selection: Binding(get: { rc.wrappedValue.effort ?? "" }, set: { rc.wrappedValue.effort = $0.isEmpty ? nil : $0 })) {
-                Text("默认").tag("")
-                ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
-            }.labelsHidden().frame(width: 84)
+            EffortPicker(rc: rc)
             TextField("", value: Binding(get: { rc.wrappedValue.maxTokens ?? 8000 }, set: { rc.wrappedValue.maxTokens = $0 }), format: .number.grouping(.never))
                 .textFieldStyle(.roundedBorder).frame(width: 70)
             Button("测试") { Task { await test(id) } }
@@ -191,7 +190,7 @@ struct ModelSettings: View {
         let t0 = Date()
         do {
             var req = LLMRequest(provider: p, apiKey: keys[p.id] ?? state.secrets.key(for: p.id), model: rc.model,
-                                 messages: [LLMMessage(role: "user", text: "请只回复：连接成功")], temperature: nil, maxTokens: 1024, effort: rc.effort)
+                                 messages: [LLMMessage(role: "user", text: "请只回复：连接成功")], temperature: nil, maxTokens: 1024, effort: state.config.effectiveEffort(rc))
             req.maxRetries = 0
             let r = try await state.engine.client.stream(req)
             status["role:\(id)"] = String(format: "连接成功（%.1f 秒）：%@", Date().timeIntervalSince(t0), String((r.text.isEmpty ? r.thinking : r.text).prefix(30)))
@@ -219,10 +218,10 @@ struct ReadingSettings: View {
                     }
                 }
             }
-            Section("模拟审稿") {
+            Section("评审意见") {
                 Picker("方式", selection: $state.config.reviewStyle) {
                     Text("单审稿人").tag("single")
-                    Text("三位审稿人 + AC 汇总").tag("panel")
+                    Text("三位审稿人 + 主审汇总").tag("panel")
                 }
                 Text("三位审稿人分别侧重方法、实验、创新与价值，独立审稿后由 AC 对照原文裁决分歧。更接近真实审稿，这一步的消耗约为单审稿人的 4 倍。").font(.caption).foregroundStyle(.secondary)
             }
@@ -405,5 +404,31 @@ struct StorageSettings: View {
             state.reloadRows()
             message = "迁移完成：\(rep.papers) 篇论文，\(rep.analyses) 份分析，\(rep.providers) 个服务商"
         }
+    }
+}
+
+
+/// 思考强度：只列出这个模型确认支持的档位
+struct EffortPicker: View {
+    @EnvironmentObject var state: AppState
+    @Binding var rc: RoleConfig
+
+    var body: some View {
+        let caps = state.config.caps(provider: rc.provider, model: rc.model)
+        let options = (caps?.canDisable == true ? [ModelCaps.off] : []) + (caps?.efforts ?? [])
+        Picker("", selection: Binding(get: { caps?.normalize(rc.effort) ?? "" }, set: { rc.effort = $0.isEmpty ? nil : $0 })) {
+            Text(caps?.defaultEffort.map { "默认（\($0)）" } ?? "默认").tag("")
+            ForEach(options, id: \.self) { Text(caps?.label($0) ?? $0).tag($0) }
+        }
+        .labelsHidden().frame(width: 110)
+        .disabled(options.isEmpty)
+        .help(help(caps))
+    }
+
+    func help(_ caps: ModelCaps?) -> String {
+        guard !rc.model.isEmpty else { return "先选择模型" }
+        guard let caps else { return "无法确认 \(rc.model) 支持哪些思考强度，所以不发送这个参数，由服务商按默认处理。点服务商卡片上的「获取模型列表」可以再查一次" }
+        if caps.efforts.isEmpty { return "\(rc.model) 不接受思考强度参数（来源：\(caps.source)）" }
+        return "\(rc.model) 支持：" + ((caps.canDisable ? [ModelCaps.off] : []) + caps.efforts).map { caps.label($0) }.joined(separator: "、") + (caps.defaultEffort.map { "；不指定时为 \($0)" } ?? "") + "（来源：\(caps.source)）。档位越高想得越久、越慢，也越占输出额度"
     }
 }

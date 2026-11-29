@@ -110,7 +110,7 @@ struct CompareSheet: View {
                 }
                 MarkdownView(source: .doc(shown.text, streaming: false), pages: nil, identity: shown.id).padding(.horizontal, -18)
             } else {
-                Text("基于每篇的「论文档案」做横向对比，缺档案的会自动先生成。在左侧列表里按住 ⌘ 多选 2 篇以上。").font(.callout).foregroundStyle(.secondary)
+                Text("基于每篇的速读做横向对比，没有速读的会自动先生成。在左侧列表里按住 ⌘ 多选 2 篇以上。").font(.callout).foregroundStyle(.secondary)
                 ForEach(Array(ids.enumerated()), id: \.1) { i, id in Text("\(i + 1). \(state.store.meta(id)?.title ?? id)").font(.callout).lineLimit(1) }
                 TextField("可选：你最关心的问题，例如「哪种表示更适合城市级场景生成？」", text: $question).textFieldStyle(.roundedBorder)
                 HStack {

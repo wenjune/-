@@ -208,12 +208,14 @@ public struct AppConfig: Codable, Equatable {
     public var maxChars: Int = 160_000
     public var concurrency: Int = 2
     public var autoFetch: Bool = true
-    /// single = 单审稿人；panel = 三位审稿人加 AC 汇总
+    /// single = 单审稿人；panel = 三位审稿人加主审汇总
     public var reviewStyle: String = "single"
     public var modes: [ReadingMode] = AppConfig.defaultModes
     public var defaultMode: String = "quick"
     /// 配置格式的版本，用于升级旧配置
-    public var configVersion: Int = 5
+    public var configVersion: Int = 6
+    /// 从服务商的模型列表接口取到的模型能力（键是 服务商 id|模型名）
+    public var modelCaps: [String: ModelCaps] = [:]
     /// 实验审查时附带实验章节的页面截图（需要多模态模型）
     public var attachPageImages: Bool = false
     public var maxPageImages: Int = 8
@@ -232,8 +234,8 @@ public struct AppConfig: Codable, Equatable {
 
     public static let defaultModes: [ReadingMode] = [
         ReadingMode(id: "quick", name: "速读", modules: ["brief"]),
-        ReadingMode(id: "deep", name: "精读", modules: ["brief", "method", "experiments", "weaknesses"]),
-        ReadingMode(id: "review", name: "审稿", modules: ["method", "experiments", "weaknesses", "review", "realreview"]),
+        ReadingMode(id: "deep", name: "精读", modules: ["brief", "method", "experiments"]),
+        ReadingMode(id: "review", name: "审稿", modules: ["brief", "method", "experiments", "review", "realreview"]),
     ]
 
     public func role(_ name: String) -> RoleConfig {

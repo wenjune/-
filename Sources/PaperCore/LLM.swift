@@ -94,6 +94,8 @@ public struct LLMRequest: Sendable {
     public var effort: String?
     /// 限流或服务端错误时最多自动重试几次
     public var maxRetries = 4
+    /// 参数不被接受时自动去掉重试。探测模型支持哪些参数时要关掉，否则看不出被拒绝了
+    public var autoAdjust = true
 
     public init(provider: Provider, apiKey: String, model: String, messages: [LLMMessage],
                 temperature: Double? = 0.3, maxTokens: Int? = 8192, effort: String? = nil) {
@@ -248,19 +250,7 @@ public final class LLMClient: @unchecked Sendable {
     }
 
     public func listModels(_ p: Provider, apiKey: String) async throws -> [String] {
-        let url = p.kind == "anthropic" ? Self.anthropicURL(p.baseURL, "/models?limit=200") : Self.trimSlash(p.baseURL) + "/models"
-        var req = try request(url, p, apiKey, body: nil)
-        req.timeoutInterval = 30
-        do {
-            let (data, resp) = try await session.data(for: req)
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
-            guard (200..<300).contains(code) else { throw LLMError.http(code, Self.errorText(data)) }
-            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-            let items = (obj["data"] as? [[String: Any]]) ?? (obj["models"] as? [[String: Any]]) ?? []
-            let names = items.compactMap { ($0["id"] as? String) ?? ($0["name"] as? String) }
-                .map { $0.replacingOccurrences(of: "models/", with: "") }
-            return Array(Set(names)).sorted()
-        } catch let e as LLMError { throw e } catch { throw LLMError.network(error.localizedDescription) }
+        try await modelInfo(p, apiKey: apiKey).names
     }
 
     struct Opts {
@@ -289,7 +279,7 @@ public final class LLMClient: @unchecked Sendable {
                 try Task.checkCancellation()
                 guard case let .http(code, msg) = e, !started.value else { throw e }
                 let low = msg.lowercased()
-                if code == 400 {
+                if code == 400, r.autoAdjust {
                     if low.contains("max_completion_tokens"), opts.tokField == "max_tokens" { opts.tokField = "max_completion_tokens"; continue }
                     if opts.effort != nil, low.contains("effort") || low.contains("output_config") || low.contains("reasoning") { opts.effort = nil; continue }
                     if low.contains("temperature"), opts.temperature != nil { opts.temperature = nil; continue }

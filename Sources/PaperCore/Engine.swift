@@ -416,7 +416,7 @@ public final class Engine: ObservableObject {
         run.model = "\(prov.name) / \(rc.model)"
         let key = secrets.key(for: prov.id)
         var req = LLMRequest(provider: prov, apiKey: key, model: rc.model, messages: messages,
-                             temperature: rc.temperature, maxTokens: rc.maxTokens, effort: rc.effort)
+                             temperature: rc.temperature, maxTokens: rc.maxTokens, effort: config.effectiveEffort(rc))
         // 订阅套餐遇到限流时，先查额度再决定怎么等，不在客户端里盲目重试
         let planAware = allowWait && config.waitForQuota && prov.isMiniMax
         if planAware { req.maxRetries = 1 }
@@ -582,7 +582,7 @@ public final class Engine: ObservableObject {
         meta.charsIn = user.count
         meta.think = String(c.result.thinking.suffix(20000))
         store.saveModule(pid, m.id, text: text, meta: meta)
-        if m.id == "overview" || m.id == "brief" { saveSummary(pid, text) }
+        if m.id == "brief" { saveSummary(pid, text) }
     }
 
     /// 把模块提示词按二级标题分组：标题之前的说明作为每次调用的共同前言
@@ -890,19 +890,17 @@ public final class Engine: ObservableObject {
     @discardableResult
     public func compare(_ pids: [String], question: String) -> LiveRun {
         start(kind: "compare", pid: nil, title: "多篇对比（\(pids.count) 篇）", key: nil) { [unowned self] run in
-            for pid in pids where self.store.moduleResult(pid, "profile") == nil {
-                run.addLog("先为《\((self.store.meta(pid)?.title ?? pid).prefix(40))》生成论文档案…")
-                let sub = self.runPipeline(pid, only: ["profile"])
+            for pid in pids where self.store.moduleResult(pid, "brief") == nil {
+                run.addLog("先为《\((self.store.meta(pid)?.title ?? pid).prefix(40))》生成速读…")
+                let sub = self.runPipeline(pid, only: ["brief"])
                 run.children.append(sub)
                 await sub.task?.value
-                guard sub.status == .done else { throw FetchError.failed("生成论文档案失败：\(sub.error)") }
+                guard sub.status == .done else { throw FetchError.failed("生成速读失败：\(sub.error)") }
             }
             var blocks: [String] = []
             for (i, pid) in pids.enumerated() {
-                var b = ["## [论文\(i + 1)] \(self.store.meta(pid)?.title ?? pid)", String(self.store.moduleResult(pid, "profile")?.text.prefix(12000) ?? "")]
-                for (mid, cap) in [("weaknesses", 3000), ("review", 2500)] {
-                    if let r = self.store.moduleResult(pid, mid) { b.append("### \(mid) 摘要\n\(r.text.prefix(cap))") }
-                }
+                var b = ["## [论文\(i + 1)] \(self.store.meta(pid)?.title ?? pid)", String(self.store.moduleResult(pid, "brief")?.text.prefix(12000) ?? "")]
+                if let r = self.store.moduleResult(pid, "review") { b.append("### 评审意见摘要\n\(r.text.prefix(4000))") }
                 blocks.append(b.joined(separator: "\n\n"))
             }
             let body = self.prompts.text("_compare.md").replacingOccurrences(of: "{{focus}}", with: self.config.focus)

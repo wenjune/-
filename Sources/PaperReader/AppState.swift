@@ -63,7 +63,7 @@ final class AppState: ObservableObject {
     @Published var selection = Set<String>()
     @Published var currentID: String?
     @Published var detail: PaperDetail?
-    @Published var tab = "profile"
+    @Published var tab = "brief"
     @Published var showPDF = true
     @Published var citeTarget: CiteTarget?
     @Published var search = ""
@@ -95,6 +95,7 @@ final class AppState: ObservableObject {
         config = engine.config
         modules = engine.modules()
         watchMemory()
+        Task { await refreshCaps() }
         engine.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { self?.syncBusy() }
         }.store(in: &bag)
@@ -181,8 +182,8 @@ final class AppState: ObservableObject {
         }
         reloadDetail()
         if let tab { self.tab = tab } else if let d = detail {
-            let saved = UserDefaults.standard.string(forKey: "tab:\(pid)").flatMap { $0 == "chat" ? nil : $0 }
-            self.tab = saved ?? modules.first { !d.progress.read.contains($0.id) && !$0.needsReviews }?.id ?? modules.first?.id ?? "profile"
+            let saved = UserDefaults.standard.string(forKey: "tab:\(pid)").flatMap { t in t == "reviews" || t == "notes" || modules.contains { $0.id == t } ? t : nil }
+            self.tab = saved ?? modules.first { !d.progress.read.contains($0.id) && !$0.needsReviews }?.id ?? modules.first?.id ?? "brief"
         }
         if showPDF, !store.hasPDF(pid) { ensurePDFForViewing() }
     }
@@ -524,6 +525,35 @@ final class AppState: ObservableObject {
         if detail?.results["brief"] != nil { show("阅读目的已改为「\(Purpose.get(purpose).name)」，重新生成速读后生效") }
     }
 
+    // MARK: 模型能力
+
+    /// 记下从服务商接口取到的模型能力，并把各用途的思考强度换成模型确实支持的档位
+    func storeCaps(_ provider: String, _ caps: [String: ModelCaps]) {
+        var cfg = config
+        for (m, c) in caps { cfg.modelCaps[AppConfig.capsKey(provider, m)] = c }
+        normalizeEfforts(&cfg)
+        if cfg != config { config = cfg }
+    }
+
+    func normalizeEfforts(_ cfg: inout AppConfig) {
+        for (k, r) in cfg.roles {
+            guard let e = r.effort, let c = cfg.caps(provider: r.provider, model: r.model) else { continue }
+            let n = c.normalize(e)
+            if n != e { cfg.roles[k]?.effort = n }
+        }
+    }
+
+    /// 启动时向用到的服务商查一次模型能力（取不到时用内置的文档摘录）
+    func refreshCaps() async {
+        let used = Set(config.roles.values.map(\.provider).filter { !$0.isEmpty })
+        for p in config.providers where used.contains(p.id) {
+            if let info = try? await engine.client.modelInfo(p, apiKey: secrets.key(for: p.id)), !info.caps.isEmpty { storeCaps(p.id, info.caps) }
+        }
+        var cfg = config
+        normalizeEfforts(&cfg)
+        if cfg != config { config = cfg }
+    }
+
     // MARK: 快速配置模型
 
     /// 只需要一个 API Key：识别服务商、取模型列表、分配主力和快速模型、测试连接
@@ -534,7 +564,8 @@ final class AppState: ObservableObject {
         p.name = ps.name; p.kind = ps.kind; p.preset = ps.id
         secrets.setKey(k, for: p.id)
         var models = ps.models
-        if models.isEmpty { models = (try? await engine.client.listModels(p, apiKey: k)) ?? [] }
+        let info = try? await engine.client.modelInfo(p, apiKey: k)
+        if models.isEmpty { models = info?.names ?? [] }
         let pick = Presets.pick(models)
         guard !pick.strong.isEmpty else { return "失败：没有取到模型列表，请检查 Key 是否正确" }
         var req = LLMRequest(provider: p, apiKey: k, model: pick.fast, messages: [LLMMessage(role: "user", text: "请只回复：连接成功")], temperature: nil, maxTokens: 2048,
@@ -546,12 +577,15 @@ final class AppState: ObservableObject {
         cfg.providers.removeAll { $0.baseURL == ps.baseURL && $0.id != p.id }
         if let i = cfg.providers.firstIndex(where: { $0.id == p.id }) { cfg.providers[i] = p } else { cfg.providers.append(p) }
         var strong = RoleConfig(provider: p.id, model: pick.strong, maxTokens: 64000), fast = RoleConfig(provider: p.id, model: pick.fast, maxTokens: 32000)
-        if p.isMiniMax { strong.effort = "medium"; fast.effort = "low" }
+        for (m, c) in info?.caps ?? [:] { cfg.modelCaps[AppConfig.capsKey(p.id, m)] = c }
+        // 深度分析用 high，速读用最低档；模型不支持的档位不设
+        strong.effort = cfg.caps(provider: p.id, model: pick.strong)?.normalize("high")
+        fast.effort = cfg.caps(provider: p.id, model: pick.fast)?.efforts.first
         cfg.roles["strong"] = strong
         cfg.roles["fast"] = fast
         for r in ["chat", "vision"] { cfg.roles[r]?.provider = ""; cfg.roles[r]?.model = "" }
         config = cfg
-        return "连接成功。深度分析用 \(pick.strong)，速读用 \(pick.fast)" + (p.isMiniMax ? "（思考强度分别为中、低，可以在下面调整）" : "")
+        return "连接成功。深度分析用 \(pick.strong)（思考强度 \(strong.effort ?? "默认")），速读用 \(pick.fast)（思考强度 \(fast.effort ?? "默认")），可以在下面调整"
     }
 
     // MARK: 内存

@@ -100,9 +100,9 @@ extension Checks {
         check("导入 PDF：页数与章节", info?.nPages == 15 && (info?.sections.count ?? 0) >= 8)
         check("标题是链接时用 PDF 里识别的标题替换", store.meta(m.id)?.title == "Attention Is All You Need", store.meta(m.id)?.title ?? "")
 
-        check("模块定义加载", eng.modules().map(\.id) == ["brief", "profile", "overview", "motivation", "method", "experiments", "novelty", "weaknesses", "review", "realreview", "insights", "quiz"], "\(eng.modules().map(\.id))")
+        check("模块定义加载", eng.modules().map(\.id) == ["brief", "method", "experiments", "review", "realreview"], "\(eng.modules().map(\.id))")
         let waves = Engine_waves(eng)
-        check("依赖编排：互不依赖的模块同一批并行，汇总类最后", waves.first?.contains("brief") == true && waves.first?.contains("method") == true && waves.last?.contains("review") == true && waves.count >= 3, "\(waves)")
+        check("依赖编排：互不依赖的模块同一批并行，汇总类最后", waves.first?.contains("brief") == true && waves.first?.contains("method") == true && waves.last?.contains("review") == true && waves.count == 2, "\(waves)")
         check("速读模式只需一次调用", eng.pendingModules(m.id, modeID: "quick") == ["brief"])
 
         MockLLM.reset()
@@ -110,12 +110,14 @@ extension Checks {
         await run.wait()
         check("一键带读完成", run.status == .done, run.error)
         let done = store.doneModules(m.id)
-        check("精读模式生成 4 个模块", done.count == 4 && done.contains("brief") && done.contains("weaknesses"), "\(done.sorted())")
+        check("精读模式：速读、方法、证据三步", done.sorted() == ["brief", "experiments", "method"], "\(done.sorted())")
         let prof = store.moduleResult(m.id, "brief"), meth = store.moduleResult(m.id, "method")
         check("速读用快速模型、方法用主力模型", prof?.meta.model == "mock-fast" && meth?.meta.model == "mock-strong", "\(prof?.meta.model ?? "") \(meth?.meta.model ?? "")")
         check("思考过程单独保存，不混进正文", meth?.meta.think.contains("推理") == true && meth?.text.contains("<think>") == false)
-        let weakReq = MockLLM.seen.first { MockLLM.userText($0).contains("任务：不足与风险") }
-        check("汇总类模块带上了前面的分析", MockLLM.userText(weakReq).contains("前序带读结果") && MockLLM.userText(weakReq).contains("【方法与研究设计】"))
+        MockLLM.reset()
+        await eng.runModule(m.id, "review").wait()
+        let weakReq = MockLLM.seen.first { MockLLM.userText($0).contains("<任务：评审意见>") }
+        check("评审意见带上了前面的分析", MockLLM.userText(weakReq).contains("前序带读结果") && MockLLM.userText(weakReq).contains("【方法与研究设计】") && MockLLM.userText(weakReq).contains("【证据审查】"))
         check("一句话总结写入列表摘要", store.readString(m.id, "summary.txt") == "只用注意力机制做序列转换。", store.readString(m.id, "summary.txt"))
         check("再次一键带读不重复生成", eng.pendingModules(m.id, modeID: "deep").isEmpty)
 
@@ -223,9 +225,9 @@ extension Checks {
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "fail500")
         cfg.roles["backup"] = RoleConfig(provider: "pa", model: "mock-fast")
         eng.config = cfg
-        let b = eng.runModule(m.id, "novelty")
+        let b = eng.runModule(m.id, "experiments")
         await b.wait()
-        check("主模型失败后自动切到备用模型", b.status == .done && store.moduleResult(m.id, "novelty")?.meta.model == "mock-fast", b.error)
+        check("主模型失败后自动切到备用模型", b.status == .done && store.moduleResult(m.id, "experiments")?.meta.model == "mock-fast", b.error)
 
         // MiniMax 订阅额度用尽 → 等重置后继续
         cfg.roles["strong"] = RoleConfig(provider: "mm", model: "quota-model")
@@ -234,7 +236,7 @@ extension Checks {
         MockLLM.reset()
         MockLLM.quotaExhausted = true
         let t0 = Date()
-        let qr = eng.runModule(m.id, "weaknesses")
+        let qr = eng.runModule(m.id, "method")
         await qr.wait()
         check("MiniMax 额度用尽：查询额度、等待重置、自动继续", qr.status == .done && qr.log.contains { $0.contains("额度已用尽") } && MockLLM.seen.contains { $0.path.hasSuffix("/token_plan/remains") }, "\(qr.error) \(qr.log)")
         check("额度接口用订阅 Key 鉴权", MockLLM.seen.first { $0.path.hasSuffix("/token_plan/remains") }?.headers["Authorization"] == "Bearer sk-cp-test")
@@ -249,7 +251,7 @@ extension Checks {
         _ = try? await eng.ingest(m2.id, data: pdf, source: "测试")
         let cmp = eng.compare([m.id, m2.id], question: "谁更好？")
         await cmp.wait()
-        check("多篇对比：自动补档案并保存结果", cmp.status == .done && store.compares().count == 1 && store.moduleResult(m2.id, "profile") != nil, cmp.error)
+        check("多篇对比：自动补速读并保存结果", cmp.status == .done && store.compares().count == 1 && store.moduleResult(m2.id, "brief") != nil, cmp.error)
         let md = eng.exportMarkdown(m.id)
         check("导出 Markdown 含各模块和问答", md.contains("# 方法与研究设计") && md.contains("# 问答记录") && md.hasPrefix("# Attention Is All You Need"))
         store.writeString(m.id, "notes.md", "这里记一下：位置编码很关键")
@@ -257,7 +259,7 @@ extension Checks {
         check("全库搜索命中笔记", hits.contains { $0.place == "notes" && $0.paperID == m.id })
         check("全库搜索命中分析内容和标签", !LibrarySearch.search("模拟输出", store: store, modules: eng.modules()).isEmpty && LibrarySearch.search("测试", store: store, modules: eng.modules()).contains { $0.place == "title" })
         let est = eng.estimate([m2.id], modeID: "deep")
-        check("批量前估算调用次数和 token", est.calls == 4 && est.inputTokens > 50_000, "\(est)")
+        check("批量前估算调用次数和 token", est.calls == 2 && est.inputTokens > 20_000, "\(est)")
 
         // 取消
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "fail500")
@@ -318,7 +320,7 @@ extension Checks {
 
         // 提示词覆盖
         let pl = PromptLibrary(store: s2)
-        check("自带提示词可读", pl.text("_system.md").contains("证据优先") && pl.modules().count == 12)
+        check("自带提示词可读", pl.text("_system.md").contains("证据优先") && pl.modules().count == 5)
         let name = "04_method.md"
         pl.save(name, pl.raw(name).replacingOccurrences(of: "title: 方法与研究设计", with: "title: 方法精读"))
         check("用户修改的提示词覆盖自带版本", pl.modules().first { $0.id == "method" }?.title == "方法精读" && pl.isCustomized(name))
@@ -495,9 +497,9 @@ extension Checks {
         var meta = store.moduleResult(a.id, "method")?.meta ?? ModuleMeta()
         meta.seconds = 41; meta.usage = Usage(input: 18234, output: 2210)
         store.saveModule(a.id, "method", text: sample, meta: meta)
-        store.saveModule(a.id, "quiz", text: "### Q1. 为什么点积注意力要除以 √d_k？\n\n> **参考答案**：维度大时点积的数值会变大，softmax 进入梯度极小的区域【P4 \"pushing the softmax function into regions where it has extremely small gradients\"】。\n\n### Q2. 如果去掉位置编码会怎样？\n\n> **参考答案**：模型将无法区分词序。", meta: meta)
+        store.saveModule(a.id, "experiments", text: "### Q1. 为什么点积注意力要除以 √d_k？\n\n> **参考答案**：维度大时点积的数值会变大，softmax 进入梯度极小的区域【P4 \"pushing the softmax function into regions where it has extremely small gradients\"】。\n\n### Q2. 如果去掉位置编码会怎样？\n\n> **参考答案**：模型将无法区分词序。", meta: meta)
         store.writeString(a.id, "notes.md", "位置编码这块值得细看。")
-        var p = Progress(); p.read = ["profile", "overview", "motivation"]
+        var p = Progress(); p.read = ["brief"]
         store.saveProgress(a.id, p)
         UserDefaults.standard.set("method", forKey: "tab:ax_1706.03762")
         print("演示资料库：\(dir.path)")

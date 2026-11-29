@@ -307,8 +307,11 @@ public final class Store: @unchecked Sendable {
             cfg.modes = AppConfig.defaultModes
             cfg.configVersion = 4
         }
-        if cfg.configVersion < 5 {
-            cfg.configVersion = 5
+        if cfg.configVersion < 6 {
+            // 模块精简为速读、方法、证据、评审意见（和对照真实审稿）
+            cfg.modes = AppConfig.defaultModes
+            cfg.moduleRoles = cfg.moduleRoles.filter { ["brief", "method", "experiments", "review", "realreview"].contains($0.key) }
+            cfg.configVersion = 6
             saveConfig(cfg)
         }
         for (k, v) in AppConfig().roles where cfg.roles[k] == nil { cfg.roles[k] = v }
@@ -387,9 +390,12 @@ public struct PromptLibrary {
     }
 
     /// 带读模块：文件名以数字开头的 .md，文件头（--- 之前）声明 id、title、order、role、deps、focus 等
+    /// 已经合并掉的模块。用户以前改过的这些文件不再当作模块加载
+    static let retired: Set<String> = ["01_profile.md", "02_overview.md", "03_motivation.md", "06_novelty.md", "07_weaknesses.md", "10_insights.md", "11_quiz.md"]
+
     public func modules() -> [ModuleDef] {
         var out: [ModuleDef] = []
-        for name in allFiles() where name.first?.isNumber == true {
+        for name in allFiles() where name.first?.isNumber == true && !PromptLibrary.retired.contains(name) {
             let raw = self.raw(name)
             guard let sep = raw.range(of: "\n---\n") else { continue }
             var m = ModuleDef(id: "", title: "", order: 99, role: "strong", deps: [], focus: ["all"], needsReviews: false,

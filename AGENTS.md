@@ -6,5 +6,6 @@
 - 逻辑放 `PaperCore`（不依赖 SwiftUI），界面放 `PaperReader`。不引入第三方依赖，不使用 WebView 渲染内容。
 - 自测里不要访问真实钥匙串和真实网络：用 `MemorySecrets` 和 `MockLLM.session()`。
 - 提示词在 `Resources/prompts/`，只有一套，不分学科。每篇论文的评审身份由 `_persona.md` 那一步生成（`Sources/PaperCore/Persona.swift`），模块提示词里不要写死学科。
-- `devtool --live / --ask / --dig / --find / --quota` 会读真实的钥匙串。devtool 每次重新编译后，系统会弹出钥匙串授权窗口并一直等到用户点击；命令长时间没有输出时先检查是不是卡在这里（`sample <pid>` 里能看到 `SecItemCopyMatching`），不要当成网络问题。
+- `devtool --caps`（不读钥匙串）列出各用途的模型支持哪些思考强度、实际发什么；`--caps --keys` 再向服务商的模型列表接口确认；`--probe <用途>` 逐档发极短的请求看服务端接受哪些档位。模型能力的内置摘录在 `Sources/PaperCore/ModelCaps.swift`，新增模型时按官方文档补充。
+- `devtool --live / --ask / --dig / --find / --quota / --caps --keys / --probe` 会读真实的钥匙串。devtool 每次重新编译后，系统会弹出钥匙串授权窗口并一直等到用户点击；命令长时间没有输出时先检查是不是卡在这里（`sample <pid>` 里能看到 `SecItemCopyMatching`），不要当成网络问题。
 - 代码注释和界面文案用中文。

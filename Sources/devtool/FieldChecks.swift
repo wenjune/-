@@ -14,13 +14,18 @@ extension Checks {
         let store = Store(root: dir)
         let pl = PromptLibrary(store: store)
         let mods = pl.modules()
-        check("一套提示词，12 个模块，不再分学科", mods.count == 12 && mods.first { $0.id == "method" }?.title == "方法与研究设计" && mods.first { $0.id == "experiments" }?.title == "证据审查"
+        check("一套提示词，5 个模块，不再分学科", mods.map(\.id) == ["brief", "method", "experiments", "review", "realreview"] && mods.first { $0.id == "method" }?.title == "方法与研究设计" && mods.first { $0.id == "experiments" }?.title == "证据审查"
               && !fm.fileExists(atPath: Resources.prompts.appendingPathComponent("cs").path) && !fm.fileExists(atPath: Resources.prompts.appendingPathComponent("comm").path), "\(mods.map(\.title))")
         check("总原则不再写死身份，只留通用规则", pl.text("_system.md").contains("全面视角") && pl.text("_system.md").contains("〈身份〉") && !pl.text("_system.md").contains("你是一位资深") && !pl.text("_persona.md").isEmpty)
         pl.save("04_method.md", pl.raw("04_method.md").replacingOccurrences(of: "title: 方法与研究设计", with: "title: 方法"))
         check("提示词可以修改和恢复", pl.modules().first { $0.id == "method" }?.title == "方法" && pl.isCustomized("04_method.md"))
         pl.reset("04_method.md")
         check("恢复默认", pl.modules().first { $0.id == "method" }?.title == "方法与研究设计" && !pl.isCustomized("04_method.md"))
+        let user = Store(root: dir.appendingPathComponent("u"))
+        let ul = PromptLibrary(store: user)
+        try? fm.createDirectory(at: user.userPromptsDir, withIntermediateDirectories: true)
+        try? pl.raw("04_method.md").replacingOccurrences(of: "id: method", with: "id: motivation").write(to: user.userPromptsDir.appendingPathComponent("03_motivation.md"), atomically: true, encoding: .utf8)
+        check("以前改过的、已经合并掉的模块不再出现", ul.modules().count == 5 && !ul.modules().contains { $0.id == "motivation" })
         check("从身份设定里取出显示用的一句", Engine.personaLine("**身份**：你是一位平台研究方向的传播学者，熟悉话语分析。\n\n**论文类型**：定性") == "平台研究方向的传播学者" && Engine.personaLine("随便写的") == "")
 
         let client = LLMClient(session: MockLLM.session())
@@ -81,7 +86,7 @@ extension Checks {
             _ = try? await eng.ingest(m2.id, data: pdf, source: "测试导入")
             MockLLM.reset()
             await eng.runPipeline(m2.id, modeID: "deep").wait()
-            check("几个模块并行时身份只生成一次", personaCalls().count == 1 && store.doneModules(m2.id).count == 4 && !eng.persona(m2.id).isEmpty, "\(personaCalls().count) \(store.doneModules(m2.id))")
+            check("几个模块并行时身份只生成一次", personaCalls().count == 1 && store.doneModules(m2.id).count == 3 && !eng.persona(m2.id).isEmpty, "\(personaCalls().count) \(store.doneModules(m2.id))")
             var m3 = PaperMeta(id: "p_three", title: "Third Paper")
             m3.venue = ""
             store.upsert([m3])
@@ -98,7 +103,36 @@ extension Checks {
         let old = Store(root: dir.appendingPathComponent("old"))
         try? fm.createDirectory(at: old.root, withIntermediateDirectories: true)
         try? #"{"configVersion": 4, "focus": "3D 生成", "focusComm": "平台研究", "defaultField": "comm"}"#.write(to: old.root.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
-        check("旧配置升级：两个学科的研究方向合并", old.loadConfig().focus == "3D 生成；平台研究" && old.loadConfig().configVersion == 5, old.loadConfig().focus)
+        check("旧配置升级：两个学科的研究方向合并", old.loadConfig().focus == "3D 生成；平台研究" && old.loadConfig().configVersion == 6, old.loadConfig().focus)
+
+        section("思考强度：只用模型支持的档位")
+        let mm = ModelCaps.builtin("MiniMax-M3.1-Flash"), ds = ModelCaps.builtin("deepseek-flash")
+        check("内置文档摘录：MiniMax-M3.1 五档、默认 max、不能关闭；DeepSeek 三档、默认 high、可以关闭", mm?.efforts == ["low", "medium", "high", "xhigh", "max"] && mm?.defaultEffort == "max" && mm?.canDisable == false
+              && ds?.efforts == ["low", "high", "max"] && ds?.defaultEffort == "high" && ds?.canDisable == true && ModelCaps.builtin("MiniMax-M3")?.efforts == [] && ModelCaps.builtin("some-unknown-model") == nil)
+        check("不支持的档位换成最接近的（和 DeepSeek 自己的映射一致）", ds?.normalize("medium") == "high" && ds?.normalize("xhigh") == "high" && ds?.normalize("minimal") == "low" && ds?.normalize("max") == "max" && ds?.normalize("none") == "none" && ds?.normalize(nil) == nil
+              && mm?.normalize("none") == "low" && mm?.normalize("xhigh") == "xhigh" && ModelCaps.builtin("MiniMax-M3")?.normalize("high") == nil)
+        func rcfg(_ model: String, _ effort: String) -> RoleConfig { var r = RoleConfig(provider: "po", model: model); r.effort = effort; return r }
+        var ccfg = AppConfig()
+        ccfg.providers = [provider("openai")]
+        check("确认不了的模型不发送思考强度", ccfg.effectiveEffort(rcfg("mock-fast", "high")) == nil && ccfg.effectiveEffort(rcfg("deepseek-flash", "xhigh")) == "high")
+        let info = try? await LLMClient(session: MockLLM.session()).modelInfo(provider("openai"), apiKey: "k")
+        check("从服务商的模型列表接口读出支持的档位", info?.names == ["mock-fast", "mock-strong"] && info?.caps["mock-strong"]?.efforts == ["low", "high"] && info?.caps["mock-strong"]?.defaultEffort == "high" && info?.caps["mock-strong"]?.maxOutput == 65536 && info?.caps["mock-fast"] == nil, "\(String(describing: info))")
+        for (m, c) in info?.caps ?? [:] { ccfg.modelCaps[AppConfig.capsKey("po", m)] = c }
+        check("接口给出的信息优先于内置摘录", ccfg.caps(provider: "po", model: "mock-strong")?.source.contains("模型列表接口") == true && ccfg.effectiveEffort(rcfg("mock-strong", "max")) == "high")
+        do {
+            let cstore = Store(root: dir.appendingPathComponent("caps"))
+            let ceng = Engine(store: cstore, secrets: MemorySecrets(), client: LLMClient(session: MockLLM.session()))
+            ccfg.roles["strong"] = rcfg("mock-strong", "medium")
+            ccfg.roles["fast"] = rcfg("mock-fast", "xhigh")
+            ceng.config = ccfg
+            cstore.upsert([PaperMeta(id: "p_caps", title: "Caps")])
+            if let pdf = try? Data(contentsOf: fixtures.appendingPathComponent("1706.03762.pdf")) { _ = try? await ceng.ingest("p_caps", data: pdf, source: "测试") }
+            MockLLM.reset()
+            await ceng.chat("p_caps", message: "hi").wait()
+            let bodies = MockLLM.seen.map(\.body)
+            check("请求里只发模型支持的档位：确认支持的换成支持的档位，确认不了的不发", bodies.count == 2 && bodies[0]["model"] as? String == "mock-fast" && bodies[0]["reasoning_effort"] == nil
+                  && bodies[1]["model"] as? String == "mock-strong" && bodies[1]["reasoning_effort"] as? String == "high", "\(bodies.map { "\($0["model"] ?? "") \($0["reasoning_effort"] ?? "无")" })")
+        }
 
         section("知网适配")
         let endnote = "%0 Journal Article\n%A 张三\n%A 李四\n%T 平台社会中的算法可见性研究\n%J 新闻与传播研究\n%D 2024\n%K 算法;可见性;平台\n%X 本文基于深度访谈……\n\n%0 Journal Article\n%T 短视频与乡村传播\n%J 国际新闻界\n%D 2023\n"

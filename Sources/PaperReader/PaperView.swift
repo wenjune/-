@@ -152,21 +152,13 @@ struct FetchLine: View {
 
 struct StepBar: View {
     @EnvironmentObject var state: AppState
-    static let primary = ["brief", "method", "experiments", "weaknesses", "review"]
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
-                    // 常用的几步直接显示，其余收进"更多"
-                    ForEach(state.modules.filter { Self.primary.contains($0.id) }) { m in step(m.id, m.title, icon(m.id)) }
-                    Menu {
-                        ForEach(state.modules.filter { !Self.primary.contains($0.id) }) { m in
-                            Button { state.setTab(m.id) } label: { Label(m.title, systemImage: state.detail?.results[m.id] != nil ? "checkmark.circle" : "circle") }
-                        }
-                    } label: {
-                        Text(state.modules.first { $0.id == state.tab && !Self.primary.contains($0.id) }?.title ?? "更多").font(.callout)
-                    }.menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 6)
+                    // 对照真实审稿只在有审稿意见时出现
+                    ForEach(state.modules.filter { !$0.needsReviews || state.detail?.reviews.isEmpty == false }) { m in step(m.id, m.title, icon(m.id)) }
                     Divider().frame(height: 16).padding(.horizontal, 4)
                     ForEach(AppState.extraTabs, id: \.0) { id, title in step(id, title + badge(id), nil) }
                 }.padding(.horizontal, 16).padding(.vertical, 8)
@@ -259,7 +251,7 @@ struct ModuleTab: View {
         if r.meta.seconds > 0 { parts.append("\(Int(r.meta.seconds)) 秒") }
         if r.meta.usage.input > 0 { parts.append("\(r.meta.usage.input)+\(r.meta.usage.output) tok") }
         if r.meta.truncated { parts.append("全文按章节截取") }
-        if r.meta.style == "panel" { parts.append("三位审稿人 + AC") }
+        if r.meta.style == "panel" { parts.append("三位审稿人 + 主审") }
         return parts.joined(separator: " · ")
     }
 
@@ -282,7 +274,7 @@ struct ModuleTab: View {
                 Text(m.desc).font(.headline).multilineTextAlignment(.center)
                 let missing = m.deps.filter { d.results[$0] == nil }.compactMap { id in state.modules.first { $0.id == id }?.title }
                 if !missing.isEmpty { Text("建议先生成：\(missing.joined(separator: "、"))（会作为参考输入）").foregroundStyle(.secondary) }
-                if m.id == "review" { Text(state.config.reviewStyle == "panel" ? "当前是三位审稿人 + AC 汇总（可在设置里改）" : "当前是单审稿人（可在设置里改成三位审稿人 + AC）").font(.caption).foregroundStyle(.secondary) }
+                if m.id == "review" { Text(state.config.reviewStyle == "panel" ? "当前是三位审稿人 + 主审汇总（可在设置里改）" : "当前是单审稿人（可在设置里改成三位审稿人 + 主审汇总）").font(.caption).foregroundStyle(.secondary) }
                 HStack {
                     Button("生成本模块") { state.runModule(m.id) }.keyboardShortcut(.defaultAction)
                     Button("一键带读") { state.runPipeline() }
@@ -293,8 +285,7 @@ struct ModuleTab: View {
     }
 
     func footer(_ d: PaperDetail, _ m: ModuleDef, hasResult: Bool, running: Bool) -> some View {
-        // 上一步、下一步只在步骤栏上直接显示的几步之间走；从"更多"里打开的模块不参与
-        let seq = StepBar.primary.contains(m.id) ? state.modules.filter { StepBar.primary.contains($0.id) } : [m]
+        let seq = state.modules.filter { !$0.needsReviews || !d.reviews.isEmpty }
         let i = seq.firstIndex(of: m) ?? 0
         let prev = i > 0 ? seq[i - 1] : nil, next = i + 1 < seq.count ? seq[i + 1] : nil
         return HStack {
@@ -412,7 +403,7 @@ struct ReviewsTab: View {
                         editing.toggle()
                     }
                     Spacer()
-                    Button("生成「真实审稿对照」") { state.setTab("realreview"); state.runModule("realreview") }.disabled(d.reviews.isEmpty || !d.hasText)
+                    Button("生成「对照真实审稿」") { state.setTab("realreview"); state.runModule("realreview") }.disabled(d.reviews.isEmpty || !d.hasText)
                 }
                 if editing {
                     Text("在浏览器打开论文的 OpenReview 页面，展开全部评论后全选复制，粘贴到下面即可，不用整理格式。").font(.caption).foregroundStyle(.secondary)

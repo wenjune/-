@@ -104,7 +104,7 @@ final class MockLLM: URLProtocol {
                                                  work("W3", "Closed access paper", "https://doi.org/10.1/c", landing: "https://journals.example/c", pdf: nil, cited: 9)] }
             return json(200, ["meta": ["count": results.count], "results": results])
         }
-        if path.hasSuffix("/models") { return json(200, ["data": [["id": "mock-strong"], ["id": "mock-fast"]]]) }
+        if path.hasSuffix("/models") { return json(200, ["data": [["id": "mock-strong", "effort": ["supported_levels": ["high", "low"], "default_level": "high"], "input_modalities": ["text"], "max_output_tokens": 65536], ["id": "mock-fast"]]]) }
         if path.hasSuffix("/token_plan/remains") {
             // 查询额度时模拟"额度刚好重置"
             let end = (Date().timeIntervalSince1970 + 1) * 1000
