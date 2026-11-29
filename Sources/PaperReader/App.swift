@@ -24,7 +24,7 @@ struct PaperReaderApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("导入论文…") { state.sheet = .importer }.keyboardShortcut("i")
                 Button("全库搜索…") { state.sheet = .search }.keyboardShortcut("f", modifiers: [.command, .shift])
-                Button("找论文…") { state.sheet = .discover }.keyboardShortcut("d", modifiers: [.command, .shift])
+                Button("找论文…") { state.discoverSource = "find"; state.sheet = .discover }.keyboardShortcut("d", modifiers: [.command, .shift])
             }
             CommandMenu("带读") {
                 Button("一键带读") { state.runPipeline() }.keyboardShortcut("r")
@@ -144,7 +144,6 @@ struct RootView: View {
                         Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([state.store.paperDir(pid)]) }
                     } label: { Label("更多", systemImage: "ellipsis.circle") }
                 }
-                Button { state.sheet = .discover } label: { Label("找论文", systemImage: "sparkle.magnifyingglass") }.help("按你的要求找论文；也可以看 arXiv 每日更新和顶会论文")
                 Button { state.sheet = .compare } label: { Label("对比", systemImage: "square.split.2x1") }.help("多篇对比")
                 Button { state.sheet = .search } label: { Label("搜索", systemImage: "magnifyingglass") }.help("全库搜索（⇧⌘F）")
                 Button { showJobs.toggle() } label: {

@@ -8,12 +8,14 @@ struct PaperView: View {
 
     var body: some View {
         HSplitView {
-            VStack(spacing: 0) {
-                HeaderView()
-                StepBar()
-                Divider()
-                content.frame(maxWidth: .infinity, maxHeight: .infinity)
-                ChatDock()
+            GeometryReader { geo in
+                VStack(spacing: 0) {
+                    HeaderView()
+                    StepBar()
+                    Divider()
+                    content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ChatDock(total: geo.size.height)
+                }
             }
             .frame(minWidth: 420)
             if state.showPDF { PDFPane().frame(minWidth: 340, idealWidth: 560) }
@@ -463,8 +465,12 @@ struct ReviewsTab: View {
 
 struct ChatDock: View {
     @EnvironmentObject var state: AppState
-    @AppStorage("chatDockHeight") private var height = 250.0
+    /// 主栏的总高度。问答栏默认占四分之一，拖动上沿可以调整，比例会记住
+    var total: CGFloat
+    @AppStorage("chatDockFraction") private var fraction = 0.25
     @State private var dragFrom: Double?
+    /// 问答记录区的高度：问答栏整体占 fraction，减去标题行和输入框
+    var height: CGFloat { max(70, total * fraction - 96) }
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -473,9 +479,15 @@ struct ChatDock: View {
             VStack(spacing: 0) {
                 grip
                 bar(d, running: run != nil)
-                if state.chatOpen, run != nil || !d.chat.isEmpty {
+                if state.chatOpen {
                     Group {
-                        if let run {
+                        if d.chat.isEmpty, run == nil {
+                            VStack(spacing: 6) {
+                                Image(systemName: "bubble.left.and.text.bubble.right").font(.title2).foregroundStyle(.tertiary)
+                                Text("读的时候想到什么就在下面问。选中原文或分析里的一段话，右键「追问选中内容」可以就那段话提问；在原文上框选图表可以让 AI 讲解。")
+                                    .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
+                            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else if let run {
                             LiveChat(run: run, msgs: d.chat, pending: state.pendingQuestion, dir: state.store.paperDir(pid), pid: pid)
                         } else {
                             MarkdownView(source: .chat(d.chat, live: nil, note: "", dir: state.store.paperDir(pid)), pages: state.pages, identity: "\(pid)/chat",
@@ -505,8 +517,9 @@ struct ChatDock: View {
         .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
             .onChanged { v in
                 guard state.chatOpen else { return }
-                if dragFrom == nil { dragFrom = height }
-                height = min(620, max(110, (dragFrom ?? height) - v.translation.height))
+                if dragFrom == nil { dragFrom = fraction }
+                guard total > 0 else { return }
+                fraction = min(0.7, max(0.12, (dragFrom ?? fraction) - Double(v.translation.height / total)))
             }
             .onEnded { _ in dragFrom = nil })
     }

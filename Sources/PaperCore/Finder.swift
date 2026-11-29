@@ -13,6 +13,8 @@ public struct FindQuery: Codable, Hashable, Sendable, Identifiable {
     public var cat: String?
     public var hits: Int?
     public var error: String?
+    /// 第几轮检索：1 是最初的计划，2 是模型看过第一轮结果后补的
+    public var round: Int?
 
     public init(source: String, q: String, yearFrom: Int? = nil, sort: String? = nil, cat: String? = nil) {
         self.source = source
@@ -30,6 +32,8 @@ public struct FindPlan: Codable, Hashable, Sendable {
     public var queries: [FindQuery] = []
     /// 知网专业检索式（知网没有开放接口，由研究者自己去检索）
     public var cnki = ""
+    /// 第二轮补充检索的理由
+    public var note = ""
     public init() {}
 }
 
@@ -49,12 +53,12 @@ public enum Finder {
         p.cnki = (d["cnki"] as? String ?? "").trimmingCharacters(in: .whitespaces)
         for q in d["queries"] as? [[String: Any]] ?? [] {
             let src = (q["source"] as? String ?? "openalex").lowercased(), text = (q["q"] as? String ?? "").trimmingCharacters(in: .whitespaces)
-            guard ["openalex", "arxiv"].contains(src), !text.isEmpty else { continue }
+            guard ["openalex", "arxiv", "web"].contains(src), !text.isEmpty else { continue }
             let year = (q["year_from"] as? Int) ?? (q["year_from"] as? String).flatMap(Int.init)
             p.queries.append(FindQuery(source: src, q: text, yearFrom: year.flatMap { (1900...2100).contains($0) ? $0 : nil },
                                        sort: q["sort"] as? String, cat: (q["cat"] as? String).flatMap { $0.isEmpty ? nil : $0 }))
         }
-        p.queries = Array(p.queries.prefix(6))
+        p.queries = Array(p.queries.prefix(7))
         return p.queries.isEmpty ? nil : p
     }
 
@@ -69,8 +73,85 @@ public enum Finder {
         return p
     }
 
-    public static func run(_ q: FindQuery, apiKey: String, session: URLSession) async throws -> [FeedItem] {
-        q.source == "arxiv" ? try await arxiv(q, session: session) : try await openAlex(q, apiKey: apiKey, session: session)
+    /// 网络搜索用的服务：目前是 DeepSeek 的搜索接口（POST /v1/tools/search）
+    public struct WebSearch: Sendable {
+        public var endpoint: URL
+        public var apiKey: String
+        public init(endpoint: URL, apiKey: String) { self.endpoint = endpoint; self.apiKey = apiKey }
+    }
+
+    /// 从已配置的服务商里找一个能做网络搜索的
+    public static func webSearch(_ cfg: AppConfig, secrets: SecretStore) -> WebSearch? {
+        for p in cfg.providers {
+            guard let u = URL(string: p.baseURL), let host = u.host, host.hasSuffix("deepseek.com") || p.preset == "deepseek" else { continue }
+            let key = secrets.key(for: p.id)
+            guard !key.isEmpty, let ep = URL(string: "\(u.scheme ?? "https")://\(host)/v1/tools/search") else { continue }
+            return WebSearch(endpoint: ep, apiKey: key)
+        }
+        return nil
+    }
+
+    public static func run(_ q: FindQuery, apiKey: String, web: WebSearch? = nil, question: String = "", session: URLSession) async throws -> [FeedItem] {
+        switch q.source {
+        case "arxiv": return try await arxiv(q, session: session)
+        case "web":
+            guard let web else { throw FetchError.failed("网络搜索需要 DeepSeek 的 Key（在设置里添加 DeepSeek 服务商）") }
+            return try await self.web(q, web, question: question, session: session)
+        default: return try await openAlex(q, apiKey: apiKey, session: session)
+        }
+    }
+
+    static func web(_ q: FindQuery, _ ws: WebSearch, question: String, session: URLSession) async throws -> [FeedItem] {
+        var req = URLRequest(url: ws.endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 40
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer \(ws.apiKey)", forHTTPHeaderField: "Authorization")
+        var body: [String: Any] = ["query": String(q.q.prefix(128)), "count": 20]
+        let ori = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !ori.isEmpty { body["ori_question"] = String(ori.prefix(128)) }
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, resp) = try await session.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        guard code == 200 else { throw FetchError.failed("网络搜索返回 HTTP \(code)：\(LLMClient.errorText(data).prefix(120))") }
+        return try parseWeb(data, yearFrom: q.yearFrom)
+    }
+
+    /// 网络搜索的结果不一定是论文（也可能是新闻、博客、目录页），后面按入选标准筛选时会剔除
+    public static func parseWeb(_ data: Data, yearFrom: Int? = nil) throws -> [FeedItem] {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let results = obj["results"] as? [[String: Any]] else {
+            throw FetchError.failed("网络搜索返回的不是预期的数据")
+        }
+        return results.compactMap { r in
+            guard let title = (r["title"] as? String).map(Discover.clean), !title.isEmpty, let url = r["url"] as? String, !url.isEmpty else { return nil }
+            let date = String((r["date"] as? String ?? "").prefix(10))
+            if let y = yearFrom, date.count >= 4, let year = Int(date.prefix(4)), year < y { return nil }
+            let text = (r["summary"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (r["snippet"] as? String ?? "")
+            var it = FeedItem(id: "web_" + String(titleKey(url).suffix(40)), title: title, authors: "", abstract: Discover.clean(text), url: url, pdfURL: url.lowercased().hasSuffix(".pdf") ? url : "",
+                              venue: [r["site_name"] as? String ?? URL(string: url)?.host ?? "", String(date.prefix(4))].filter { !$0.isEmpty }.joined(separator: " "), date: date)
+            if let g = arxivIDRx.groups(url), let ax = g[1] ?? g[2] {
+                it.id = "ax_\(ax)"
+                it.pdfURL = "https://arxiv.org/pdf/\(ax)"
+                it.url = "https://arxiv.org/abs/\(ax)"
+            }
+            it.source = "网络"
+            return it
+        }
+    }
+
+    /// 第二轮：模型看过第一轮的结果后补充的检索式。输出 {"note": "...", "queries": [...]}
+    public static func parseMore(_ text: String) -> (note: String, queries: [FindQuery]) {
+        guard let a = text.firstIndex(of: "{"), let b = text.lastIndex(of: "}"), a < b,
+              let d = try? JSONSerialization.jsonObject(with: Data(text[a...b].utf8)) as? [String: Any] else { return ("", []) }
+        var qs: [FindQuery] = []
+        for q in d["queries"] as? [[String: Any]] ?? [] {
+            let src = (q["source"] as? String ?? "web").lowercased(), t = (q["q"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            guard ["openalex", "arxiv", "web"].contains(src), !t.isEmpty else { continue }
+            var fq = FindQuery(source: src, q: t, yearFrom: (q["year_from"] as? Int) ?? (q["year_from"] as? String).flatMap(Int.init), sort: q["sort"] as? String, cat: q["cat"] as? String)
+            fq.round = 2
+            qs.append(fq)
+        }
+        return (d["note"] as? String ?? "", Array(qs.prefix(3)))
     }
 
     static func arxiv(_ q: FindQuery, session: URLSession) async throws -> [FeedItem] {
@@ -197,23 +278,52 @@ extension Engine {
                    let p = Finder.parsePlan(c.result.text) { plan = p } else { run.addLog("模型没有给出可用的检索计划，改用原话直接检索") }
                 try Task.checkCancellation()
             }
+            let web = Finder.webSearch(self.config, secrets: self.secrets)
+            if web == nil { plan.queries.removeAll { $0.source == "web" } }
+            plan.queries.removeAll { $0.round == 2 }
             for i in plan.queries.indices { plan.queries[i].hits = nil; plan.queries[i].error = nil }
             onPlan(plan)
             run.done = 1
 
-            run.addLog("检索 \(plan.queries.count) 条检索式…")
             let key = self.secrets.key(for: "openalex")
             var lists: [[FeedItem]] = []
-            for i in plan.queries.indices {
-                try Task.checkCancellation()
-                do {
-                    let got = try await Finder.run(plan.queries[i], apiKey: key, session: self.fetcher.session)
-                    plan.queries[i].hits = got.count
-                    lists.append(got)
-                } catch is CancellationError { throw CancellationError() } catch { plan.queries[i].error = error.localizedDescription }
-                onPlan(plan)
+            func execute(_ range: Range<Int>) async throws {
+                for i in range {
+                    try Task.checkCancellation()
+                    do {
+                        let got = try await Finder.run(plan.queries[i], apiKey: key, web: web, question: requirement, session: self.fetcher.session)
+                        plan.queries[i].hits = got.count
+                        lists.append(got)
+                    } catch is CancellationError { throw CancellationError() } catch { plan.queries[i].error = error.localizedDescription }
+                    await onPlan(plan)
+                }
             }
+            run.addLog("检索 \(plan.queries.count) 条检索式" + (web == nil ? "（没有可用的网络搜索）…" : "，包括网络搜索…"))
+            try await execute(0..<plan.queries.count)
             var items = Finder.merge(lists)
+
+            // 第二轮：让模型看看第一轮找到了什么、缺了什么，再补几条检索式（像人检索时那样边看结果边调整）
+            if self.config.isConfigured, given == nil {
+                run.addLog("看第一轮的结果，判断还缺什么…")
+                let found = items.prefix(40).map { "- \($0.title)（\($0.venue)）" }.joined(separator: "\n")
+                let ran = plan.queries.map { "- [\($0.source)] \($0.q) → \($0.error == nil ? "\($0.hits ?? 0) 条" : "失败")" }.joined(separator: "\n")
+                let user = "研究者的要求：\(requirement)\n入选标准：\n" + plan.criteria.map { "- " + $0 }.joined(separator: "\n") + "\n\n已经执行的检索式：\n\(ran)\n\n第一轮找到的论文（前 40 条）：\n\(found.isEmpty ? "（没有）" : found)"
+                let sys = self.prompts.text("_find_more.md").replacingOccurrences(of: "{{web}}", with: web == nil ? "不可用，不要用 web" : "可用")
+                if let c = try? await self.call(run, role: "fast", messages: [LLMMessage(role: "system", text: sys), LLMMessage(role: "user", text: user)], onEvent: { _ in }) {
+                    let more = Finder.parseMore(c.result.text)
+                    let add = more.queries.filter { q in (web != nil || q.source != "web") && !plan.queries.contains { $0.source == q.source && $0.q == q.q } }
+                    if !add.isEmpty {
+                        plan.note = more.note
+                        let start = plan.queries.count
+                        plan.queries += add
+                        onPlan(plan)
+                        run.addLog("补充检索 \(add.count) 条：\(more.note)")
+                        try await execute(start..<plan.queries.count)
+                        items = Finder.merge(lists)
+                    }
+                }
+                try Task.checkCancellation()
+            }
             guard !items.isEmpty else {
                 throw FetchError.failed(plan.queries.compactMap(\.error).first ?? "这些检索式都没有命中。可以把检索词改短、换同义词后再试")
             }

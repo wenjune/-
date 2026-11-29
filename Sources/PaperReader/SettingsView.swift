@@ -55,10 +55,7 @@ struct ModelSettings: View {
                 Divider().padding(.vertical, 4)
                 Text("模型").font(.headline)
                 Text("只需要两个：读论文的和对话的，对话可以不填。速读、筛选这类轻量任务自动用读论文模型的最低思考强度；最大输出按模型的上限自动设置。").font(.caption).foregroundStyle(.secondary)
-                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 12) {
-                    GridRow { Text("用途"); Text("服务商"); Text("模型"); Text("思考强度"); Text("能力"); Text("") }.font(.caption).foregroundStyle(.secondary)
-                    ForEach(Self.roles, id: \.0) { id, name, hint in roleRow(id, name, hint) }
-                }
+                ForEach(Self.roles, id: \.0) { id, name, hint in roleRow(id, name, hint) }
                 if !state.config.visionNote.isEmpty { Text(state.config.visionNote).font(.caption).foregroundStyle(.secondary) }
 
                 DisclosureGroup("服务商与 Key（\(state.config.providers.count)）", isExpanded: $advanced) {
@@ -70,7 +67,7 @@ struct ModelSettings: View {
                         }
                     }.padding(.top, 8)
                 }
-            }.padding(18)
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
         }
         .onAppear(perform: loadKeys)
     }
@@ -158,25 +155,31 @@ struct ModelSettings: View {
     func roleRow(_ id: String, _ name: String, _ hint: String) -> some View {
         let rc = Binding<RoleConfig>(get: { state.config.roles[id] ?? RoleConfig(maxTokens: 8000) }, set: { state.config.roles[id] = $0 })
         let known = models[rc.wrappedValue.provider] ?? Presets.preset(state.config.provider(rc.wrappedValue.provider)?.preset)?.models ?? []
-        return GridRow {
-            VStack(alignment: .leading, spacing: 1) { Text(name); Text(hint).font(.caption2).foregroundStyle(.secondary).frame(width: 150, alignment: .leading) }
-            Picker("", selection: rc.provider) {
-                Text(id == "strong" ? "请选择" : "同读论文").tag("")
-                ForEach(state.config.providers) { Text($0.name).tag($0.id) }
-            }.labelsHidden().frame(width: 150)
-            HStack(spacing: 2) {
-                TextField("模型名称", text: rc.model).textFieldStyle(.roundedBorder).frame(width: 170)
-                if !known.isEmpty {
-                    Menu("") { ForEach(known, id: \.self) { m in Button(m) { rc.wrappedValue.model = m } } }.menuStyle(.borderlessButton).frame(width: 18)
+        return GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(name).font(.headline)
+                    Text(hint).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer()
+                    CapsBadges(rc: rc.wrappedValue)
                 }
-            }
-            EffortPicker(rc: rc)
-            CapsBadges(rc: rc.wrappedValue)
-            Button("测试") { Task { await test(id) } }
-        }
-        .help(status["role:\(id)"] ?? hint)
-        .overlay(alignment: .bottomLeading) {
-            if let s = status["role:\(id)"] { Text(s).font(.caption2).foregroundStyle(s.hasPrefix("连接成功") ? .green : .red).offset(x: 160, y: 13).lineLimit(1) }
+                HStack(spacing: 8) {
+                    Picker("", selection: rc.provider) {
+                        Text(id == "strong" ? "选择服务商" : "同读论文").tag("")
+                        ForEach(state.config.providers) { Text($0.name).tag($0.id) }
+                    }.labelsHidden().frame(minWidth: 130, maxWidth: 190)
+                    HStack(spacing: 2) {
+                        TextField("模型名称", text: rc.model).textFieldStyle(.roundedBorder)
+                        if !known.isEmpty {
+                            Menu("") { ForEach(known, id: \.self) { m in Button(m) { rc.wrappedValue.model = m } } }.menuStyle(.borderlessButton).frame(width: 18)
+                        }
+                    }.frame(minWidth: 150)
+                    Text("思考").font(.caption).foregroundStyle(.secondary)
+                    EffortPicker(rc: rc)
+                    Button("测试") { Task { await test(id) } }
+                }
+                if let st = status["role:\(id)"] { Text(st).font(.caption).foregroundStyle(st.hasPrefix("连接成功") ? .green : st.hasPrefix("测试中") ? .secondary : .red).lineLimit(2) }
+            }.padding(4)
         }
     }
 
@@ -458,7 +461,7 @@ struct CapsBadges: View {
                 badge("能力未知", .orange)
             }
         }
-        .frame(width: 140, alignment: .leading)
+        .fixedSize()
         .help(caps.map { "来源：\($0.source)" + ($0.maxOutput.map { "；最大输出 \($0)" } ?? "") } ?? "没有找到这个模型的能力信息：不发送思考强度；框选图表时如果模型不接受图像，会自动改为只发文字")
     }
 

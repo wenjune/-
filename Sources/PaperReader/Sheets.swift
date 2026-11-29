@@ -402,7 +402,7 @@ struct DiscoverSheet: View {
                 }
             }.textFieldStyle(.roundedBorder)
             if source == "find" { finder }
-            Text(source == "find" ? "论文都来自 OpenAlex（各学科的期刊和会议）和 arXiv 的检索结果，模型只负责拟检索式和按摘要筛选，不会凭记忆列论文。这不是系统性检索，可能漏掉相关论文；中文期刊收录很少，中文文献请用检索计划里给出的知网检索式。"
+            Text(source == "find" ? "AI 先把要求变成检索式，用网络搜索（DeepSeek 搜索接口）、OpenAlex 和 arXiv 检索，看过第一轮结果后再补搜，最后按入选标准逐篇筛选。论文只来自搜索结果，不会凭记忆列出。这不是系统性检索，可能有遗漏；知网需要登录，中文文献可以用检索计划里的知网检索式再查一遍。"
                  : source == "daily" ? "按提交时间列出这个分类的新论文（带摘要）。数量多时先用关键词筛一遍，再让模型按你的研究方向打分和总结。"
                  : source == "venue" ? "检索 arXiv 上作者注明被该会议或期刊录用的论文：带摘要和开放获取的 PDF，但不是完整的录用名单。"
                  : "CVF 开放获取站上的完整录用名单（CVPR、ICCV、WACV），有 PDF 直链，没有摘要，模型只能根据标题筛选。")
@@ -443,7 +443,7 @@ struct DiscoverSheet: View {
                 Button("加入并速读") { add(true) }.disabled(picked.isEmpty)
             }
         }
-        .onAppear { items = state.engine.loadFeed(key); plan = state.engine.loadPlan(key) }
+        .onAppear { source = state.discoverSource; items = state.engine.loadFeed(key); plan = state.engine.loadPlan(key) }
         .onChange(of: key) { _, k in items = state.engine.loadFeed(k); plan = state.engine.loadPlan(k); picked = [] }
     }
 
@@ -464,7 +464,7 @@ struct DiscoverSheet: View {
                     }
                     ForEach(Array(p.queries.enumerated()), id: \.element.id) { i, q in
                         HStack(spacing: 8) {
-                            Text(q.source == "arxiv" ? "arXiv" : "OpenAlex").font(.caption2).foregroundStyle(.secondary).frame(width: 58, alignment: .leading)
+                            Text((q.round == 2 ? "补 · " : "") + (q.source == "arxiv" ? "arXiv" : q.source == "web" ? "网络" : "OpenAlex")).font(.caption2).foregroundStyle(q.round == 2 ? Color.accentColor : .secondary).frame(width: 70, alignment: .leading)
                             TextField("检索式", text: Binding(get: { q.q }, set: { v in if plan?.queries.indices.contains(i) == true { plan?.queries[i].q = v } }))
                                 .font(.system(.caption, design: .monospaced)).textFieldStyle(.roundedBorder)
                             Text((q.sort == "cited" ? "按被引　" : q.sort == "recent" ? "按时间　" : "") + (q.yearFrom.map { "\($0) 年起　" } ?? "") + (q.error != nil ? "失败" : q.hits.map { "\($0) 篇" } ?? "…"))
@@ -486,7 +486,7 @@ struct DiscoverSheet: View {
                     }
                 }.padding(.top, 4)
             } label: {
-                Text("我的理解：" + p.understanding).font(.callout).lineLimit(2)
+                Text("我的理解：" + p.understanding + (p.note.isEmpty ? "" : "　补搜：" + p.note)).font(.callout).lineLimit(2)
             }
             .padding(8).background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
         }

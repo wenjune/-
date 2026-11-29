@@ -87,6 +87,14 @@ final class MockLLM: URLProtocol {
             return data(200, method == "HEAD" ? Data() : f, "application/pdf")
         }
 
+        if path == "/v1/tools/search" {
+            let q = body["query"] as? String ?? ""
+            return json(200, ["results": [
+                ["rerank_score": 2.1, "title": "平台算法可见性与创作者劳动", "url": "https://kns.cnki.net/kcms/detail/abc.html", "snippet": "短", "summary": "本文通过访谈研究创作者如何应对算法可见性。", "content": "", "site_name": "中国知网", "site_icon": NSNull(), "date": "2024-03-01T00:00:00+00:00", "authority": 3],
+                ["rerank_score": 1.8, "title": "Urban Gaussians", "url": "https://arxiv.org/abs/2401.01234v2", "snippet": "a", "summary": "", "content": "", "site_name": "arXiv", "site_icon": NSNull(), "date": "2024-01-03T00:00:00+00:00", "authority": 3],
+                ["rerank_score": 0.9, "title": "Old news " + q, "url": "https://news.example/x", "snippet": "news", "summary": "", "content": "", "site_name": NSNull(), "site_icon": NSNull(), "date": "2015-01-01T00:00:00+00:00", "authority": 1],
+            ]])
+        }
         if path == "/works" {
             // 模拟 OpenAlex：三条结果，其中一条是 arXiv 预印本，一条和另一条检索式的结果重复
             let q = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "search" }?.value ?? ""
@@ -148,6 +156,9 @@ final class MockLLM: URLProtocol {
         if sys0.contains("身份设定") {
             text = MockLLM.personaFail ? "不知道" : "**身份**：你是序列建模方向的审稿人，长期评审机器翻译和神经网络结构的会议论文。\n\n**论文类型**：机器学习，新方法。\n\n**来源**：顶级会议论文，按会议审稿的标准。\n\n**评价标准**：\n- 消融是否覆盖每个核心设计\n- 对比是否公平\n\n**读这篇要特别留意**：\n- 提升来自结构还是算力\n\n**语言**：英文，引句保持原文。"
         }
+        if sys0.contains("第一轮检索已经做完") {
+            text = "{\"note\": \"补中文文献\", \"queries\": [{\"source\": \"web\", \"q\": \"site:cnki.net 算法可见性\"}, {\"source\": \"openalex\", \"q\": \"algorithmic visibility\"}]}"
+        }
         if sys0.contains("检索计划") {
             text = "好的：```json\n{\"understanding\": \"找研究算法可见性的论文\", \"criteria\": [\"研究对象是创作者\"], \"queries\": [{\"source\": \"openalex\", \"q\": \"algorithmic visibility\", \"year_from\": \"2022\", \"sort\": \"cited\"}, {\"source\": \"openalex\", \"q\": \"second query\"}, {\"source\": \"scholar\", \"q\": \"x\"}], \"cnki\": \"SU=('算法可见性' + '可见性') * '创作者'\"}\n```"
         }
@@ -155,7 +166,7 @@ final class MockLLM: URLProtocol {
             let idx = Rx(#"(?m)^\[(\d+)\] "#).all(user).compactMap { m in Range(m.range(at: 1), in: user).flatMap { Int(user[$0]) } }
             text = "[" + idx.map { "{\"i\": \($0), \"score\": \($0 == 2 ? 5 : $0 == 0 ? 4 : 1), \"summary\": \"总结\($0)\", \"reason\": \"理由\($0)\"}" }.joined(separator: ",") + "]"
         }
-        if task.contains("速览") || task.contains("速读") { text += "\n## 一句话看懂\n\n只用注意力机制做序列转换【P1】。\n" }
+        if task.contains("速览") || task.contains("速读") { text += "\n## 这篇论文到底做了什么\n\n只用注意力机制做序列转换。\n" }
         if task.contains("独立审稿") { text += "\n### 评分\n- Rating：3\n" }
         if model == "cut-model" { text += "未完" }
         let chunks = stride(from: 0, to: text.count, by: 9).map { i -> String in

@@ -7,8 +7,20 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // 常用的工具放在最上面
+            VStack(spacing: 2) {
+                Button { state.discoverSource = "find"; state.sheet = .discover } label: {
+                    Label("找论文", systemImage: "sparkle.magnifyingglass").font(.callout.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8).padding(.vertical, 6).foregroundStyle(.white)
+                        .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: 7)).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("用一段话描述要找的论文，AI 拟检索式、联网搜索、补搜并筛选").padding(.bottom, 2)
+                tool("arXiv 每日新论文", "newspaper", "按分类看 arXiv 最新提交，AI 按你的方向打分") { state.discoverSource = "daily"; state.sheet = .discover }
+                tool("搜索资料库", "magnifyingglass", "在所有论文的分析、笔记和问答里搜索（⇧⌘F）") { state.sheet = .search }
+                tool("导入论文", "plus.circle", "链接、PDF、CSV、知网导出（⌘I）") { state.sheet = .importer }
+            }.padding(.horizontal, 8).padding(.top, 8)
+            Divider().padding(.top, 6)
             HStack(spacing: 6) {
-                TextField("搜索标题或标签", text: $state.search).textFieldStyle(.roundedBorder)
+                TextField("筛选列表：标题或标签", text: $state.search).textFieldStyle(.roundedBorder)
                 Menu {
                     Picker("状态", selection: $state.statusFilter) {
                         Text("全部状态").tag("")
@@ -60,6 +72,13 @@ struct SidebarView: View {
         let sel = state.selection.count
         if sel > 1 { return "已选 \(sel) 篇" }
         return "\(state.rows.count) 篇 · 读完 \(state.rows.filter(\.finished).count)" + (state.storageLine.isEmpty ? "" : " · \(state.storageLine)")
+    }
+
+    func tool(_ title: String, _ icon: String, _ help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.vertical, 5).contentShape(Rectangle())
+        }
+        .buttonStyle(SidebarToolStyle()).help(help)
     }
 
     @ViewBuilder func menu(for r: PaperRow) -> some View {
@@ -153,5 +172,13 @@ struct RowView: View {
         }
         .padding(.vertical, 2)
         .help(row.summary.isEmpty ? row.meta.title : "\(row.meta.title)\n\(row.summary)")
+    }
+}
+
+struct SidebarToolStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.callout)
+            .background(Color.primary.opacity(configuration.isPressed ? 0.12 : 0.0001), in: RoundedRectangle(cornerRadius: 6))
+            .foregroundStyle(.primary)
     }
 }

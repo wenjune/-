@@ -73,6 +73,8 @@ final class AppState: ObservableObject {
     @Published var sheet: SheetKind?
     @Published var toast: String?
     @Published var quote = ""
+    /// 打开"找论文"窗口时先显示哪一页
+    @Published var discoverSource = "find"
     /// 底部问答栏。问答只在这里进行，不会切走或改动上面的分析
     @Published var chatOpen = UserDefaults.standard.object(forKey: "chatOpen") as? Bool ?? true { didSet { UserDefaults.standard.set(chatOpen, forKey: "chatOpen") } }
     @Published var chatDraft = ""

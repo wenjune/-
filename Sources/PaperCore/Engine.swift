@@ -539,7 +539,7 @@ public final class Engine: ObservableObject {
             c = l
         }
         try Task.checkCancellation()
-        var text = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = CiteParser.repairBrackets(c.result.text.trimmingCharacters(in: .whitespacesAndNewlines))
         // 正文为空但有思考内容：输出额度被思考过程用完了
         if text.isEmpty, c.result.cut { throw LLMError.config("模型的思考过程用完了输出额度，正文没有写出来。请在设置里调低思考强度，或者调大最大输出") }
         guard !text.isEmpty else { throw LLMError.empty }
@@ -596,7 +596,7 @@ public final class Engine: ObservableObject {
 
     /// 从"速览"里摘出一句话总结，显示在论文列表里
     func saveSummary(_ pid: String, _ overview: String) {
-        guard let g = Rx(#"##\s*一句话看懂\s*\n+([^\n#][^\n]*)"#).groups(overview), let line = g[1] else { return }
+        guard let g = Rx(#"##\s*(?:一句话看懂|这篇论文到底做了什么)\s*\n+([^\n#][^\n]*)"#).groups(overview), let line = g[1] else { return }
         let clean = CiteParser.citeRx.replace(line, "").replacingOccurrences(of: "**", with: "").trimmingCharacters(in: .whitespaces)
         if !clean.isEmpty { store.writeString(pid, "summary.txt", clean) }
     }
@@ -808,7 +808,7 @@ public final class Engine: ObservableObject {
             msgs.append(LLMMessage(role: "user", text: sent, images: image.map { [$0] } ?? []))
             let c = try await self.callStrippingImages(run, role: image == nil ? "chat" : "vision", messages: msgs)
             try Task.checkCancellation()
-            var answer = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            var answer = CiteParser.repairBrackets(c.result.text.trimmingCharacters(in: .whitespacesAndNewlines))
             guard !answer.isEmpty else { throw LLMError.empty }
             if c.result.cut { answer += Engine.cutNote }
             hist.append(ChatMsg(role: "user", content: q, image: imagePath, page: page))
@@ -876,7 +876,7 @@ public final class Engine: ObservableObject {
             let c = try await self.callStrippingImages(run, role: "chat", messages: [
                 LLMMessage(role: "system", text: self.system(pid) + "\n\n" + self.prompts.text("_dig.md")), LLMMessage(role: "user", text: user)])
             try Task.checkCancellation()
-            let answer = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let answer = CiteParser.repairBrackets(c.result.text.trimmingCharacters(in: .whitespacesAndNewlines))
             guard !answer.isEmpty else { throw LLMError.empty }
             // 生成期间这一节可能被改过，重新读一遍再定位
             guard let cur = self.store.moduleResult(pid, mid) else { return }

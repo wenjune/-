@@ -105,6 +105,8 @@ extension Checks {
         try? #"{"configVersion": 4, "focus": "3D 生成", "focusComm": "平台研究", "defaultField": "comm"}"#.write(to: old.root.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
         check("旧配置升级：两个学科的研究方向合并", old.loadConfig().focus == "3D 生成；平台研究" && old.loadConfig().configVersion == 7, old.loadConfig().focus)
 
+        check("出处右括号写错时改回来", CiteParser.repairBrackets("甲【P4 \"人工标注视频\"] 乙【P7 “编码”）丙【P2】丁 [1]") == "甲【P4 \"人工标注视频\"】 乙【P7 “编码”】丙【P2】丁 [1]")
+
         section("思考强度：只用模型支持的档位")
         let mm = ModelCaps.builtin("MiniMax-M3.1-Flash"), ds = ModelCaps.builtin("deepseek-flash")
         check("内置文档摘录：MiniMax-M3.1 五档、默认 max、不能关闭；DeepSeek 三档、默认 high、可以关闭", mm?.efforts == ["low", "medium", "high", "xhigh", "max"] && mm?.defaultEffort == "max" && mm?.canDisable == false
@@ -231,6 +233,26 @@ extension Checks {
         check("找论文：改了检索式重来时不再让模型重拟", gotItems.count == 2 && !MockLLM.seen.contains { ($0.body["system"] as? String ?? "").contains("检索计划") || ((($0.body["messages"] as? [[String: Any]])?.first?["content"] as? String) ?? "").contains("检索计划") })
         let added = eng.addFeedItems(Array(gotItems.prefix(1))).first ?? ""
         check("找到的论文加入资料库：带上被引和入选理由", store.meta(added)?.extra["被引"] != nil && store.meta(added)?.extra["入选理由"] != nil, "\(String(describing: store.meta(added)?.extra))")
+
+        // 网络搜索（DeepSeek 搜索接口）和第二轮补搜
+        let ws = Finder.WebSearch(endpoint: URL(string: "https://ds.mock.test/v1/tools/search")!, apiKey: "k")
+        let wi = try? await Finder.run(FindQuery(source: "web", q: "算法可见性", yearFrom: 2020), apiKey: "", web: ws, question: "找论文", session: MockLLM.session())
+        check("网络搜索结果解析：摘要、站点、年份，arXiv 链接换成编号，早于起始年份的去掉", wi?.count == 2 && wi?[0].abstract == "本文通过访谈研究创作者如何应对算法可见性。" && wi?[0].venue == "中国知网 2024" && wi?[0].source == "网络"
+              && wi?[1].id == "ax_2401.01234" && wi?[1].pdfURL == "https://arxiv.org/pdf/2401.01234" && MockLLM.seen.last?.body["ori_question"] as? String == "找论文", "\(String(describing: wi))")
+        var noWeb = ""
+        do { _ = try await Finder.run(FindQuery(source: "web", q: "x"), apiKey: "", web: nil, session: MockLLM.session()) } catch { noWeb = error.localizedDescription }
+        check("没有 DeepSeek 时网络搜索给出明确提示", noWeb.contains("DeepSeek"))
+        var dcfg = cfg
+        dcfg.providers.append(Provider(id: "ds", name: "DeepSeek", kind: "openai", baseURL: "https://ds.mock.test/v1", preset: "deepseek"))
+        let deng = Engine(store: store, secrets: MemorySecrets(["ds": "dk"]), client: client, fetcher: Fetcher(session: MockLLM.session()))
+        deng.config = dcfg
+        check("从已配置的服务商里找到网络搜索", Finder.webSearch(dcfg, secrets: MemorySecrets(["ds": "dk"]))?.endpoint.absoluteString == "https://ds.mock.test/v1/tools/search" && Finder.webSearch(cfg, secrets: MemorySecrets()) == nil)
+        var wplan = FindPlan(), witems: [FeedItem] = []
+        MockLLM.reset()
+        let wr = deng.find("近三年研究算法可见性的论文", onPlan: { wplan = $0 }, onItems: { witems = $0 })
+        await wr.wait()
+        check("找论文：看过第一轮结果后补搜，补的检索式标成第二轮，重复的不补", wr.status == .done && wplan.queries.filter { $0.round == 2 }.map(\.q) == ["site:cnki.net 算法可见性"] && wplan.note == "补中文文献"
+              && wplan.queries.first { $0.round == 2 }?.hits == 3 && witems.contains { $0.source == "网络" } && MockLLM.seen.contains { $0.path == "/v1/tools/search" && $0.headers["Authorization"] == "Bearer dk" }, "\(wr.error) \(wplan.queries.map { "\($0.round ?? 1):\($0.q)" })")
 
         section("发现：arXiv 与顶会")
         let xml = "<feed><entry><id>http://arxiv.org/abs/2611.01234v2</id><published>2026-11-25T18:59:59Z</published><title>A  Great\n 3D Paper</title><summary>We do &amp; show.</summary><author><name>A One</name></author><author><name>B Two</name></author><arxiv:comment>Accepted to CVPR 2027</arxiv:comment><link title=\"pdf\" href=\"http://arxiv.org/pdf/2611.01234v2\"/></entry><entry><id>http://arxiv.org/abs/2611.00001v1</id><published>2026-11-24T10:00:00Z</published><title>Other</title><summary>Text about language.</summary><author><name>C</name></author></entry></feed>"

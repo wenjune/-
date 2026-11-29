@@ -62,6 +62,13 @@ public enum CiteParser {
 }
 
 extension CiteParser {
+    static let badCloseRx = Rx(#"(【\s*[PpＰ]\.?\s*\d{1,4}[^】\n]{0,600}?["”」』])\s*[\]）)]"#)
+
+    /// 模型偶尔把出处的右括号写成 ] 或 ），这里改回 】，否则这条出处无法识别和核验
+    public static func repairBrackets(_ md: String) -> String {
+        badCloseRx.replace(md, "$1】")
+    }
+
     /// 改写第 i 条出处的页码和引句（i 和 extract 返回的顺序一致），其余内容不动
     public static func rewrite(_ md: String, fixes: [Int: (page: Int, quote: String)]) -> String {
         var out = md
