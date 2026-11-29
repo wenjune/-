@@ -46,7 +46,7 @@ SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 codesign --force --deep --sign "$SIGN_IDENTITY" "$APP" >/dev/null 2>&1 || echo "  (签名失败)"
 codesign --verify "$APP" 2>&1 | head -2
 
-echo "==> 完成: ${APP}  版本 $VERSION（$BUILD）  ($(du -sh "$APP" | cut -f1))"
+echo "==> 完成: ${APP}  版本 ${VERSION}（${BUILD}）  ($(du -sh "$APP" | cut -f1))"
 if [ "${1:-}" = "--install" ]; then
     rm -rf "/Applications/$NAME.app"
     cp -R "$APP" /Applications/
