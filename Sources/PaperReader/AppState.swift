@@ -101,6 +101,7 @@ final class AppState: ObservableObject {
         modules = engine.modules()
         watchMemory()
         Task { await refreshCaps() }
+        startUpdateChecks()
         // 每 15 分钟同步一次，并检查本地缓存是否超过上限
         syncTimer = Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in Task { @MainActor in await self?.refreshStorage(enforce: true) } }
         engine.objectWillChange.sink { [weak self] _ in
@@ -550,6 +551,82 @@ final class AppState: ObservableObject {
     func updateFallbackLine() {
         let line = engine.fallbacks.values.sorted { $0.until < $1.until }.map { "\($0.primary) 额度用尽，暂用 \($0.backup)，\(Engine.hm($0.until)) 后自动切回" }.joined(separator: "；")
         if line != fallbackLine { fallbackLine = line }
+    }
+
+    // MARK: 更新
+
+    /// 发现的新版本；侧边栏顶部会提示
+    @Published var update: Updater.Release?
+    @Published var updating = ""
+    private var updateTimer: Timer?
+
+    func startUpdateChecks() {
+        guard ProcessInfo.processInfo.environment["PAPER_SNAPSHOT"] == nil else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in Task { await self?.checkForUpdates(manual: false) } }
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in Task { @MainActor in await self?.checkForUpdates(manual: false) } }
+    }
+
+    func checkForUpdates(manual: Bool) async {
+        guard manual || config.checkUpdates else { return }
+        do {
+            let r = try await Updater.check(includePrerelease: config.betaUpdates)
+            if let r, manual || r.version != config.skippedVersion {
+                update = r
+                if manual { promptUpdate(r) }
+            } else if manual {
+                alert("已经是最新版本", "当前版本 \(Updater.currentVersion)。")
+            }
+        } catch {
+            if manual { alert("检查更新失败", error.localizedDescription) }
+        }
+    }
+
+    func promptUpdate(_ r: Updater.Release) {
+        let a = NSAlert()
+        a.messageText = "有新版本：\(r.name)" + (r.prerelease ? "（测试版）" : "")
+        let notes = r.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        a.informativeText = "当前版本 \(Updater.currentVersion)，新版本 \(r.version)。" + (notes.isEmpty ? "" : "\n\n" + String(notes.prefix(900))) + "\n\n更新会下载新版本、替换当前的 App 并重新打开，资料库和设置不受影响。"
+        a.addButton(withTitle: "立即更新")
+        a.addButton(withTitle: "稍后")
+        a.addButton(withTitle: "跳过这个版本")
+        switch a.runModal() {
+        case .alertFirstButtonReturn: Task { await installUpdate(r) }
+        case .alertThirdButtonReturn: config.skippedVersion = r.version; update = nil
+        default: break
+        }
+    }
+
+    func installUpdate(_ r: Updater.Release) async {
+        let target = Bundle.main.bundleURL
+        // 从下载目录直接打开的 App 会被系统放在只读的临时位置运行（App Translocation），没法原地替换
+        guard !target.path.contains("/AppTranslocation/"), FileManager.default.isWritableFile(atPath: target.deletingLastPathComponent().path) else {
+            alert("没法自动更新", "当前的 App 所在位置不能写入。请先把「论文带读助手」拖到「应用程序」文件夹再打开，或者到发布页手动下载新版本。")
+            NSWorkspace.shared.open(r.page)
+            return
+        }
+        updating = "正在下载 \(r.version)…"
+        do {
+            let app = try await Updater.download(r)
+            let script = FileManager.default.temporaryDirectory.appendingPathComponent("paperreader-install-\(r.version).sh")
+            try Updater.installScript(newApp: app, target: target, pid: ProcessInfo.processInfo.processIdentifier).write(to: script, atomically: true, encoding: .utf8)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/bash")
+            p.arguments = [script.path]
+            try p.run()
+            updating = "正在安装，App 会自动重新打开…"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApp.terminate(nil) }
+        } catch {
+            updating = ""
+            alert("更新失败", error.localizedDescription + "\n\n可以到发布页手动下载。")
+            NSWorkspace.shared.open(r.page)
+        }
+    }
+
+    func alert(_ title: String, _ text: String) {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        a.runModal()
     }
 
     // MARK: 模型能力

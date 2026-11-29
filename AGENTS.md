@@ -12,3 +12,4 @@
 - 代码注释和界面文案用中文。
 - 模型只有两个用途：读论文（roles["strong"]）和对话（roles["chat"]，可空），外加备用（roles["backup"]，额度用尽时自动切换、恢复后切回，见 `Engine.call`）。fast、vision 由 `AppConfig.role(_:)` 推出来，不要再在界面上加单独的用途。
 - 云端同步在 `Sources/PaperCore/CloudSync.swift`：同步记录在资料库的 `.sync/state.json`（上传过的文件的大小和修改时间、只在云端的论文），云端结构和本地资料库一致。对论文发起任何任务前，`Engine.start` 会先 `ensureLocal` 把只在云端的论文取回。`devtool --sync` 用真实配置同步并下载回来比对（不删本地文件）；devtool 不读 App 的资料库位置设置，要用 `PAPER_DATA_DIR` 指定，否则会用默认位置。
+- 版本号在 `VERSION`，构建时写进 Info.plist；发布用 `./release.sh`（测试版）或 `./release.sh --stable`，更新说明写在 `CHANGELOG.md`。App 内更新逻辑在 `Sources/PaperCore/Updater.swift`：查 GitHub Releases，下载 `PaperReader-<版本>-arm64.zip`，核对 Bundle ID 和版本号后用脚本替换并重启。安装包文件名必须保持这个格式。

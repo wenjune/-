@@ -200,7 +200,7 @@ public struct AppConfig: Codable, Equatable {
         "vision": RoleConfig(maxTokens: 32000),
     ]
     public var moduleRoles: [String: String] = [:]
-    public var focus: String = "3D 生成、城市场景、建筑、CAD，以及 LLM Agent 与这些方向的结合"
+    public var focus: String = ""
     /// 默认的阅读目的
     public var purpose: String = "triage"
     /// 研究者自己写过的阅读目的，下次直接选
@@ -228,6 +228,11 @@ public struct AppConfig: Codable, Equatable {
     public var archive: ArchiveConfig = ArchiveConfig()
     /// 本地缓存上限（MB），0 表示不限制。设置了云存储时指整个本地资料库，超出后把最久没打开的论文整篇移到云端；没有云存储时只管 PDF。
     public var pdfCapMB: Int = 1024
+    /// 自动检查更新；是否接收测试版
+    public var checkUpdates: Bool = true
+    public var betaUpdates: Bool = true
+    /// 用户选择跳过的版本
+    public var skippedVersion: String = ""
     /// 设置了云存储时，资料库的内容自动同步到云端
     public var cloudSync: Bool = true
     /// 追问时的快捷问题

@@ -27,6 +27,10 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/PaperReader"
 strip -x "$APP/Contents/MacOS/PaperReader" 2>/dev/null || true
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+# 版本号来自 VERSION 文件，构建号是提交次数
+VERSION=$(tr -d '[:space:]' < VERSION)
+BUILD=$(git rev-list --count HEAD 2>/dev/null || echo 1)
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" -c "Set :CFBundleVersion $BUILD" "$APP/Contents/Info.plist"
 cp -R Resources/prompts "$APP/Contents/Resources/prompts"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
@@ -42,7 +46,7 @@ SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 codesign --force --deep --sign "$SIGN_IDENTITY" "$APP" >/dev/null 2>&1 || echo "  (签名失败)"
 codesign --verify "$APP" 2>&1 | head -2
 
-echo "==> 完成: ${APP}  ($(du -sh "$APP" | cut -f1))"
+echo "==> 完成: ${APP}  版本 $VERSION（$BUILD）  ($(du -sh "$APP" | cut -f1))"
 if [ "${1:-}" = "--install" ]; then
     rm -rf "/Applications/$NAME.app"
     cp -R "$APP" /Applications/

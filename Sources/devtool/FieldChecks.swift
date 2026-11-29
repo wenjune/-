@@ -191,6 +191,33 @@ extension Checks {
             MockLLM.files = [:]
         }
 
+        section("更新")
+        check("版本号比较", Updater.isNewer("0.1.10", than: "0.1.9") && Updater.isNewer("v0.2.0", than: "0.1.9") && !Updater.isNewer("0.1.0", than: "0.1.0") && Updater.isNewer("0.2.0", than: "0.2.0-beta.2")
+              && Updater.isNewer("0.2.0-beta.10", than: "0.2.0-beta.9") && !Updater.isNewer("0.1.0", than: "0.1.1") && Updater.isNewer("1.0", than: "0.9.9"))
+        let rel = #"[{"tag_name":"v0.3.0","name":"0.3.0 测试版","body":"新功能","prerelease":true,"draft":false,"html_url":"https://github.com/x/releases/tag/v0.3.0","assets":[{"name":"PaperReader-0.3.0-arm64.zip","browser_download_url":"https://github.com/x/a.zip","size":12}]},{"tag_name":"v0.2.0","name":"0.2.0","prerelease":false,"draft":false,"html_url":"https://github.com/x/releases/tag/v0.2.0","assets":[]},{"tag_name":"v0.9.0","draft":true,"prerelease":false}]"#
+        let pk = Updater.pick(Data(rel.utf8), current: "0.1.0", includePrerelease: true)
+        check("挑出最新的一版（草稿不算），带上说明和安装包", pk?.version == "0.3.0" && pk?.prerelease == true && pk?.notes == "新功能" && pk?.asset?.absoluteString == "https://github.com/x/a.zip")
+        check("不接收测试版时跳过测试版；已经是最新时没有更新", Updater.pick(Data(rel.utf8), current: "0.1.0", includePrerelease: false)?.version == "0.2.0" && Updater.pick(Data(rel.utf8), current: "0.3.0", includePrerelease: true) == nil)
+        do {
+            // 用两个假的 App 跑一遍替换脚本
+            let w = dir.appendingPathComponent("upd")
+            let target = w.appendingPathComponent("Apps/论文带读助手.app"), newApp = w.appendingPathComponent("new/论文带读助手.app")
+            for (u, v) in [(target, "old"), (newApp, "new")] {
+                try? fm.createDirectory(at: u.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+                try? v.write(to: u.appendingPathComponent("Contents/v.txt"), atomically: true, encoding: .utf8)
+            }
+            let script = Updater.installScript(newApp: newApp, target: target, pid: 99999).replacingOccurrences(of: "open '", with: "echo '")
+            let sp = w.appendingPathComponent("s.sh")
+            try? script.write(to: sp, atomically: true, encoding: .utf8)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/bash")
+            p.arguments = [sp.path]
+            p.standardOutput = FileHandle.nullDevice
+            try? p.run()
+            p.waitUntilExit()
+            check("替换脚本：等旧 App 退出后换成新版本，不留备份", (try? String(contentsOf: target.appendingPathComponent("Contents/v.txt"), encoding: .utf8)) == "new" && !fm.fileExists(atPath: w.appendingPathComponent("Apps/.论文带读助手.app.old").path) && p.terminationStatus == 0)
+        }
+
         section("思考强度：只用模型支持的档位")
         let mm = ModelCaps.builtin("MiniMax-M3.1-Flash"), ds = ModelCaps.builtin("deepseek-flash")
         check("内置文档摘录：MiniMax-M3.1 五档、默认 max、不能关闭；DeepSeek 三档、默认 high、可以关闭", mm?.efforts == ["low", "medium", "high", "xhigh", "max"] && mm?.defaultEffort == "max" && mm?.canDisable == false

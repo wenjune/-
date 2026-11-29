@@ -228,6 +228,16 @@ struct ReadingSettings: View {
                 }
                 Text("三位审稿人分别侧重问题与贡献、方法与设计、证据与结论，独立审稿后由主审对照原文裁决分歧。更接近真实审稿，这一步的消耗约为单审稿人的 4 倍。").font(.caption).foregroundStyle(.secondary)
             }
+            Section("更新") {
+                Toggle("自动检查更新（启动时和每 6 小时）", isOn: $state.config.checkUpdates)
+                Toggle("接收测试版", isOn: $state.config.betaUpdates)
+                HStack {
+                    Text("当前版本 \(Updater.currentVersion)").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("检查更新…") { Task { await state.checkForUpdates(manual: true) } }
+                    Button("发布页") { NSWorkspace.shared.open(Updater.releasesPage) }
+                }
+            }
             Section("偏好") {
                 TextField("我的研究方向（可以写多个方向）", text: $state.config.focus, axis: .vertical).lineLimit(2...4)
                 Picker("默认的阅读目的", selection: $state.config.purpose) {

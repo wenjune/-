@@ -7,6 +7,15 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let u = state.update {
+                Button { state.promptUpdate(u) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.down.circle.fill").foregroundStyle(.green)
+                        Text(state.updating.isEmpty ? "有新版本 \(u.version)，点这里更新" : state.updating).font(.caption.weight(.medium)).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }.padding(.horizontal, 10).padding(.vertical, 6).background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 7)).contentShape(Rectangle())
+                }.buttonStyle(.plain).padding(.horizontal, 8).padding(.top, 8).disabled(!state.updating.isEmpty)
+            }
             // 常用的工具放在最上面
             VStack(spacing: 2) {
                 Button { state.discoverSource = "find"; state.sheet = .discover } label: {

@@ -21,6 +21,9 @@ struct PaperReaderApp: App {
         }
         .defaultSize(width: 1280, height: 820)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") { Task { await state.checkForUpdates(manual: true) } }
+            }
             CommandGroup(replacing: .newItem) {
                 Button("导入论文…") { state.sheet = .importer }.keyboardShortcut("i")
                 Button("全库搜索…") { state.sheet = .search }.keyboardShortcut("f", modifiers: [.command, .shift])
