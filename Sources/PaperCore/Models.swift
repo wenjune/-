@@ -28,6 +28,8 @@ public struct PaperMeta: Codable, Identifiable, Hashable, Sendable {
     public var starred: Bool?
     /// 导入清单里给出的本地 PDF 路径（例如 Zotero 导出的附件路径）
     public var localFile: String?
+    /// 所在的文件夹（PaperCollection 的 id）
+    public var collections: [String]?
     /// 读这篇论文的目的（见 Purpose）。nil 表示用设置里的默认值。
     public var purpose: String?
 
@@ -40,7 +42,37 @@ public struct PaperMeta: Codable, Identifiable, Hashable, Sendable {
 public struct Library: Codable {
     public var order: [String] = []
     public var papers: [String: PaperMeta] = [:]
+    /// 文件夹（像 Zotero 的分类）。一篇论文可以同时放在几个文件夹里
+    public var collections: [PaperCollection]?
     public init() {}
+}
+
+public struct PaperCollection: Codable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public init(id: String = "c_" + UUID().uuidString.prefix(8).lowercased(), name: String) { self.id = id; self.name = name }
+}
+
+/// PDF 上的批注。存在论文文件夹的 annotations.json 里，不写进 PDF 文件（PDF 保持原样，随时可以重新下载；批注随云端同步）
+public struct PDFNote: Codable, Identifiable, Hashable, Sendable {
+    public var id: String = UUID().uuidString
+    /// highlight / underline / strike
+    public var kind: String
+    /// yellow / green / blue / pink / purple
+    public var color: String = "yellow"
+    public var page: Int
+    /// 每一行的矩形（PDF 页面坐标）：[x, y, 宽, 高]
+    public var rects: [[Double]]
+    /// 被标注的原文
+    public var text: String
+    /// 自己写的批注内容
+    public var note: String = ""
+    /// AI 对这段的总结
+    public var summary: String = ""
+    public var time: Double = Date().timeIntervalSince1970
+    public init(kind: String, color: String = "yellow", page: Int, rects: [[Double]], text: String) {
+        self.kind = kind; self.color = color; self.page = page; self.rects = rects; self.text = text
+    }
 }
 
 public struct Section: Codable, Hashable {
@@ -228,6 +260,8 @@ public struct AppConfig: Codable, Equatable {
     public var archive: ArchiveConfig = ArchiveConfig()
     /// 本地缓存上限（MB），0 表示不限制。设置了云存储时指整个本地资料库，超出后把最久没打开的论文整篇移到云端；没有云存储时只管 PDF。
     public var pdfCapMB: Int = 1024
+    /// 深读分三步：通读记笔记 → 逐节撰写 → 对照原文复核
+    public var deepWorkflow: Bool = true
     /// 自动检查更新；是否接收测试版
     public var checkUpdates: Bool = true
     public var betaUpdates: Bool = true

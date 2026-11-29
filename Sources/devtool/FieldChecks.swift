@@ -191,6 +191,67 @@ extension Checks {
             MockLLM.files = [:]
         }
 
+        section("深读分三步：通读、撰写、复核")
+        do {
+            let wstore = Store(root: dir.appendingPathComponent("wf"))
+            let weng = Engine(store: wstore, secrets: MemorySecrets(), client: LLMClient(session: MockLLM.session()), fetcher: Fetcher(session: MockLLM.session()))
+            var wcfg = AppConfig()
+            wcfg.providers = [provider("openai")]
+            wcfg.roles["strong"] = RoleConfig(provider: "po", model: "mock-strong")
+            weng.config = wcfg
+            wstore.upsert([PaperMeta(id: "p_wf", title: "WF")])
+            if let pdf = try? Data(contentsOf: fixtures.appendingPathComponent("1706.03762.pdf")) { _ = try? await weng.ingest("p_wf", data: pdf, source: "测试") }
+            wstore.writeString("p_wf", "persona.md", "**身份**：你是测试审稿人。")
+            MockLLM.reset()
+            let wr1 = weng.runModule("p_wf", "method")
+            await wr1.wait()
+            let texts = MockLLM.seen.map { (($0.body["messages"] as? [[String: Any]])?.first?["content"] as? String ?? "") + MockLLM.userText($0) }
+            let notesIdx = texts.firstIndex { $0.contains("通读阶段") }, writeIdx = texts.firstIndex { $0.contains("本次只写下面这几节") }, checkIdx = texts.firstIndex { $0.contains("复核阶段") }
+            check("先通读记笔记，再逐节撰写（带着笔记），最后复核", notesIdx != nil && writeIdx != nil && checkIdx != nil && notesIdx! < writeIdx! && writeIdx! < checkIdx! && texts[writeIdx!].contains("<研究笔记"), "\(String(describing: notesIdx)) \(String(describing: writeIdx)) \(String(describing: checkIdx))")
+            let out = wstore.moduleResult("p_wf", "method")?.text ?? ""
+            check("复核发现问题时补一节复核补充，引文照常核验", out.contains("## 复核补充") && out.contains("稿子漏了局限") && wr1.log.contains { $0.contains("第 3 步") }, String(out.suffix(200)))
+            MockLLM.noIssues = true
+            await weng.runModule("p_wf", "experiments").wait()
+            MockLLM.noIssues = false
+            check("复核没有问题时不加复核补充", !(wstore.moduleResult("p_wf", "experiments")?.text ?? "").contains("复核补充"))
+            check("解析复核结果（容忍多余文字，最多 5 条）", Engine.parseIssues("好的 {\"issues\": [\"a\", {\"problem\": \"b\", \"fix\": \"c\"}, \"\"]}") == ["a", "b　建议：c"] && Engine.parseIssues("没有 JSON").isEmpty)
+            wcfg.deepWorkflow = false
+            weng.config = wcfg
+            MockLLM.reset()
+            await weng.runModule("p_wf", "method").wait()
+            check("可以关掉三步流程", !MockLLM.seen.contains { (($0.body["messages"] as? [[String: Any]])?.first?["content"] as? String ?? "").contains("通读阶段") })
+
+            section("文件夹、标签、批注")
+            let c1 = wstore.addCollection("待读")
+            wstore.upsert([PaperMeta(id: "p_wf2", title: "WF2")])
+            wstore.setCollection(["p_wf", "p_wf2"], c1.id, member: true)
+            check("文件夹：建立、放进论文", wstore.collections().map(\.name) == ["待读"] && wstore.meta("p_wf")?.collections == [c1.id] && wstore.meta("p_wf2")?.collections == [c1.id])
+            wstore.renameCollection(c1.id, "精读")
+            wstore.setCollection(["p_wf2"], c1.id, member: false)
+            check("文件夹：改名、移出", wstore.collections().first?.name == "精读" && wstore.meta("p_wf2")?.collections == [])
+            wstore.deleteCollection(c1.id)
+            check("删除文件夹只取消分类，论文还在", wstore.collections().isEmpty && wstore.meta("p_wf")?.collections == [] && wstore.meta("p_wf") != nil)
+            wstore.setTag(["p_wf", "p_wf2"], " 3D ", on: true)
+            wstore.setTag(["p_wf2"], "3D", on: false)
+            check("标签：批量加上、去掉，去掉首尾空格，不重复", wstore.meta("p_wf")?.tags == ["3D"] && wstore.meta("p_wf2")?.tags == [])
+            var n1 = PDFNote(kind: "highlight", page: 3, rects: [[10, 500, 100, 12]], text: "attention is all")
+            n1.color = "green"
+            let n2 = PDFNote(kind: "underline", page: 2, rects: [[10, 300, 100, 12]], text: "parallelization")
+            weng.addNote("p_wf", n1)
+            weng.addNote("p_wf", n2)
+            weng.updateNote("p_wf", n1.id) { $0.note = "为什么？" }
+            let ns = wstore.annotations("p_wf")
+            check("批注存在 annotations.json，按页码排序，可以写内容", ns.map(\.page) == [2, 3] && ns.last?.note == "为什么？" && ns.last?.color == "green" && fm.fileExists(atPath: wstore.paperDir("p_wf").appendingPathComponent("annotations.json").path))
+            MockLLM.reset()
+            await weng.summarizeNote("p_wf", n1.id).wait()
+            let sreq = MockLLM.userText(MockLLM.seen.last)
+            check("AI 总结批注：带上那一页原文、标注的文字和自己的批注", sreq.contains("[[P3]]") && sreq.contains("attention is all") && sreq.contains("为什么？") && !(wstore.annotations("p_wf").first { $0.id == n1.id }?.summary ?? "").isEmpty)
+            await weng.summarizeAllNotes("p_wf").wait()
+            check("整理全部批注追加到笔记", wstore.readString("p_wf", "notes.md").contains("## 批注整理"))
+            weng.deleteNote("p_wf", n2.id)
+            check("删除批注", wstore.annotations("p_wf").count == 1)
+        }
+
         section("更新")
         check("版本号比较", Updater.isNewer("0.1.10", than: "0.1.9") && Updater.isNewer("v0.2.0", than: "0.1.9") && !Updater.isNewer("0.1.0", than: "0.1.0") && Updater.isNewer("0.2.0", than: "0.2.0-beta.2")
               && Updater.isNewer("0.2.0-beta.10", than: "0.2.0-beta.9") && !Updater.isNewer("0.1.0", than: "0.1.1") && Updater.isNewer("1.0", than: "0.9.9"))
@@ -237,6 +298,7 @@ extension Checks {
             let ceng = Engine(store: cstore, secrets: MemorySecrets(), client: LLMClient(session: MockLLM.session()))
             ccfg.roles["strong"] = rcfg("mock-strong", "medium")
             ccfg.roles["chat"] = rcfg("mock-fast", "xhigh")
+            ccfg.deepWorkflow = false
             ceng.config = ccfg
             cstore.upsert([PaperMeta(id: "p_caps", title: "Caps")])
             if let pdf = try? Data(contentsOf: fixtures.appendingPathComponent("1706.03762.pdf")) { _ = try? await ceng.ingest("p_caps", data: pdf, source: "测试") }

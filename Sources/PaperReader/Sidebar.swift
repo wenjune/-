@@ -28,6 +28,8 @@ struct SidebarView: View {
                 tool("导入论文", "plus.circle", "链接、PDF、CSV、知网导出（⌘I）") { state.sheet = .importer }
             }.padding(.horizontal, 8).padding(.top, 8)
             Divider().padding(.top, 6)
+            CollectionsList()
+            Divider()
             HStack(spacing: 6) {
                 TextField("筛选列表：标题或标签", text: $state.search).textFieldStyle(.roundedBorder)
                 Menu {
@@ -58,6 +60,11 @@ struct SidebarView: View {
             List(selection: $state.selection) {
                 ForEach(state.visibleRows) { r in
                     RowView(row: r).tag(r.id).contextMenu { menu(for: r) }
+                        .onDrag {
+                            // 拖到左边的文件夹里：选中了几篇就一起拖
+                            let ids = state.selection.contains(r.id) ? Array(state.selection) : [r.id]
+                            return NSItemProvider(object: ids.joined(separator: "\n") as NSString)
+                        }
                 }
             }
             .listStyle(.sidebar)
@@ -101,6 +108,16 @@ struct SidebarView: View {
 
     @ViewBuilder func menu(for r: PaperRow) -> some View {
         let ids = state.selection.contains(r.id) ? Array(state.selection) : [r.id]
+        Button("打标签…（⌘T）") { state.openTags(ids) }
+        Menu("放进文件夹") {
+            ForEach(state.collections) { c in
+                let inside = ids.allSatisfy { id in state.rows.first { $0.id == id }?.meta.collections?.contains(c.id) == true }
+                Button((inside ? "✓ " : "") + c.name) { state.setCollection(ids, c.id, member: !inside) }
+            }
+            if !state.collections.isEmpty { Divider() }
+            Button("新建文件夹并放进去…") { if let n = askName("新建文件夹", "") { state.newCollection(n, adding: ids) } }
+        }
+        Divider()
         let many = ids.count > 1 ? "（\(ids.count) 篇）" : ""
         Button("带读\(many)") { runBatch(ids) }
         Button("获取全文\(many)") { state.engine.runBatch(ids.filter { !state.store.hasText($0) }, fetchOnly: true); state.syncBusy() }
@@ -199,5 +216,143 @@ struct SidebarToolStyle: ButtonStyle {
         configuration.label.font(.callout)
             .background(Color.primary.opacity(configuration.isPressed ? 0.12 : 0.0001), in: RoundedRectangle(cornerRadius: 6))
             .foregroundStyle(.primary)
+    }
+}
+
+/// 弹出一个输入框，返回输入的名字
+@MainActor func askName(_ title: String, _ initial: String) -> String? {
+    let a = NSAlert()
+    a.messageText = title
+    let f = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+    f.stringValue = initial
+    a.accessoryView = f
+    a.addButton(withTitle: "好")
+    a.addButton(withTitle: "取消")
+    a.window.initialFirstResponder = f
+    guard a.runModal() == .alertFirstButtonReturn else { return nil }
+    let s = f.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    return s.isEmpty ? nil : s
+}
+
+/// 左侧的文件夹（像 Zotero 的分类）：点击筛选，把论文拖进来归类，右键改名或删除
+struct CollectionsList: View {
+    @EnvironmentObject var state: AppState
+    @State private var target: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack {
+                Text("文件夹").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                Button { if let n = askName("新建文件夹", "") { state.newCollection(n) } } label: { Image(systemName: "folder.badge.plus") }
+                    .buttonStyle(.borderless).help("新建文件夹")
+            }.padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 2)
+            row("", "全部论文", "books.vertical")
+            row("_none", "未分类", "tray")
+            ScrollView {
+                VStack(spacing: 1) { ForEach(state.collections) { c in row(c.id, c.name, "folder") } }
+            }.frame(height: min(160, CGFloat(state.collections.count) * 27))
+        }.padding(.bottom, 4)
+    }
+
+    func row(_ id: String, _ name: String, _ icon: String) -> some View {
+        let on = state.collectionFilter == id
+        return Button { state.collectionFilter = id } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon).frame(width: 16).foregroundStyle(on ? Color.white : Color.accentColor)
+                Text(name).lineLimit(1)
+                Spacer()
+                Text("\(state.count(in: id))").font(.caption2).foregroundStyle(on ? Color.white.opacity(0.8) : Color.secondary)
+            }
+            .font(.callout).padding(.horizontal, 8).padding(.vertical, 4)
+            .foregroundStyle(on ? Color.white : Color.primary)
+            .background(on ? AnyShapeStyle(Color.accentColor) : target == id ? AnyShapeStyle(Color.accentColor.opacity(0.18)) : AnyShapeStyle(Color.clear), in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).padding(.horizontal, 6)
+        .dropDestination(for: String.self) { items, _ in
+            let ids = items.flatMap { $0.split(separator: "\n").map(String.init) }
+            guard !ids.isEmpty, id != "" else { return false }
+            if id == "_none" { for c in state.collections { state.setCollection(ids, c.id, member: false) } } else { state.setCollection(ids, id, member: true) }
+            return true
+        } isTargeted: { target = $0 ? id : (target == id ? nil : target) }
+        .contextMenu {
+            if !id.isEmpty, id != "_none" {
+                Button("重命名…") { if let n = askName("重命名文件夹", name) { state.renameCollection(id, n) } }
+                Button("删除文件夹（论文不会被删除）", role: .destructive) { state.deleteCollection(id) }
+            }
+        }
+    }
+}
+
+/// 快速打标签：输入回车就加上；下面列出已有标签，点一下给选中的论文加上或去掉
+struct TagsSheet: View {
+    @EnvironmentObject var state: AppState
+    @State private var input = ""
+    @FocusState private var focused: Bool
+
+    var ids: [String] { state.tagTargets }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(ids.count == 1 ? "打标签：\(state.rows.first { $0.id == ids[0] }?.meta.title.prefix(40) ?? "")" : "给 \(ids.count) 篇论文打标签").font(.headline).lineLimit(1)
+            TextField("输入标签，回车添加（可以用逗号一次加几个）", text: $input).textFieldStyle(.roundedBorder).focused($focused)
+                .onSubmit {
+                    for t in input.split(whereSeparator: { ",，;；".contains($0) }) { state.setTag(ids, String(t), on: true) }
+                    input = ""
+                }
+            let all = state.allTags.filter { input.isEmpty || $0.localizedCaseInsensitiveContains(input) }
+            if all.isEmpty {
+                Text("还没有标签").font(.caption).foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    FlowTags(tags: all) { t in
+                        let n = ids.filter { id in state.rows.first { $0.id == id }?.meta.tags.contains(t) == true }.count
+                        Button { state.setTag(ids, t, on: n < ids.count) } label: {
+                            Text((n == ids.count ? "✓ " : n > 0 ? "– " : "") + t).font(.callout).padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(n == ids.count ? AnyShapeStyle(Color.accentColor.opacity(0.85)) : AnyShapeStyle(Color.primary.opacity(0.07)), in: Capsule())
+                                .foregroundStyle(n == ids.count ? Color.white : Color.primary)
+                        }.buttonStyle(.plain)
+                    }
+                }.frame(maxHeight: 220)
+            }
+            HStack { Text("点标签可以加上或去掉；✓ 表示都有，– 表示部分有").font(.caption).foregroundStyle(.secondary); Spacer(); Button("完成") { state.sheet = nil }.keyboardShortcut(.defaultAction) }
+        }
+        .padding(18).frame(width: 460)
+        .onAppear { focused = true }
+    }
+}
+
+/// 自动换行排列的标签
+struct FlowTags<Content: View>: View {
+    var tags: [String]
+    @ViewBuilder var content: (String) -> Content
+    var body: some View {
+        FlowLayout(spacing: 6) { ForEach(tags, id: \.self) { content($0) } }
+    }
+}
+
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 6
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let w = proposal.width ?? 400
+        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0
+        for v in subviews {
+            let s = v.sizeThatFits(.unspecified)
+            if x + s.width > w, x > 0 { x = 0; y += rowH + spacing; rowH = 0 }
+            x += s.width + spacing
+            rowH = max(rowH, s.height)
+        }
+        return CGSize(width: w, height: y + rowH)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
+        for v in subviews {
+            let s = v.sizeThatFits(.unspecified)
+            if x + s.width > bounds.maxX, x > bounds.minX { x = bounds.minX; y += rowH + spacing; rowH = 0 }
+            v.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(s))
+            x += s.width + spacing
+            rowH = max(rowH, s.height)
+        }
     }
 }

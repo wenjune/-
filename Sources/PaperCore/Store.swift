@@ -145,6 +145,74 @@ public final class Store: @unchecked Sendable {
 
     public func meta(_ id: String) -> PaperMeta? { library().papers[id] }
 
+    // MARK: 文件夹
+
+    public func collections() -> [PaperCollection] { library().collections ?? [] }
+
+    @discardableResult
+    public func addCollection(_ name: String) -> PaperCollection {
+        lock.lock(); defer { lock.unlock() }
+        var lib = library()
+        let c = PaperCollection(name: name)
+        lib.collections = (lib.collections ?? []) + [c]
+        saveLibrary(lib)
+        return c
+    }
+
+    public func renameCollection(_ id: String, _ name: String) {
+        lock.lock(); defer { lock.unlock() }
+        var lib = library()
+        lib.collections = lib.collections?.map { $0.id == id ? PaperCollection(id: id, name: name) : $0 }
+        saveLibrary(lib)
+    }
+
+    /// 删除文件夹只是取消分类，论文本身不动
+    public func deleteCollection(_ id: String) {
+        lock.lock(); defer { lock.unlock() }
+        var lib = library()
+        lib.collections?.removeAll { $0.id == id }
+        for (pid, m) in lib.papers where m.collections?.contains(id) == true { lib.papers[pid]?.collections?.removeAll { $0 == id } }
+        saveLibrary(lib)
+    }
+
+    /// 把几篇论文放进或移出一个文件夹
+    public func setCollection(_ ids: [String], _ cid: String, member: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        var lib = library()
+        for pid in ids where lib.papers[pid] != nil {
+            var c = lib.papers[pid]?.collections ?? []
+            if member { if !c.contains(cid) { c.append(cid) } } else { c.removeAll { $0 == cid } }
+            lib.papers[pid]?.collections = c
+        }
+        saveLibrary(lib)
+    }
+
+    /// 给几篇论文加上或去掉一个标签
+    public func setTag(_ ids: [String], _ tag: String, on: Bool) {
+        let t = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        var lib = library()
+        for pid in ids where lib.papers[pid] != nil {
+            var tags = lib.papers[pid]?.tags ?? []
+            if on { if !tags.contains(t) { tags.append(t) } } else { tags.removeAll { $0 == t } }
+            lib.papers[pid]?.tags = tags
+        }
+        saveLibrary(lib)
+    }
+
+    // MARK: 批注
+
+    public func annotations(_ id: String) -> [PDFNote] {
+        readJSON([PDFNote].self, from: paperDir(id).appendingPathComponent("annotations.json")) ?? []
+    }
+
+    public func saveAnnotations(_ id: String, _ notes: [PDFNote]) {
+        // 按页码排序，同一页里从上到下（PDF 坐标的 y 越大越靠上）
+        let sorted = notes.sorted { $0.page != $1.page ? $0.page < $1.page : ($0.rects.first?[1] ?? 0) > ($1.rects.first?[1] ?? 0) }
+        writeJSON(sorted, to: paperDir(id).appendingPathComponent("annotations.json"))
+    }
+
     public func updateMeta(_ id: String, _ change: (inout PaperMeta) -> Void) {
         lock.lock(); defer { lock.unlock() }
         var lib = library()

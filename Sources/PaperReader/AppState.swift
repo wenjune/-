@@ -45,12 +45,14 @@ struct PaperDetail {
     var chat: [ChatMsg] = []
     /// 这篇论文的阅读身份（见 PaperCore/Persona.swift）
     var persona = ""
+    /// PDF 批注
+    var notesList: [PDFNote] = []
     var pdfState = "none"
     var usage = Usage()
 }
 
 enum SheetKind: String, Identifiable {
-    case importer, compare, search, storage, editMeta, discover
+    case importer, compare, search, storage, editMeta, discover, tags
     var id: String { rawValue }
 }
 
@@ -72,6 +74,11 @@ final class AppState: ObservableObject {
     @Published var search = ""
     @Published var statusFilter = ""
     @Published var tagFilter = ""
+    /// 左侧文件夹："" 全部论文，"_none" 未分类，其余是文件夹 id
+    @Published var collectionFilter = ""
+    @Published var collections: [PaperCollection] = []
+    /// 打标签窗口作用的论文
+    var tagTargets: [String] = []
     @Published var sortKey = "added"
     @Published var sheet: SheetKind?
     @Published var toast: String?
@@ -138,6 +145,7 @@ final class AppState: ObservableObject {
 
     func reloadRows() {
         let lib = store.library()
+        collections = store.collections()
         let cloud = engine.syncState().cloud
         rows = lib.order.compactMap { lib.papers[$0] }.map { row(for: $0, cloud: cloud) }
     }
@@ -164,6 +172,8 @@ final class AppState: ObservableObject {
             if !statusFilter.isEmpty, r.state != statusFilter, !(statusFilter == "partial" && r.state == "run"),
                !(statusFilter == "starred" && r.meta.starred == true) { return false }
             if !tagFilter.isEmpty, !r.meta.tags.contains(tagFilter) { return false }
+            if collectionFilter == "_none", !(r.meta.collections ?? []).isEmpty { return false }
+            if !collectionFilter.isEmpty, collectionFilter != "_none", !(r.meta.collections ?? []).contains(collectionFilter) { return false }
             return q.isEmpty || r.meta.title.lowercased().contains(q) || r.meta.tags.joined(separator: " ").lowercased().contains(q)
         }
         switch sortKey {
@@ -220,6 +230,7 @@ final class AppState: ObservableObject {
         d.notes = store.readString(pid, "notes.md")
         d.chat = store.chat(pid)
         d.persona = engine.persona(pid)
+        d.notesList = store.annotations(pid)
         d.pdfState = engine.pdfState(pid)
         d.usage = d.results.values.reduce(Usage()) { Usage(input: $0.input + $1.meta.usage.input, output: $0.output + $1.meta.usage.output) }
         detail = d
@@ -513,6 +524,53 @@ final class AppState: ObservableObject {
         guard a.runModal() == .alertFirstButtonReturn else { return }
         store.saveChat(pid, [])
         reloadDetail()
+    }
+
+    // MARK: 文件夹和标签
+
+    func newCollection(_ name: String, adding ids: [String] = []) {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !n.isEmpty else { return }
+        let c = store.addCollection(n)
+        if !ids.isEmpty { store.setCollection(ids, c.id, member: true) }
+        reloadRows()
+    }
+
+    func renameCollection(_ id: String, _ name: String) {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !n.isEmpty else { return }
+        store.renameCollection(id, n)
+        reloadRows()
+    }
+
+    func deleteCollection(_ id: String) {
+        store.deleteCollection(id)
+        if collectionFilter == id { collectionFilter = "" }
+        reloadRows()
+    }
+
+    func setCollection(_ ids: [String], _ cid: String, member: Bool) {
+        store.setCollection(ids, cid, member: member)
+        ids.forEach { refreshRow($0) }
+        if let c = currentID, ids.contains(c) { reloadDetail() }
+    }
+
+    func setTag(_ ids: [String], _ tag: String, on: Bool) {
+        store.setTag(ids, tag, on: on)
+        ids.forEach { refreshRow($0) }
+        if let c = currentID, ids.contains(c) { reloadDetail() }
+    }
+
+    /// 打开打标签窗口：作用于选中的论文（没有选中时用当前这篇）
+    func openTags(_ ids: [String]? = nil) {
+        let t = ids ?? (selection.isEmpty ? [currentID].compactMap { $0 } : Array(selection))
+        guard !t.isEmpty else { return }
+        tagTargets = t
+        sheet = .tags
+    }
+
+    func count(in cid: String) -> Int {
+        cid == "" ? rows.count : cid == "_none" ? rows.filter { ($0.meta.collections ?? []).isEmpty }.count : rows.filter { ($0.meta.collections ?? []).contains(cid) }.count
     }
 
     // MARK: 阅读身份

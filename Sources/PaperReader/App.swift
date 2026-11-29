@@ -27,6 +27,7 @@ struct PaperReaderApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("导入论文…") { state.sheet = .importer }.keyboardShortcut("i")
                 Button("全库搜索…") { state.sheet = .search }.keyboardShortcut("f", modifiers: [.command, .shift])
+                Button("打标签…") { state.openTags() }.keyboardShortcut("t")
                 Button("找论文…") { state.discoverSource = "find"; state.sheet = .discover }.keyboardShortcut("d", modifiers: [.command, .shift])
             }
             CommandMenu("带读") {
@@ -173,6 +174,7 @@ struct RootView: View {
                 case .storage: StorageSheet()
                 case .editMeta: EditMetaSheet()
                 case .discover: DiscoverSheet()
+                case .tags: TagsSheet()
                 }
             }.environmentObject(state)
         }

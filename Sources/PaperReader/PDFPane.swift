@@ -52,13 +52,20 @@ final class ReaderPDFView: PDFView {
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = super.menu(for: event) ?? NSMenu()
         guard selectionInfo != nil else { return menu }
-        for (i, (title, key)) in [("追问选中内容", "ask"), ("解释这段话", "explain"), ("翻译成中文", "translate"), ("摘录到笔记", "excerpt"), ("高亮", "highlight")].enumerated() {
+        var items: [NSMenuItem] = []
+        func add(_ title: String, _ key: String) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: #selector(fire(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = key
-            menu.insertItem(item, at: i)
+            return item
         }
-        menu.insertItem(.separator(), at: 5)
+        let hl = NSMenuItem(title: "高亮", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        for (name, c) in [("黄色", "yellow"), ("绿色", "green"), ("蓝色", "blue"), ("粉色", "pink"), ("紫色", "purple")] { sub.addItem(add(name, "mark:highlight:\(c)")) }
+        hl.submenu = sub
+        items += [hl, add("下划线", "mark:underline:blue"), add("删除线", "mark:strike:red"), add("高亮并写批注…", "mark:highlight:yellow:edit"), .separator(),
+                  add("追问选中内容", "ask"), add("解释这段话", "explain"), add("翻译成中文", "translate"), add("摘录到笔记", "excerpt"), .separator()]
+        for (i, it) in items.enumerated() { menu.insertItem(it, at: i) }
         return menu
     }
 
@@ -78,6 +85,10 @@ struct PDFKitView: NSViewRepresentable {
     var onRegion: (Data, Int) -> Void
     var onEdited: () -> Void
     var onFound: (Int) -> Void
+    /// 批注（存在 annotations.json，显示时叠加到页面上）
+    var notes: [PDFNote] = []
+    var onMark: (PDFNote, Bool) -> Void = { _, _ in }
+    var onNoteClick: (String) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -100,9 +111,13 @@ struct PDFKitView: NSViewRepresentable {
             // 换论文时先放掉上一份文档，再加载新的
             v.document = nil
             v.document = PDFDocument(url: url)
+            c.added = []
+            c.renderNotes()
+            c.observe()
             c.lastTarget = nil
             c.matches = []
         }
+        if c.shownNotes != notes { c.shownNotes = notes; c.renderNotes() }
         if let t = target, c.lastTarget != t.id { c.lastTarget = t.id; c.jump(t) }
         if regionMode != (c.overlay != nil) { c.setOverlay(regionMode) }
         if c.findToken != findToken { c.findToken = findToken; c.find(findText) }
@@ -118,6 +133,50 @@ struct PDFKitView: NSViewRepresentable {
         var matches: [PDFSelection] = []
         var matchIndex = 0
         var lastFind = ""
+        var shownNotes: [PDFNote] = []
+        var added: [PDFAnnotation] = []
+        var token: NSObjectProtocol?
+
+        static func color(_ name: String) -> NSColor {
+            switch name {
+            case "green": return .systemGreen
+            case "blue": return .systemBlue
+            case "pink": return .systemPink
+            case "purple": return .systemPurple
+            case "red": return .systemRed
+            default: return .systemYellow
+            }
+        }
+
+        /// 把批注画到页面上：先拿掉上次画的，再按 annotations.json 重画。不写回 PDF 文件
+        func renderNotes() {
+            guard let v = view, let doc = v.document else { return }
+            for a in added { a.page?.removeAnnotation(a) }
+            added = []
+            for n in shownNotes {
+                guard let page = doc.page(at: n.page - 1) else { continue }
+                for r in n.rects where r.count == 4 {
+                    let type: PDFAnnotationSubtype = n.kind == "underline" ? .underline : n.kind == "strike" ? .strikeOut : .highlight
+                    let a = PDFAnnotation(bounds: CGRect(x: r[0], y: r[1], width: r[2], height: r[3]), forType: type, withProperties: nil)
+                    a.color = Self.color(n.color).withAlphaComponent(n.kind == "highlight" ? 0.45 : 0.9)
+                    a.userName = n.id
+                    a.contents = n.note.isEmpty ? nil : n.note
+                    page.addAnnotation(a)
+                    added.append(a)
+                }
+            }
+        }
+
+        /// 点到批注时打开它的编辑
+        func observe() {
+            guard token == nil, let v = view else { return }
+            token = NotificationCenter.default.addObserver(forName: .PDFViewAnnotationHit, object: v, queue: .main) { [weak self] note in
+                guard let a = note.userInfo?["PDFAnnotationHit"] as? PDFAnnotation, let id = a.userName, self?.added.contains(a) == true else { return }
+                self?.parent?.onNoteClick(id)
+            }
+        }
+
+        deinit { if let token { NotificationCenter.default.removeObserver(token) } }
 
         func jump(_ t: CiteTarget) {
             guard let v = view, let doc = v.document, let page = doc.page(at: min(max(t.page, 1), doc.pageCount) - 1) else { return }
@@ -156,15 +215,17 @@ struct PDFKitView: NSViewRepresentable {
         }
 
         func action(_ key: String, _ text: String, _ page: Int) {
-            if key == "highlight", let v = view, let sel = v.currentSelection, let doc = v.document, let url {
-                for line in sel.selectionsByLine() {
-                    guard let p = line.pages.first else { continue }
-                    let a = PDFAnnotation(bounds: line.bounds(for: p), forType: .highlight, withProperties: nil)
-                    a.color = NSColor.systemYellow.withAlphaComponent(0.5)
-                    p.addAnnotation(a)
+            if key.hasPrefix("mark:"), let v = view, let sel = v.currentSelection, let doc = v.document {
+                let parts = key.split(separator: ":").map(String.init)
+                let lines = sel.selectionsByLine()
+                guard let first = lines.first?.pages.first else { return }
+                let rects = lines.filter { $0.pages.first == first }.map { l -> [Double] in
+                    let b = l.bounds(for: first)
+                    return [b.minX, b.minY, b.width, b.height].map { Double($0) }
                 }
+                let n = PDFNote(kind: parts[safe: 1] ?? "highlight", color: parts[safe: 2] ?? "yellow", page: doc.index(for: first) + 1, rects: rects, text: text)
                 v.clearSelection()
-                if doc.write(to: url) { parent?.onEdited() }
+                parent?.onMark(n, parts.count > 3)
                 return
             }
             parent?.onAction(key, text, page)
@@ -199,6 +260,8 @@ struct PDFPane: View {
     @State private var found = -1
     @State private var region: (data: Data, page: Int)?
     @State private var question = ""
+    @State private var showNotes = false
+    @State private var editing: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -208,6 +271,8 @@ struct PDFPane: View {
                     .onSubmit { findToken += 1 }
                 if found >= 0, !find.isEmpty { Text(found == 0 ? "没有找到" : "\(found) 处").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
+                Toggle(isOn: $showNotes) { Label("批注 \(state.detail?.notesList.count ?? 0)", systemImage: "highlighter") }
+                    .toggleStyle(.button).help("选中文字后右键可以高亮、下划线、删除线和写批注；这里列出所有批注，可以写内容、让 AI 总结")
                 Toggle(isOn: $state.regionMode) { Label("框选提问", systemImage: "rectangle.dashed") }
                     .toggleStyle(.button).help("在页面上拖出一块区域（图、表、公式），让模型讲解")
                 Button { state.showPDF = false } label: { Image(systemName: "sidebar.right") }.help("收起原文")
@@ -228,8 +293,11 @@ struct PDFPane: View {
             } else if state.store.hasPDF(pid) {
                 PDFKitView(url: state.store.pdfURL(pid), target: state.citeTarget, regionMode: state.regionMode, findText: find, findToken: findToken,
                            onAction: handle, onRegion: { data, page in region = (data, page); question = ""; state.regionMode = false },
-                           onEdited: { state.store.updateMeta(pid) { $0.pdfEdited = true } }, onFound: { found = $0 })
+                           onEdited: { state.store.updateMeta(pid) { $0.pdfEdited = true } }, onFound: { found = $0 },
+                           notes: d.notesList, onMark: { n, edit in state.engine.addNote(pid, n); if edit { editing = n.id; showNotes = true } },
+                           onNoteClick: { id in editing = id; showNotes = true })
                     .id(pid)
+                if showNotes { NotesDrawer(pid: pid, notes: d.notesList, editing: $editing) }
             } else if let run = state.engine.activeRun(pid, "pdf") {
                 RunStatusView(run: run, title: "正在取回 PDF…")
             } else {
@@ -293,5 +361,85 @@ struct RunStatusView: View {
             }
             Button("取消") { run.cancel() }
         }.frame(maxWidth: .infinity, maxHeight: .infinity).padding()
+    }
+}
+
+
+/// 批注列表：写批注内容、让 AI 总结、跳到原文、存入笔记、删除
+struct NotesDrawer: View {
+    @EnvironmentObject var state: AppState
+    var pid: String
+    var notes: [PDFNote]
+    @Binding var editing: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack {
+                Text("批注").font(.callout.weight(.semibold))
+                Text("选中文字后右键标注").font(.caption).foregroundStyle(.tertiary)
+                Spacer()
+                if state.engine.activeRun(pid, "notes-all") != nil { ProgressView().controlSize(.small) }
+                Button("AI 整理全部批注到笔记") { state.engine.summarizeAllNotes(pid) }.controlSize(.small).disabled(notes.isEmpty || state.engine.activeRun(pid, "notes-all") != nil)
+            }.padding(.horizontal, 10).padding(.vertical, 6)
+            if notes.isEmpty {
+                Text("还没有批注。在原文里选中一段文字，右键选择高亮、下划线或删除线。").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 60)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(notes) { n in NoteCard(pid: pid, note: n, focused: editing == n.id).id(n.id) }
+                        }.padding(10)
+                    }
+                    .onChange(of: editing) { _, id in if let id { withAnimation { proxy.scrollTo(id, anchor: .center) } } }
+                    .onAppear { if let id = editing { proxy.scrollTo(id, anchor: .center) } }
+                }
+            }
+        }
+        .frame(height: 260)
+        .background(.bar)
+    }
+}
+
+struct NoteCard: View {
+    @EnvironmentObject var state: AppState
+    var pid: String
+    var note: PDFNote
+    var focused: Bool
+    @State private var draft = ""
+    @FocusState private var editingText: Bool
+
+    var body: some View {
+        let running = state.engine.activeRun(pid, "note:\(note.id)") != nil
+        HStack(alignment: .top, spacing: 8) {
+            RoundedRectangle(cornerRadius: 2).fill(Color(nsColor: PDFKitView.Coordinator.color(note.color))).frame(width: 4)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("第 \(note.page) 页 · " + (["highlight": "高亮", "underline": "下划线", "strike": "删除线"][note.kind] ?? note.kind)).font(.caption2).foregroundStyle(.secondary)
+                    Spacer()
+                    Button { state.jump(CiteTarget(page: note.page, range: nil, found: false)) } label: { Image(systemName: "arrow.right.doc.on.clipboard") }.help("跳到原文")
+                    Button { state.excerpt(note.text + (note.note.isEmpty ? "" : "\n\n批注：" + note.note), page: note.page) } label: { Image(systemName: "note.text.badge.plus") }.help("存入笔记")
+                    Button { state.engine.summarizeNote(pid, note.id) } label: { if running { ProgressView().controlSize(.mini) } else { Image(systemName: "sparkles") } }.help("让 AI 总结这段").disabled(running)
+                    Button(role: .destructive) { state.engine.deleteNote(pid, note.id) } label: { Image(systemName: "trash") }.help("删除批注")
+                }.buttonStyle(.borderless).font(.caption)
+                Text(note.text).font(.caption).lineLimit(3).foregroundStyle(.primary.opacity(0.85))
+                TextField("写批注…（回车保存）", text: $draft, axis: .vertical).font(.caption).lineLimit(1...4).textFieldStyle(.roundedBorder)
+                    .focused($editingText)
+                    .onSubmit { save() }
+                    .onChange(of: editingText) { _, f in if !f { save() } }
+                if !note.summary.isEmpty {
+                    Text("AI：" + note.summary.replacingOccurrences(of: #"【[^】]*】"#, with: "", options: .regularExpression)).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+            }
+        }
+        .padding(8)
+        .background(Color.primary.opacity(focused ? 0.07 : 0.03), in: RoundedRectangle(cornerRadius: 8))
+        .onAppear { draft = note.note; if focused { editingText = true } }
+        .onChange(of: note.note) { _, v in if !editingText { draft = v } }
+    }
+
+    func save() {
+        let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t != note.note { state.engine.updateNote(pid, note.id) { $0.note = t } }
     }
 }

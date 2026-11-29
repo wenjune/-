@@ -87,6 +87,7 @@ extension Checks {
         cfg.providers = [provider("openai"), provider("anthropic"), Provider(id: "mm", name: "MiniMax", kind: "anthropic", baseURL: "https://minimax.mock.test/anthropic")]
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "mock-strong")
         cfg.concurrency = 3
+        cfg.deepWorkflow = false
         eng.config = cfg
 
         guard let pdf = try? Data(contentsOf: fixtures.appendingPathComponent("1706.03762.pdf")) else {

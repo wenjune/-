@@ -221,6 +221,10 @@ struct ReadingSettings: View {
                     }
                 }
             }
+            Section("深读流程") {
+                Toggle("分三步深读：先通读记笔记，再逐节撰写，最后对照原文复核", isOn: $state.config.deepWorkflow)
+                Text("方法、证据、评审意见三步都这样做。分析更充分、错误更少，但每一步多两次调用（通读和复核用轻量档）。速读始终一次写完。").font(.caption).foregroundStyle(.secondary)
+            }
             Section("评审意见") {
                 Picker("方式", selection: $state.config.reviewStyle) {
                     Text("单审稿人").tag("single")
@@ -280,7 +284,7 @@ struct PromptSettings: View {
     @State private var text = ""
     @State private var dirty = false
 
-    static let names = ["_persona.md": "阅读身份：读之前先定身份", "_system.md": "总原则（所有模块共用）", "_chat.md": "追问", "_compare.md": "多篇对比", "_figure.md": "图表讲解", "_dig.md": "逐点深挖", "_repair.md": "引文修正", "_find_plan.md": "找论文：拟定检索式", "_screen.md": "发现：筛选与总结",
+    static let names = ["_persona.md": "阅读身份：读之前先定身份", "_system.md": "总原则（所有模块共用）", "_chat.md": "追问", "_compare.md": "多篇对比", "_figure.md": "图表讲解", "_dig.md": "逐点深挖", "_repair.md": "引文修正", "_notes.md": "深读第 1 步：通读记笔记", "_check.md": "深读第 3 步：复核", "_fix.md": "深读第 3 步：复核补充", "_annot.md": "批注：AI 总结", "_annot_all.md": "批注：整理全部", "_find_more.md": "找论文：补搜", "_find_report.md": "找论文：检索报告", "_find_plan.md": "找论文：拟定检索式", "_screen.md": "发现：筛选与总结",
                         "_panel_r1.md": "审稿人 A（问题与贡献）", "_panel_r2.md": "审稿人 B（方法与设计）", "_panel_r3.md": "审稿人 C（证据与结论）", "_panel_ac.md": "主审汇总"]
 
     var body: some View {

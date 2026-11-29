@@ -585,14 +585,34 @@ public final class Engine: ObservableObject {
         let rule = extra + (m.id == "brief" ? "" : "\n\n写作要求：精炼，只写有信息量的判断，不要复述速读里已经说过的内容，不要铺垫和总结套话。每一节控制在 5 条或 200 字以内，表格不超过 6 行。")
         // 速读本身就短，一次写完；深读各步按小节分几次写
         let groups = m.id == "brief" ? [(intro: m.body, body: "")] : Engine.sectionGroups(m.body, per: 2)
+        // 深读分三段走（像 Claude Code、Codex 那样先摸清情况、再动手、最后自查）：
+        //   1. 通读：先把这一步需要的事实、论断、证据位置和可疑之处记成研究笔记
+        //   2. 撰写：带着笔记逐节写
+        //   3. 复核：对照原文检查写好的稿子，有遗漏或说错的地方补一节"复核补充"
+        let staged = config.deepWorkflow && m.id != "brief" && instruction.isEmpty
+        var stageUsage = Usage()
+        if staged {
+            run.addLog("第 1 步：通读相关章节，记研究笔记…")
+            run.replaceLive("_第 1 步：通读相关章节，记研究笔记…_\n\n")
+            if let n = try? await call(run, role: "fast", messages: [
+                LLMMessage(role: "system", text: system + "\n\n" + prompts.text("_notes.md").replacingOccurrences(of: "{{task}}", with: m.title)),
+                LLMMessage(role: "user", text: base + "\n\n<这一步要写的内容>\n\(m.body.prefix(3000))\n</这一步要写的内容>")], onEvent: { _ in }) {
+                let notes = n.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !notes.isEmpty { base += "\n\n<研究笔记（通读时记下的，写作时以原文为准）>\n\(notes.prefix(6000))\n</研究笔记>" }
+                stageUsage = n.result.usage
+            }
+            try Task.checkCancellation()
+            run.resetLive()
+        }
         var user = base + "\n\n" + taskPrompt(m, title: title, purpose: store.meta(pid)?.purpose) + rule
         var c: Call
         if groups.count <= 1 {
             c = try await callStrippingImages(run, role: role, messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user, images: ctx.images)])
         } else {
             // 分几次写：每次只写两节，前面写好的部分作为上文带上。这样单次输出很短，不会撞到长度上限。
-            var done = "", last: Call?, usageAll = Usage()
+            var done = "", last: Call?, usageAll = stageUsage
             run.total = groups.count
+            if staged { run.addLog("第 2 步：逐节撰写…") }
             for (i, g) in groups.enumerated() {
                 try Task.checkCancellation()
                 user = base + "\n\n" + taskPrompt(m, body: g.intro + "\n\n本次只写下面这几节，标题保持原样，写完就停，不要写其他节：\n\n" + g.body, title: title, purpose: store.meta(pid)?.purpose) + rule
@@ -643,6 +663,30 @@ public final class Engine: ObservableObject {
                 usage = Usage(input: usage.input + fixed.usage.input, output: usage.output + fixed.usage.output)
             } catch is CancellationError { throw CancellationError() } catch { run.addLog("引文修正没有完成：\(error.localizedDescription)") }
         }
+        // 第 3 步：复核。对照原文检查稿子，有遗漏或说错时补一节"复核补充"
+        if staged, !cut {
+            run.addLog("第 3 步：对照原文复核…")
+            if let check = try? await call(run, role: "fast", messages: [
+                LLMMessage(role: "system", text: system + "\n\n" + prompts.text("_check.md").replacingOccurrences(of: "{{task}}", with: m.title)),
+                LLMMessage(role: "user", text: base + "\n\n<写好的稿子>\n\(text.prefix(14000))\n</写好的稿子>")], onEvent: { _ in }) {
+                usage = Usage(input: usage.input + check.result.usage.input, output: usage.output + check.result.usage.output)
+                let issues = Engine.parseIssues(check.result.text)
+                if !issues.isEmpty {
+                    run.addLog("复核发现 \(issues.count) 处需要补充或更正，写复核补充…")
+                    let list = issues.enumerated().map { "\($0 + 1). \($1)" }.joined(separator: "\n")
+                    if let fix = try? await call(run, role: role, messages: [
+                        LLMMessage(role: "system", text: system),
+                        LLMMessage(role: "user", text: base + "\n\n<写好的稿子>\n\(text.prefix(14000))\n</写好的稿子>\n\n<复核发现的问题>\n\(list)\n</复核发现的问题>\n\n" + prompts.text("_fix.md"))]) {
+                        let add = CiteParser.repairBrackets(fix.result.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                        usage = Usage(input: usage.input + fix.result.usage.input, output: usage.output + fix.result.usage.output)
+                        if !add.isEmpty, !add.contains("无需补充") { text += "\n\n## 复核补充\n\n" + add.replacingOccurrences(of: "## 复核补充", with: "").trimmingCharacters(in: .whitespacesAndNewlines) }
+                    }
+                } else {
+                    run.addLog("复核没有发现需要补充的地方")
+                }
+            }
+            try Task.checkCancellation()
+        }
         if cut { text += Engine.cutNote }
         var meta = ModuleMeta()
         meta.model = c.role.model
@@ -657,6 +701,17 @@ public final class Engine: ObservableObject {
         meta.think = String(c.result.thinking.suffix(20000))
         store.saveModule(pid, m.id, text: text, meta: meta)
         if m.id == "brief" { saveSummary(pid, text) }
+    }
+
+    /// 复核的结果是 JSON：{"issues": ["……", …]}；容忍多余文字
+    public nonisolated static func parseIssues(_ text: String) -> [String] {
+        guard let a = text.firstIndex(of: "{"), let b = text.lastIndex(of: "}"), a < b,
+              let d = try? JSONSerialization.jsonObject(with: Data(text[a...b].utf8)) as? [String: Any] else { return [] }
+        return ((d["issues"] as? [Any]) ?? []).compactMap { x in
+            if let s = x as? String { return s }
+            if let o = x as? [String: Any] { return [o["problem"], o["fix"]].compactMap { $0 as? String }.joined(separator: "　建议：") }
+            return nil
+        }.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.prefix(5).map { $0 }
     }
 
     /// 把模块提示词按二级标题分组：标题之前的说明作为每次调用的共同前言
@@ -1064,7 +1119,7 @@ final class PanelBoard: @unchecked Sendable {
     }
 }
 
-extension Array {
+public extension Array {
     subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
 }
 

@@ -68,6 +68,7 @@ struct HeaderView: View {
                     if !d.meta.score.isEmpty { Chip(text: "评分 \(d.meta.score)") }
                     if !d.meta.venue.isEmpty { Chip(text: d.meta.venue) }
                     ForEach(d.meta.tags, id: \.self) { Chip(text: $0) }
+                    Button { state.openTags([pid]) } label: { Image(systemName: "tag").font(.caption) }.buttonStyle(.borderless).help("打标签（⌘T）")
                     if d.usage.input + d.usage.output > 0 { Chip(text: "\(kilo(d.usage.input)) / \(kilo(d.usage.output)) tok").help("已用 token（输入 / 输出）") }
                     if !d.meta.url.isEmpty, let u = URL(string: d.meta.url) { Link("原始链接", destination: u).font(.caption) }
                     Spacer()
