@@ -335,7 +335,7 @@ extension Checks {
         check("找论文：模型拟定检索式和入选标准，给出知网检索式", fr.status == .done && gotPlan?.understanding == "找研究算法可见性的论文" && gotPlan?.queries.count == 2 && gotPlan?.queries[0].yearFrom == 2022 && gotPlan?.queries[0].sort == "cited" && gotPlan?.cnki.hasPrefix("SU=(") == true, "\(fr.error) \(String(describing: gotPlan))")
         check("找论文：每条检索式记录命中数，结果合并去重", gotPlan?.queries.map(\.hits) == [2, 2] && gotItems.count == 3 && gotItems.filter { $0.title.lowercased().hasPrefix("algorithmic") }.count == 1, "\(gotItems.map(\.title))")
         check("找论文：按入选标准打分并排序，带上理由", gotItems.map(\.score) == [5, 4, 1] && gotItems.first?.title == "Closed access paper" && gotItems.first?.reason == "理由2" && gotItems.dropFirst().first?.pdfURL == "https://journals.example/a.pdf", "\(gotItems.map { "\($0.score ?? -1) \($0.title)" })")
-        let screenReq = MockLLM.seen.last.map { (($0.body["messages"] as? [[String: Any]])?.first?["content"] as? String) ?? ($0.body["system"] as? String) ?? "" } ?? ""
+        let screenReq = MockLLM.seen.map { (($0.body["messages"] as? [[String: Any]])?.first?["content"] as? String) ?? ($0.body["system"] as? String) ?? "" }.first { $0.contains("打分标准") } ?? ""
         check("找论文：筛选时带上这次的要求和入选标准", screenReq.contains("研究者这次要找的论文：近三年研究算法可见性") && screenReq.contains("- 研究对象是创作者"))
         var edited = gotPlan ?? FindPlan()
         edited.queries = [FindQuery(source: "openalex", q: "second only")]
@@ -362,7 +362,10 @@ extension Checks {
         MockLLM.reset()
         let wr = deng.find("近三年研究算法可见性的论文", onPlan: { wplan = $0 }, onItems: { witems = $0 })
         await wr.wait()
-        check("找论文：看过第一轮结果后补搜，补的检索式标成第二轮，重复的不补", wr.status == .done && wplan.queries.filter { $0.round == 2 }.map(\.q) == ["site:cnki.net 算法可见性"] && wplan.note == "补中文文献"
+        check("找论文：检索报告只在筛选后写", wplan.report.contains("建议先读"))
+        let cr = try? await Finder.run(FindQuery(source: "cites", q: "W1"), apiKey: "", session: MockLLM.session())
+        check("顺着引用找：用 OpenAlex 的 cites 过滤，按被引排序", cr?.isEmpty == false && MockLLM.seen.last.map { $0.path == "/works" } == true)
+        check("找论文：看过结果后补搜，补的检索式标成第几轮，重复的不补，没有新内容就停", wr.status == .done && wplan.queries.filter { $0.round == 2 }.map(\.q) == ["site:cnki.net 算法可见性"] && wplan.note == "补中文文献" && !wplan.queries.contains { ($0.round ?? 0) > 2 }
               && wplan.queries.first { $0.round == 2 }?.hits == 3 && witems.contains { $0.source == "网络" } && MockLLM.seen.contains { $0.path == "/v1/tools/search" && $0.headers["Authorization"] == "Bearer dk" }, "\(wr.error) \(wplan.queries.map { "\($0.round ?? 1):\($0.q)" })")
 
         section("发现：arXiv 与顶会")

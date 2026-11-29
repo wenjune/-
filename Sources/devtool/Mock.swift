@@ -159,7 +159,10 @@ final class MockLLM: URLProtocol {
         if sys0.contains("身份设定") {
             text = MockLLM.personaFail ? "不知道" : "**身份**：你是序列建模方向的审稿人，长期评审机器翻译和神经网络结构的会议论文。\n\n**论文类型**：机器学习，新方法。\n\n**来源**：顶级会议论文，按会议审稿的标准。\n\n**评价标准**：\n- 消融是否覆盖每个核心设计\n- 对比是否公平\n\n**读这篇要特别留意**：\n- 提升来自结构还是算力\n\n**语言**：英文，引句保持原文。"
         }
-        if sys0.contains("第一轮检索已经做完") {
+        if sys0.contains("检索报告") {
+            text = "## 概况\n找到的论文覆盖了主要方面。\n\n## 建议先读\n- [1] 最对题"
+        }
+        if sys0.contains("已经检索了几轮") {
             text = "{\"note\": \"补中文文献\", \"queries\": [{\"source\": \"web\", \"q\": \"site:cnki.net 算法可见性\"}, {\"source\": \"openalex\", \"q\": \"algorithmic visibility\"}]}"
         }
         if sys0.contains("检索计划") {

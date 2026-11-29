@@ -32,8 +32,10 @@ public struct FindPlan: Codable, Hashable, Sendable {
     public var queries: [FindQuery] = []
     /// 知网专业检索式（知网没有开放接口，由研究者自己去检索）
     public var cnki = ""
-    /// 第二轮补充检索的理由
+    /// 补充检索的理由（每一轮一句）
     public var note = ""
+    /// 检索结束后模型写的检索报告：分主题梳理、推荐阅读顺序、还缺什么
+    public var report = ""
     public init() {}
 }
 
@@ -97,6 +99,10 @@ public enum Finder {
         case "web":
             guard let web else { throw FetchError.failed("网络搜索需要 DeepSeek 的 Key（在设置里添加 DeepSeek 服务商）") }
             return try await self.web(q, web, question: question, session: session)
+        case "cites", "refs":
+            // 顺着引用找：cites = 引用了这篇的后续工作，refs = 这篇引用的前作。q 是 OpenAlex 的编号（W 开头）
+            guard let w = q.q.split(separator: "_").last.map(String.init), w.hasPrefix("W") else { throw FetchError.failed("顺着引用找需要 OpenAlex 的论文编号") }
+            return try await openAlex(q, apiKey: apiKey, session: session, filter: (q.source == "cites" ? "cites:" : "cited_by:") + w)
         default: return try await openAlex(q, apiKey: apiKey, session: session)
         }
     }
@@ -146,12 +152,12 @@ public enum Finder {
         var qs: [FindQuery] = []
         for q in d["queries"] as? [[String: Any]] ?? [] {
             let src = (q["source"] as? String ?? "web").lowercased(), t = (q["q"] as? String ?? "").trimmingCharacters(in: .whitespaces)
-            guard ["openalex", "arxiv", "web"].contains(src), !t.isEmpty else { continue }
+            guard ["openalex", "arxiv", "web", "cites", "refs"].contains(src), !t.isEmpty else { continue }
             var fq = FindQuery(source: src, q: t, yearFrom: (q["year_from"] as? Int) ?? (q["year_from"] as? String).flatMap(Int.init), sort: q["sort"] as? String, cat: q["cat"] as? String)
             fq.round = 2
             qs.append(fq)
         }
-        return (d["note"] as? String ?? "", Array(qs.prefix(3)))
+        return (d["note"] as? String ?? "", Array(qs.prefix(4)))
     }
 
     static func arxiv(_ q: FindQuery, session: URLSession) async throws -> [FeedItem] {
@@ -168,11 +174,14 @@ public enum Finder {
         }
     }
 
-    static func openAlex(_ q: FindQuery, apiKey: String, session: URLSession) async throws -> [FeedItem] {
+    static func openAlex(_ q: FindQuery, apiKey: String, session: URLSession, filter: String? = nil) async throws -> [FeedItem] {
         guard var c = URLComponents(string: openAlexBase + "/works") else { throw FetchError.failed("OpenAlex 地址无效") }
-        c.queryItems = [URLQueryItem(name: "search", value: q.q), URLQueryItem(name: "per-page", value: "25"),
+        c.queryItems = [URLQueryItem(name: "per-page", value: "25"),
                         URLQueryItem(name: "select", value: "id,title,publication_year,publication_date,cited_by_count,doi,type,best_oa_location,primary_location,abstract_inverted_index,authorships")]
-        if let y = q.yearFrom { c.queryItems?.append(URLQueryItem(name: "filter", value: "publication_year:>\(y - 1)")) }
+        if filter == nil { c.queryItems?.append(URLQueryItem(name: "search", value: q.q)) }
+        let filters = [filter, q.yearFrom.map { "publication_year:>\($0 - 1)" }].compactMap { $0 }
+        if !filters.isEmpty { c.queryItems?.append(URLQueryItem(name: "filter", value: filters.joined(separator: ","))) }
+        if filter != nil, q.sort == nil { c.queryItems?.append(URLQueryItem(name: "sort", value: "cited_by_count:desc")) }
         if q.sort == "cited" { c.queryItems?.append(URLQueryItem(name: "sort", value: "cited_by_count:desc")) }
         if q.sort == "recent" { c.queryItems?.append(URLQueryItem(name: "sort", value: "publication_date:desc")) }
         if !apiKey.isEmpty { c.queryItems?.append(URLQueryItem(name: "api_key", value: apiKey)) }
@@ -274,14 +283,22 @@ extension Engine {
                 let focus = self.config.focus.trimmingCharacters(in: .whitespacesAndNewlines)
                 let system = self.prompts.text("_find_plan.md")
                     .replacingOccurrences(of: "{{today}}", with: f.string(from: Date())).replacingOccurrences(of: "{{focus}}", with: focus.isEmpty ? "未填写" : focus)
-                if let c = try? await self.call(run, role: "fast", messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: requirement)], onEvent: { _ in }),
-                   let p = Finder.parsePlan(c.result.text) { plan = p } else { run.addLog("模型没有给出可用的检索计划，改用原话直接检索") }
+                do {
+                    let c = try await self.call(run, role: "fast", messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: requirement)], onEvent: { _ in })
+                    if let p = Finder.parsePlan(c.result.text) { plan = p } else { run.addLog("模型没有给出可用的检索计划，改用原话直接检索") }
+                } catch let e as LLMError where e.isAuth {
+                    // Key 不对时不要悄悄退回到原话检索，那样结果很差又看不出原因
+                    throw FetchError.failed("模型调用失败：\(e.localizedDescription)。请在设置里检查 API Key")
+                } catch is CancellationError { throw CancellationError() } catch {
+                    run.addLog("拟定检索式失败（\(error.localizedDescription)），改用原话直接检索")
+                }
                 try Task.checkCancellation()
             }
             let web = Finder.webSearch(self.config, secrets: self.secrets)
             if web == nil { plan.queries.removeAll { $0.source == "web" } }
             plan.queries.removeAll { $0.round == 2 }
             for i in plan.queries.indices { plan.queries[i].hits = nil; plan.queries[i].error = nil }
+            plan.report = ""
             onPlan(plan)
             run.done = 1
 
@@ -302,27 +319,33 @@ extension Engine {
             try await execute(0..<plan.queries.count)
             var items = Finder.merge(lists)
 
-            // 第二轮：让模型看看第一轮找到了什么、缺了什么，再补几条检索式（像人检索时那样边看结果边调整）
+            // 之后几轮：让模型看已经找到了什么、缺了什么，再补检索式或顺着引用找（像人检索时那样边看结果边调整），最多 3 轮
             if self.config.isConfigured, given == nil {
-                run.addLog("看第一轮的结果，判断还缺什么…")
-                let found = items.prefix(40).map { "- \($0.title)（\($0.venue)）" }.joined(separator: "\n")
-                let ran = plan.queries.map { "- [\($0.source)] \($0.q) → \($0.error == nil ? "\($0.hits ?? 0) 条" : "失败")" }.joined(separator: "\n")
-                let user = "研究者的要求：\(requirement)\n入选标准：\n" + plan.criteria.map { "- " + $0 }.joined(separator: "\n") + "\n\n已经执行的检索式：\n\(ran)\n\n第一轮找到的论文（前 40 条）：\n\(found.isEmpty ? "（没有）" : found)"
-                let sys = self.prompts.text("_find_more.md").replacingOccurrences(of: "{{web}}", with: web == nil ? "不可用，不要用 web" : "可用")
-                if let c = try? await self.call(run, role: "fast", messages: [LLMMessage(role: "system", text: sys), LLMMessage(role: "user", text: user)], onEvent: { _ in }) {
+                var notes: [String] = []
+                for round in 2...4 {
+                    try Task.checkCancellation()
+                    run.addLog("第 \(round) 轮：看已经找到的结果，判断还缺什么…")
+                    let found = items.prefix(50).enumerated().map { i, it in
+                        "[\(i)] \(it.title)（\(it.venue)\(it.cited.map { "，被引 \($0)" } ?? "")）" + (it.id.hasPrefix("oa_") ? " 编号 \(it.id.dropFirst(3))" : "")
+                    }.joined(separator: "\n")
+                    let ran = plan.queries.map { "- [\($0.source)] \($0.q) → \($0.error == nil ? "\($0.hits ?? 0) 条" : "失败")" }.joined(separator: "\n")
+                    let user = "研究者的要求：\(requirement)\n入选标准：\n" + plan.criteria.map { "- " + $0 }.joined(separator: "\n")
+                        + "\n\n已经执行的检索（共 \(round - 1) 轮）：\n\(ran)\n\n目前找到 \(items.count) 篇，前 50 篇：\n\(found.isEmpty ? "（没有）" : found)"
+                    let sys = self.prompts.text("_find_more.md").replacingOccurrences(of: "{{web}}", with: web == nil ? "不可用，不要用 web" : "可用")
+                    guard let c = try? await self.call(run, role: "fast", messages: [LLMMessage(role: "system", text: sys), LLMMessage(role: "user", text: user)], onEvent: { _ in }) else { break }
                     let more = Finder.parseMore(c.result.text)
                     let add = more.queries.filter { q in (web != nil || q.source != "web") && !plan.queries.contains { $0.source == q.source && $0.q == q.q } }
-                    if !add.isEmpty {
-                        plan.note = more.note
-                        let start = plan.queries.count
-                        plan.queries += add
-                        onPlan(plan)
-                        run.addLog("补充检索 \(add.count) 条：\(more.note)")
-                        try await execute(start..<plan.queries.count)
-                        items = Finder.merge(lists)
-                    }
+                        .map { q -> FindQuery in var q = q; q.round = round; return q }
+                    guard !add.isEmpty else { if !more.note.isEmpty { run.addLog("不再补搜：\(more.note)") }; break }
+                    notes.append(more.note)
+                    plan.note = notes.joined(separator: "；")
+                    let start = plan.queries.count
+                    plan.queries += add
+                    onPlan(plan)
+                    run.addLog("第 \(round) 轮补充 \(add.count) 条：\(more.note)")
+                    try await execute(start..<plan.queries.count)
+                    items = Finder.merge(lists)
                 }
-                try Task.checkCancellation()
             }
             guard !items.isEmpty else {
                 throw FetchError.failed(plan.queries.compactMap(\.error).first ?? "这些检索式都没有命中。可以把检索词改短、换同义词后再试")
@@ -341,6 +364,18 @@ extension Engine {
             }
             items = head.sorted { ($0.score ?? -1, $0.cited ?? 0) > ($1.score ?? -1, $1.cited ?? 0) } + items.dropFirst(n)
             onItems(items)
+
+            // 检索报告：只基于筛选出来的论文，分主题梳理，给出阅读顺序，指出还缺什么
+            let good = items.filter { ($0.score ?? 0) >= 3 }.prefix(30)
+            if !good.isEmpty {
+                run.addLog("写检索报告…")
+                let list = good.enumerated().map { i, it in "[\(i + 1)] \(it.title)（\(it.venue)\(it.cited.map { "，被引 \($0)" } ?? "")）相关度 \(it.score ?? 0)/5：\(it.summary ?? "")〔\(it.reason ?? "")〕" }.joined(separator: "\n")
+                let user = "研究者的要求：\(requirement)\n入选标准：\n" + plan.criteria.map { "- " + $0 }.joined(separator: "\n") + "\n\n检索过程：\(plan.queries.count) 条检索式，\(plan.queries.filter { $0.round != nil }.count) 条是补搜；找到 \(items.count) 篇，其中下面这些相关度在 3 分以上：\n\(list)"
+                if let c = try? await self.call(run, role: "strong", messages: [LLMMessage(role: "system", text: self.prompts.text("_find_report.md")), LLMMessage(role: "user", text: user)], onEvent: { _ in }) {
+                    plan.report = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    onPlan(plan)
+                }
+            }
             run.done = 3
             run.addLog("完成：\(head.filter { ($0.score ?? 0) >= 4 }.count) 篇密切相关，\(head.filter { $0.score == 3 }.count) 篇相邻")
         }

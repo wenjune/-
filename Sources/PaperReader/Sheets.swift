@@ -348,6 +348,7 @@ struct DiscoverSheet: View {
     @AppStorage("findRequirement") private var requirement = ""
     @State private var plan: FindPlan?
     @State private var showPlan = true
+    @State private var showReport = true
     @State private var showKey = false
     @State private var oaKey = ""
     @State private var category = "cs.CV"
@@ -464,7 +465,7 @@ struct DiscoverSheet: View {
                     }
                     ForEach(Array(p.queries.enumerated()), id: \.element.id) { i, q in
                         HStack(spacing: 8) {
-                            Text((q.round == 2 ? "补 · " : "") + (q.source == "arxiv" ? "arXiv" : q.source == "web" ? "网络" : "OpenAlex")).font(.caption2).foregroundStyle(q.round == 2 ? Color.accentColor : .secondary).frame(width: 70, alignment: .leading)
+                            Text((q.round.map { "第\($0)轮 · " } ?? "") + (q.source == "arxiv" ? "arXiv" : q.source == "web" ? "网络" : q.source == "cites" ? "被引追踪" : q.source == "refs" ? "参考文献" : "OpenAlex")).font(.caption2).foregroundStyle(q.round != nil ? Color.accentColor : .secondary).frame(width: 110, alignment: .leading)
                             TextField("检索式", text: Binding(get: { q.q }, set: { v in if plan?.queries.indices.contains(i) == true { plan?.queries[i].q = v } }))
                                 .font(.system(.caption, design: .monospaced)).textFieldStyle(.roundedBorder)
                             Text((q.sort == "cited" ? "按被引　" : q.sort == "recent" ? "按时间　" : "") + (q.yearFrom.map { "\($0) 年起　" } ?? "") + (q.error != nil ? "失败" : q.hits.map { "\($0) 篇" } ?? "…"))
@@ -489,6 +490,12 @@ struct DiscoverSheet: View {
                 Text("我的理解：" + p.understanding + (p.note.isEmpty ? "" : "　补搜：" + p.note)).font(.callout).lineLimit(2)
             }
             .padding(8).background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+            if !p.report.isEmpty {
+                DisclosureGroup(isExpanded: $showReport) {
+                    ScrollView { MarkdownBlock(text: p.report).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 220)
+                } label: { Label("检索报告：分主题梳理、建议先读、还缺什么", systemImage: "doc.text.magnifyingglass").font(.callout.weight(.medium)) }
+                .padding(8).background(Color.green.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+            }
         }
     }
 
@@ -560,5 +567,23 @@ struct DiscoverSheet: View {
         let url = state.store.exportsDir.appendingPathComponent(name)
         try? Discover.digest(shown, title: name.replacingOccurrences(of: ".md", with: "")).write(to: url, atomically: true, encoding: .utf8)
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+}
+
+
+/// 一小段 Markdown（检索报告用）：用系统的 Markdown 解析，保留粗体和列表的换行
+struct MarkdownBlock: View {
+    var text: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(text.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
+                let t = line.trimmingCharacters(in: .whitespaces)
+                if t.hasPrefix("#") {
+                    Text(t.trimmingCharacters(in: CharacterSet(charactersIn: "# "))).font(.callout.weight(.semibold)).padding(.top, 4)
+                } else if !t.isEmpty {
+                    Text((try? AttributedString(markdown: t)) ?? AttributedString(t)).font(.callout).textSelection(.enabled)
+                }
+            }
+        }
     }
 }

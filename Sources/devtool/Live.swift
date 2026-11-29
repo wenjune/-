@@ -91,8 +91,9 @@ extension Checks {
         await run.wait()
         print(String(format: "状态：%@　耗时 %.0f 秒　%@", run.status == .done ? "完成" : "失败 " + run.error, Date().timeIntervalSince(t0), run.log.joined(separator: " | ")))
         print("理解：\(plan.understanding)\n入选标准：\(plan.criteria.joined(separator: "；"))")
-        for q in plan.queries { print("  [\(q.source)] \(q.q)\(q.cat.map { " cat:" + $0 } ?? "")\(q.yearFrom.map { " \($0)起" } ?? "") \(q.sort ?? "") → \(q.error ?? "\(q.hits ?? 0) 篇")") }
+        for q in plan.queries { print("  \(q.round.map { "第\($0)轮 " } ?? "")[\(q.source)] \(q.q)\(q.cat.map { " cat:" + $0 } ?? "")\(q.yearFrom.map { " \($0)起" } ?? "") \(q.sort ?? "") → \(q.error ?? "\(q.hits ?? 0) 篇")") }
         if !plan.cnki.isEmpty { print("知网：\(plan.cnki)") }
+        if !plan.report.isEmpty { print("—— 检索报告 ——\n\(plan.report)\n——") }
         print("共 \(items.count) 篇；≥4 分 \(items.filter { ($0.score ?? 0) >= 4 }.count) 篇，3 分 \(items.filter { $0.score == 3 }.count) 篇，有全文链接 \(items.filter { !$0.pdfURL.isEmpty }.count) 篇")
         for it in items.prefix(12) {
             print("\(it.score.map { "\($0)" } ?? "-") | \(it.title.prefix(78)) | \(it.venue.prefix(34)) | 被引 \(it.cited.map { "\($0)" } ?? "-") | \(it.pdfURL.isEmpty ? "无全文" : "有全文")\n    \(it.summary ?? "")〔\(it.reason ?? "")〕")
