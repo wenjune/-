@@ -72,8 +72,12 @@ final class ReaderPDFView: PDFView {
         bar?.close()
         // 不在窗口里（例如界面自检的离屏渲染）时不能弹出，否则会抛异常
         guard window != nil, let s = selectionInfo, let sel = currentSelection, let page = sel.pages.first else { return }
-        var r = convert(sel.bounds(for: page), from: page).intersection(visibleRect)
-        if r.isNull || r.isEmpty { r = CGRect(x: visibleRect.midX, y: visibleRect.maxY - 40, width: 1, height: 1) }
+        // 弹在松开鼠标的位置上方，紧挨着选中的那一行；选区算出来的矩形在多行、缩放时不可靠
+        _ = sel; _ = page
+        guard let w = window else { return }
+        let p = convert(w.mouseLocationOutsideOfEventStream, from: nil)
+        var r = CGRect(x: p.x - 1, y: p.y + 8, width: 2, height: 2)
+        if !visibleRect.contains(r.origin) { r.origin = CGPoint(x: visibleRect.midX, y: visibleRect.maxY - 40) }
         let pop = NSPopover()
         pop.behavior = .transient
         pop.animates = false
@@ -81,7 +85,7 @@ final class ReaderPDFView: PDFView {
             pop?.close()
             self?.onAction?(key, s.text, s.page)
         })
-        pop.show(relativeTo: r.insetBy(dx: 0, dy: -2), of: self, preferredEdge: .maxY)
+        pop.show(relativeTo: r, of: self, preferredEdge: isFlipped ? .minY : .maxY)
         bar = pop
     }
 
