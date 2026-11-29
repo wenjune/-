@@ -46,6 +46,7 @@ struct SidebarView: View {
                         Text("全部标签").tag("")
                         ForEach(state.allTags, id: \.self) { Text($0).tag($0) }
                     }
+                    Button("检查所有论文的来源和等级（联网核实）") { state.engine.identifyVenues(nil, force: true) }
                     Picker("重要程度", selection: $state.importanceFilter) {
                         Text("全部").tag(0)
                         ForEach([5, 4, 3, 2], id: \.self) { Text("\($0) 分及以上").tag($0) }
@@ -427,7 +428,7 @@ struct VenueLine: View {
                         .foregroundStyle(Self.color(b)).background(Self.color(b).opacity(0.13), in: RoundedRectangle(cornerRadius: 3))
                 }
             }
-            .help([v.name, v.kind, v.badges.joined(separator: " · "), v.note].filter { !$0.isEmpty }.joined(separator: "\n"))
+            .help([v.name, v.kind, v.badges.joined(separator: " · "), v.note, v.checked.isEmpty ? "" : "\(v.checked) \(v.online ? "联网核实" : "模型识别，未联网核实")"].filter { !$0.isEmpty }.joined(separator: "\n"))
         } else if !meta.venue.isEmpty {
             Text(meta.venue).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
         }

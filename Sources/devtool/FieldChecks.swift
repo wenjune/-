@@ -262,6 +262,17 @@ extension Checks {
         let pv = Engine.parseVenues(#"好的 {"papers": [{"id": "p1", "short": "CVPR", "name": "IEEE/CVF Conference on Computer Vision and Pattern Recognition", "kind": "会议", "year": 2024, "badges": ["CCF-A", " CSRankings "], "note": ""}, {"id": "p2", "short": "新闻与传播研究", "kind": "期刊", "year": "2023", "badges": ["CSSCI", "北大核心", "AMI 权威"]}, {"short": "无 id"}]}"#)
         check("来源识别：解析简称、年份（数字或字符串）、等级标签，缺 id 的丢掉", pv.count == 2 && pv[0].1.short == "CVPR" && pv[0].1.year == "2024" && pv[0].1.badges == ["CCF-A", "CSRankings"] && pv[1].1.badges.contains("AMI 权威"))
 
+        do {
+            let t = fm.temporaryDirectory.appendingPathComponent("paperreader-update-test-old")
+            try? fm.createDirectory(at: t, withIntermediateDirectories: true)
+            try? fm.setAttributes([.modificationDate: Date().addingTimeInterval(-3600)], ofItemAtPath: t.path)
+            let fresh = fm.temporaryDirectory.appendingPathComponent("paperreader-update-test-new")
+            try? fm.createDirectory(at: fresh, withIntermediateDirectories: true)
+            Housekeeping.cleanCaches()
+            check("清理：删掉一小时前留下的更新包，正在用的（10 分钟内的）不动", !fm.fileExists(atPath: t.path) && fm.fileExists(atPath: fresh.path))
+            try? fm.removeItem(at: fresh)
+        }
+
         section("API Key 存在本机配置文件")
         do {
             let su = dir.appendingPathComponent("cfg/secrets.json")

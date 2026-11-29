@@ -331,6 +331,24 @@ struct PromptSettings: View {
 struct StorageSettings: View {
     @EnvironmentObject var state: AppState
     @State private var davPassword = ""
+    @State private var footprint: [Housekeeping.Item] = []
+
+    func loadFootprint() async {
+        let root = state.store.root
+        footprint = await Task.detached(priority: .utility) { Housekeeping.report(appBundle: Bundle.main.bundleURL, libraryRoot: root) }.value
+    }
+
+    func deleteOldLibrary(_ path: String) {
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = "删除旧位置的资料库副本？"
+        a.informativeText = "\(path)\n\n这是资料库搬到现在的位置之前留下的副本，App 已经不再使用它。删除后不能恢复，请确认现在的资料库里内容齐全。"
+        a.addButton(withTitle: "删除")
+        a.addButton(withTitle: "取消")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        try? FileManager.default.removeItem(atPath: path)
+        Task { await loadFootprint() }
+    }
     @State private var message = ""
 
     var body: some View {
@@ -385,6 +403,23 @@ struct StorageSettings: View {
                     if state.store.root != Store.defaultRoot { Button("改回默认位置（不移动文件）") { UserDefaults.standard.removeObject(forKey: Store.libraryPathKey); message = "重新打开 App 后生效" } }
                 }
             }
+            Section("系统盘占用") {
+                ForEach(footprint) { it in
+                    HStack {
+                        Text(it.name)
+                        Spacer()
+                        Text(StorageReport.size(it.bytes)).foregroundStyle(.secondary).monospacedDigit()
+                        if it.name.hasPrefix("旧位置") {
+                            Button("删除…") { deleteOldLibrary(it.path) }.controlSize(.small)
+                        }
+                    }.help(it.path)
+                }
+                HStack {
+                    Text("论文、分析和 PDF 都在上面的资料库位置，不占系统盘。网络缓存只放在内存里，临时文件和更新包用完即删，启动时也会清理一次。").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("清理缓存") { Housekeeping.cleanCaches(tempAge: 0); Task { await loadFootprint() } }.controlSize(.small)
+                }
+            }
             Section("从网页版迁移") {
                 Text("把之前网页版（论文带读助手文件夹里的 data 目录）的论文、分析、笔记、问答和模型配置搬过来。").font(.caption).foregroundStyle(.secondary)
                 Button("选择网页版的 data 文件夹…") { migrate() }
@@ -393,6 +428,7 @@ struct StorageSettings: View {
         }
         .formStyle(.grouped)
         .onAppear { davPassword = state.config.archive.kind == "webdav" ? state.secrets.key(for: Engine.webdavSecret) : "" }
+        .task { await loadFootprint() }
     }
 
     func pickFolder() -> URL? {

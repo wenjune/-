@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import PaperCore
 import SwiftUI
+import WebKit
 import UserNotifications
 
 struct PaperRow: Identifiable, Equatable {
@@ -117,6 +118,10 @@ final class AppState: ObservableObject {
         watchMemory()
         Task { await refreshCaps() }
         startUpdateChecks()
+        URLCache.shared = URLCache(memoryCapacity: 8 << 20, diskCapacity: 0)
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 20) { Housekeeping.cleanCaches() }
+        WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache, WKWebsiteDataTypeOfflineWebApplicationCache],
+                                                modifiedSince: .distantPast) {}
         // 启动后给还没有来源信息的论文识别来源和等级
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
             guard let self, self.config.isConfigured, ProcessInfo.processInfo.environment["PAPER_SNAPSHOT"] == nil else { return }

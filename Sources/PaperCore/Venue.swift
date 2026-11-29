@@ -14,6 +14,9 @@ public struct VenueInfo: Codable, Hashable, Sendable {
     public var badges: [String] = []
     /// 补充说明（例如"等级以 2023 版目录为准，待核实"）
     public var note: String = ""
+    /// 最近一次核实的日期（yyyy-MM-dd）和是否经过联网核实
+    public var checked: String = ""
+    public var online: Bool = false
     public init() {}
 }
 
@@ -35,7 +38,34 @@ extension Engine {
                 }
                 let c = try await self.call(run, role: "strong", messages: [LLMMessage(role: "system", text: self.prompts.text("_venue.md")),
                                                                             LLMMessage(role: "user", text: items.joined(separator: "\n\n"))])
-                for (pid, v) in Engine.parseVenues(c.result.text) where batch.contains(pid) {
+                var found = Engine.parseVenues(c.result.text).filter { batch.contains($0.0) }
+                // 第二步：联网核实。按题目查发表情况，按刊名或会议名查等级和收录，再让模型根据搜索结果定稿
+                if let web = Finder.webSearch(self.config, secrets: self.secrets), !found.isEmpty {
+                    run.addLog("联网核实 \(found.count) 篇的来源和等级…")
+                    var evidence: [String] = []
+                    for (pid, v) in found {
+                        guard let m = self.store.meta(pid) else { continue }
+                        let src = v.short == "来源不明" || v.short.isEmpty ? "" : (v.name.isEmpty ? v.short : v.name)
+                        var qs = ["\"\(m.title.prefix(100))\""]
+                        if !src.isEmpty, v.kind != "预印本" { qs.append(src + (src.unicodeScalars.contains { $0.value > 0x2E80 } ? " 期刊 级别 CSSCI 北大核心 AMI 收录" : " CCF rank JCR quartile CORE")) }
+                        var lines: [String] = []
+                        for q in qs {
+                            let hits = (try? await Finder.web(FindQuery(source: "web", q: q), web, question: "", session: self.fetcher.session)) ?? []
+                            lines += hits.prefix(6).map { "- \($0.title)（\($0.venue)）\($0.url)\n  \($0.abstract.prefix(300))" }
+                        }
+                        if !lines.isEmpty { evidence.append("<论文 id=\"\(pid)\">\n第一次识别：\(v.short) \(v.year) \(v.badges.joined(separator: " / "))\n联网搜索结果：\n" + lines.joined(separator: "\n") + "\n</论文>") }
+                    }
+                    if !evidence.isEmpty, let c2 = try? await self.call(run, role: "strong", messages: [
+                        LLMMessage(role: "system", text: self.prompts.text("_venue.md")),
+                        LLMMessage(role: "user", text: items.joined(separator: "\n\n") + "\n\n下面是联网搜索的结果。以搜索结果里可靠的来源（期刊或会议官网、出版社、知网、CCF 目录、学校或学会公布的名单、JCR/中科院分区的公开页面）为准修正第一次识别，搜索结果里查不到、你也不确定的等级不要写；在 note 里写一句依据。\n\n" + evidence.joined(separator: "\n\n"))]) {
+                        let second = Engine.parseVenues(c2.result.text).filter { batch.contains($0.0) }
+                        if !second.isEmpty { found = found.map { f in second.first { $0.0 == f.0 }.map { s in var v = s.1; v.online = true; return (s.0, v) } ?? f } }
+                    }
+                }
+                let df = DateFormatter()
+                df.dateFormat = "yyyy-MM-dd"
+                for (pid, var v) in found {
+                    v.checked = df.string(from: Date())
                     self.store.updateMeta(pid) { $0.venueInfo = v }
                     self.onPaperChanged?(pid)
                 }

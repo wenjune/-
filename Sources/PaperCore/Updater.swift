@@ -91,6 +91,7 @@ public enum Updater {
         p.arguments = ["-x", "-k", zip.path, work.path]
         try p.run()
         p.waitUntilExit()
+        try? FileManager.default.removeItem(at: zip)
         guard p.terminationStatus == 0 else { throw FetchError.failed("安装包解压失败") }
         let apps = (try? FileManager.default.contentsOfDirectory(at: work, includingPropertiesForKeys: nil))?.filter { $0.pathExtension == "app" } ?? []
         guard let app = apps.first, let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) else { throw FetchError.failed("安装包里没有找到 App") }
@@ -117,6 +118,8 @@ public enum Updater {
             rm -rf \(q(target.path)); mv \(q(backup.path)) \(q(target.path))
         fi
         open \(q(target.path))
+        rm -rf \(q(newApp.deletingLastPathComponent().path))
+        rm -f "$0"
         """
     }
 }
