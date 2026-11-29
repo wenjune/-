@@ -30,6 +30,8 @@ public struct PaperMeta: Codable, Identifiable, Hashable, Sendable {
     public var field: String?
     /// 导入清单里给出的本地 PDF 路径（例如 Zotero 导出的附件路径）
     public var localFile: String?
+    /// 读这篇论文的目的（见 Purpose）。nil 表示用设置里的默认值。
+    public var purpose: String?
 
     public init(id: String, title: String) {
         self.id = id
@@ -201,6 +203,12 @@ public struct AppConfig: Codable, Equatable {
     ]
     public var moduleRoles: [String: String] = [:]
     public var focus: String = "3D 生成、城市场景、建筑、CAD，以及 LLM Agent 与这些方向的结合"
+    /// 传播学方向的研究方向（计算机方向用上面的 focus）
+    public var focusComm: String = ""
+    /// 默认的阅读目的
+    public var purpose: String = "triage"
+    /// 模块生成后，把没有核对到的引句交给模型对照原文修正一次
+    public var repairCitations: Bool = true
     public var maxChars: Int = 160_000
     public var concurrency: Int = 2
     public var autoFetch: Bool = true
@@ -227,6 +235,8 @@ public struct AppConfig: Codable, Equatable {
                                       "如果要复现，最难的是哪一步？", "和最接近的工作相比，到底新在哪？", "如果用到建筑或城市场景，需要改什么？"]
 
     public init() {}
+
+    public func focus(for field: String) -> String { field == "comm" ? focusComm : focus }
 
     public static let defaultModes: [ReadingMode] = [
         ReadingMode(id: "quick", name: "速读", modules: ["brief"]),
@@ -260,6 +270,20 @@ public struct Field: Identifiable, Hashable {
         Field(id: "comm", name: "传播学", hint: "按期刊匿名评审的标准：理论对话、研究设计、测量与抽样、论证与贡献"),
     ]
     public static func name(_ id: String) -> String { all.first { $0.id == id }?.name ?? id }
+}
+
+/// 阅读目的。同一篇论文，为了不同的目的去读，要看的东西不一样。
+public struct Purpose: Identifiable, Hashable {
+    public var id: String
+    public var name: String
+    public var guide: String
+    public static let all = [
+        Purpose(id: "triage", name: "判断值不值得读", guide: "研究者想尽快判断这篇论文值不值得花时间。先给结论，再给支撑结论的最少信息。"),
+        Purpose(id: "use", name: "为我的研究所用", guide: "研究者要把这篇论文用到自己的研究里（文献综述、立论、借鉴方法）。重点写：它和研究者方向的关系、可以引用的论点和证据（带页码）、可以借鉴的方法或材料、它没有解决而研究者可以接着做的问题。"),
+        Purpose(id: "review", name: "审稿或评议", guide: "研究者要对这篇论文写评审或评议。重点写：证据撑不住的论断、缺失的实验或材料、需要作者回答的问题；优点简要带过。"),
+        Purpose(id: "learn", name: "学方法、复现", guide: "研究者想学会或复现这篇论文的做法。重点写：具体步骤、数据与材料的来源、关键参数或操作细节，以及论文没有交代而复现时必须补上的信息。"),
+    ]
+    public static func get(_ id: String?) -> Purpose { all.first { $0.id == id } ?? all[0] }
 }
 
 // MARK: - 工具

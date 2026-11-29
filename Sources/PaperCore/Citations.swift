@@ -61,6 +61,22 @@ public enum CiteParser {
     }
 }
 
+extension CiteParser {
+    /// 改写第 i 条出处的页码和引句（i 和 extract 返回的顺序一致），其余内容不动
+    public static func rewrite(_ md: String, fixes: [Int: (page: Int, quote: String)]) -> String {
+        var out = md
+        for (i, m) in citeRx.all(md).enumerated().reversed() {
+            guard let fix = fixes[i], let whole = Range(m.range, in: out), let rr = Range(m.range(at: 2), in: md) else { continue }
+            let rest = String(md[rr])
+            var label = rest
+            if let g = quoteRx.groups(rest), let full = g[0] { label = rest.replacingOccurrences(of: full, with: "") }
+            label = label.trimmingCharacters(in: trimSet)
+            out.replaceSubrange(whole, with: "【P\(fix.page)" + (label.isEmpty ? "" : "·\(label)") + " \"\(fix.quote)\"】")
+        }
+        return out
+    }
+}
+
 /// 只保留字母和数字的归一化文本，并记录每个字符在原文里的位置。
 /// 这样比对时不受空格、换行、连字符断词、引号和连字（ﬁ）的影响。
 struct NormText {

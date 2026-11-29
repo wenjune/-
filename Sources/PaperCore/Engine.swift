@@ -360,8 +360,18 @@ public final class Engine: ObservableObject {
         }
     }
 
-    func taskPrompt(_ m: ModuleDef, body: String? = nil, title: String) -> String {
-        let b = (body ?? m.body).replacingOccurrences(of: "{{focus}}", with: config.focus).replacingOccurrences(of: "{{title}}", with: title)
+    /// 总原则加上读者画像。模型看不到研究者是谁、为什么读这篇论文，这些必须明说，否则只能写成面面俱到的通用稿。
+    func system(_ pid: String) -> String {
+        let f = field(pid), focus = config.focus(for: f).trimmingCharacters(in: .whitespacesAndNewlines)
+        let p = Purpose.get(store.meta(pid)?.purpose ?? config.purpose)
+        var reader = ["学科：\(Field.name(f))"]
+        if !focus.isEmpty { reader.append("研究方向：\(focus)") }
+        reader.append("这次读这篇论文的目的：\(p.name)。\(p.guide)")
+        return prompts.text("_system.md", f) + "\n\n<读者>\n" + reader.joined(separator: "\n") + "\n</读者>\n按读者的目的取舍：和目的无关的内容一笔带过。读者熟悉自己的研究方向，这个方向里的常识不用解释；超出这个方向的概念才需要解释。"
+    }
+
+    func taskPrompt(_ m: ModuleDef, body: String? = nil, title: String, field: String? = nil) -> String {
+        let b = (body ?? m.body).replacingOccurrences(of: "{{focus}}", with: config.focus(for: field ?? config.defaultField)).replacingOccurrences(of: "{{title}}", with: title)
         return "<任务：\(m.title)>\n\(b)\n</任务>"
     }
 
@@ -477,7 +487,7 @@ public final class Engine: ObservableObject {
         }
         let ctx = try context(pid, m)
         if ctx.truncated { run.addLog("全文超过字符预算，已按本模块关注的章节截取") }
-        let system = prompts.text("_system.md", field(pid))
+        let system = self.system(pid)
         var base = ctx.parts.joined(separator: "\n\n")
         var extra = ""
         if !instruction.isEmpty {
@@ -486,8 +496,9 @@ public final class Engine: ObservableObject {
             extra = "\n\n研究者读了上一版之后提出的要求（必须满足）：\(instruction)\n在上一版的基础上修改：要求涉及的地方按要求重写，其余部分保留原来的判断和出处，不要无故改动。"
         }
         let rule = extra + (m.id == "brief" ? "" : "\n\n写作要求：精炼，只写有信息量的判断，不要复述速读里已经说过的内容，不要铺垫和总结套话。每一节控制在 5 条或 200 字以内，表格不超过 6 行。")
-        let groups = Engine.sectionGroups(m.body, per: 2)
-        var user = base + "\n\n" + taskPrompt(m, title: title) + rule
+        // 速读本身就短，一次写完；深读各步按小节分几次写
+        let groups = m.id == "brief" ? [(intro: m.body, body: "")] : Engine.sectionGroups(m.body, per: 2)
+        var user = base + "\n\n" + taskPrompt(m, title: title, field: field(pid)) + rule
         var c: Call
         if groups.count <= 1 {
             c = try await callStrippingImages(run, role: role, messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user, images: ctx.images)])
@@ -497,7 +508,7 @@ public final class Engine: ObservableObject {
             run.total = groups.count
             for (i, g) in groups.enumerated() {
                 try Task.checkCancellation()
-                user = base + "\n\n" + taskPrompt(m, body: g.intro + "\n\n本次只写下面这几节，标题保持原样，写完就停，不要写其他节：\n\n" + g.body, title: title) + rule
+                user = base + "\n\n" + taskPrompt(m, body: g.intro + "\n\n本次只写下面这几节，标题保持原样，写完就停，不要写其他节：\n\n" + g.body, title: title, field: field(pid)) + rule
                 var msgs = [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user, images: i == 0 ? ctx.images : [])]
                 if !done.isEmpty { msgs[1].text += "\n\n<已经写好的部分（不要重复）>\n\(done.suffix(6000))\n</已经写好的部分>" }
                 let part = try await callStrippingImages(run, role: role, messages: msgs)
@@ -525,7 +536,7 @@ public final class Engine: ObservableObject {
             rounds += 1
             run.addLog("输出到达长度上限，自动续写（第 \(rounds) 次）")
             let more = try await call(run, role: role, messages: [
-                LLMMessage(role: "system", text: prompts.text("_system.md", field(pid))), LLMMessage(role: "user", text: user),
+                LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user),
                 LLMMessage(role: "assistant", text: text),
                 LLMMessage(role: "user", text: "你的回答因为长度上限中断了。请从中断的地方接着写完，不要重复已经写过的内容，不要加任何开场白。"),
             ]) { _ in }
@@ -536,6 +547,14 @@ public final class Engine: ObservableObject {
             usage = Usage(input: usage.input + more.result.usage.input, output: usage.output + more.result.usage.output)
             cut = more.result.cut
             run.replaceLive(text)
+        }
+        // 引文自检：没有核对到的引句交给模型对照原文修正一次。只有修正后真的能在原文里找到才采用
+        if config.repairCitations, !cut {
+            do {
+                let fixed = try await repairCitations(run, pid, text)
+                text = fixed.text
+                usage = Usage(input: usage.input + fixed.usage.input, output: usage.output + fixed.usage.output)
+            } catch is CancellationError { throw CancellationError() } catch { run.addLog("引文修正没有完成：\(error.localizedDescription)") }
         }
         if cut { text += Engine.cutNote }
         var meta = ModuleMeta()
@@ -748,10 +767,16 @@ public final class Engine: ObservableObject {
             if !reviews.isEmpty { ctx.append("<真实审稿意见>\n\(reviews.prefix(30000))\n</真实审稿意见>") }
 
             var hist = self.store.chat(pid)
-            var msgs = [LLMMessage(role: "system", text: self.prompts.text("_system.md", f) + "\n\n" + self.prompts.text("_chat.md", f)),
+            // 对话很长时只保留最近 12 条原文；更早的只留下问过什么，避免早先的话题悄悄丢失或者把上下文撑满
+            let recent = Array(hist.suffix(12)), older = hist.dropLast(recent.count).filter { $0.role == "user" }
+            if !older.isEmpty {
+                ctx.append("<更早的问答>\n研究者在这之前还问过 \(older.count) 个问题，依次是：\n" + older.map { "- " + $0.content.replacingOccurrences(of: "\n", with: " ").prefix(60) }.joined(separator: "\n")
+                    + "\n这些问题的回答没有带上。研究者提到它们时，按论文原文重新回答，不要假装记得当时的回答。\n</更早的问答>")
+            }
+            var msgs = [LLMMessage(role: "system", text: self.system(pid) + "\n\n" + self.prompts.text("_chat.md", f)),
                         LLMMessage(role: "user", text: ctx.joined(separator: "\n\n") + "\n\n以上是本次答疑的背景材料。"),
                         LLMMessage(role: "assistant", text: "好的，我已读完全文和已有分析，请提问。")]
-            for h in hist.suffix(12) { msgs.append(LLMMessage(role: h.role, text: h.content)) }
+            for h in recent { msgs.append(LLMMessage(role: h.role, text: h.content)) }
 
             var q = message
             if !quote.isEmpty { q = "引用：\n> " + quote.replacingOccurrences(of: "\n", with: "\n> ") + "\n\n" + message }
@@ -779,6 +804,42 @@ public final class Engine: ObservableObject {
         }
     }
 
+    // MARK: 引文自检与修正
+
+    /// 模块写完后跑一遍引文核验。没有在原文里找到的引句，连同对应页面的原文交给模型修正一次。
+    /// 修正结果由程序重新核验：只有确实能在原文里找到的才替换进去，其余保持原样（界面上仍然标红）。
+    /// 所以这一步只会把核对不上的变成核对得上的，不会掩盖问题。
+    func repairCitations(_ run: LiveRun, _ pid: String, _ text: String) async throws -> (text: String, usage: Usage) {
+        guard let pp = pages(for: pid) else { return (text, Usage()) }
+        let ex = CiteParser.extract(text)
+        let bad = ex.cites.indices.filter { !ex.cites[$0].quote.isEmpty && [.missing, .badPage].contains(pp.check(ex.cites[$0]).status) }.prefix(10)
+        guard !bad.isEmpty else { return (text, Usage()) }
+        let lines = ex.md.components(separatedBy: "\n")
+        let items = bad.map { i -> String in
+            let line = lines.first { $0.contains("⟦C\(i)⟧") } ?? ""
+            return "[\(i)] 说法：\(MarkdownPlain.strip(line).prefix(300))\n原来标注的出处：第 \(ex.cites[i].page) 页 \"\(ex.cites[i].quote)\""
+        }
+        let want = Set(bad.flatMap { [ex.cites[$0].page - 1, ex.cites[$0].page, ex.cites[$0].page + 1] }).filter { $0 >= 1 && $0 <= pp.raw.count }.sorted().prefix(8)
+        let paper = want.map { "[[P\($0)]]\n\(pp.raw[$0 - 1].prefix(7000))" }.joined(separator: "\n\n")
+        run.addLog("引文自检：\(bad.count) 条引句没有在原文里找到，对照原文修正…")
+        let c = try await call(run, role: "fast", messages: [
+            LLMMessage(role: "system", text: prompts.text("_repair.md", field(pid))),
+            LLMMessage(role: "user", text: "<页面原文>\n\(paper)\n</页面原文>\n\n<需要修正的出处>\n\(items.joined(separator: "\n\n"))\n</需要修正的出处>")]) { _ in }
+        var fixes: [Int: (page: Int, quote: String)] = [:]
+        if let a = c.result.text.firstIndex(of: "["), let b = c.result.text.lastIndex(of: "]"), a < b,
+           let arr = try? JSONSerialization.jsonObject(with: Data(c.result.text[a...b].utf8)) as? [[String: Any]] {
+            for d in arr {
+                guard let i = (d["i"] as? Int) ?? (d["i"] as? String).flatMap(Int.init), bad.contains(i),
+                      let q = (d["quote"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), q.count >= 6 else { continue }
+                let page = (d["page"] as? Int) ?? ex.cites[i].page
+                let check = pp.check(Citation(page: page, label: "", quote: q))
+                if [.exact, .approx].contains(check.status) { fixes[i] = (check.page, q.replacingOccurrences(of: "】", with: "").replacingOccurrences(of: "\n", with: " ")) }
+            }
+        }
+        run.addLog("引文自检：修正了 \(fixes.count) 条" + (fixes.count < bad.count ? "，\(bad.count - fixes.count) 条在原文里找不到依据，保持标红" : ""))
+        return (fixes.isEmpty ? text : CiteParser.rewrite(text, fixes: fixes), c.result.usage)
+    }
+
     // MARK: 逐点深挖
 
     /// 针对带读稿里的一条，只带相关的几页原文去查证，把结果写在这一条下面。shown 是界面上这一条显示出来的文字
@@ -800,7 +861,7 @@ public final class Engine: ObservableObject {
             let user = ["<论文信息>\n\(Engine.metaBlock(meta))\n</论文信息>", "<相关原文（只是全文的一部分）>\n\(paper)\n</相关原文>",
                         "<带读稿：\(m?.title ?? mid)>\n\(r.text.prefix(9000))\n</带读稿>", "研究者点的这一条：\n> \(point)"].joined(separator: "\n\n")
             let c = try await self.callStrippingImages(run, role: "chat", messages: [
-                LLMMessage(role: "system", text: self.prompts.text("_system.md", f) + "\n\n" + self.prompts.text("_dig.md", f)), LLMMessage(role: "user", text: user)])
+                LLMMessage(role: "system", text: self.system(pid) + "\n\n" + self.prompts.text("_dig.md", f)), LLMMessage(role: "user", text: user)])
             try Task.checkCancellation()
             let answer = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !answer.isEmpty else { throw LLMError.empty }
@@ -921,4 +982,12 @@ final class PanelBoard: @unchecked Sendable {
 
 extension Array {
     subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
+}
+
+
+enum MarkdownPlain {
+    /// 去掉引文占位符和常见的 Markdown 记号，得到给模型看的纯文字
+    static func strip(_ s: String) -> String {
+        Rx(#"⟦C\d+⟧|[*`#>|]"#).replace(s, "").trimmingCharacters(in: .whitespaces)
+    }
 }

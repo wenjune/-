@@ -512,6 +512,12 @@ final class AppState: ObservableObject {
         paperChanged(pid)
     }
 
+    func setPurpose(_ pid: String, _ purpose: String) {
+        store.updateMeta(pid) { $0.purpose = purpose }
+        paperChanged(pid)
+        if detail?.results["brief"] != nil { show("阅读目的已改为「\(Purpose.get(purpose).name)」，重新生成速读后生效") }
+    }
+
     // MARK: 快速配置模型
 
     /// 只需要一个 API Key：识别服务商、取模型列表、分配主力和快速模型、测试连接

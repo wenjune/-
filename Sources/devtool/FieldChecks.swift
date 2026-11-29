@@ -35,8 +35,18 @@ extension Checks {
             _ = try? await eng.ingest(m.id, data: pdf, source: "测试")
             MockLLM.reset()
             await eng.runModule(m.id, "method").wait()
-            let sys = (MockLLM.seen.last?.body["messages"] as? [[String: Any]])?.first?["content"] as? String ?? ""
-            check("传播学论文用传播学的提示词", sys.contains("传播学学者") && MockLLM.userText(MockLLM.seen.last).contains("研究设计与方法"))
+            let req = MockLLM.seen.first { MockLLM.userText($0).contains("研究设计与方法") }
+            let sys = (req?.body["messages"] as? [[String: Any]])?.first?["content"] as? String ?? ""
+            check("传播学论文用传播学的提示词", sys.contains("传播学学者") && req != nil)
+            check("总原则后面带上读者画像：学科和阅读目的", sys.contains("<读者>") && sys.contains("学科：传播学") && sys.contains("这次读这篇论文的目的：判断值不值得读"))
+            store.updateMeta(m.id) { $0.purpose = "use" }
+            cfg.focusComm = "平台治理与数字劳动"
+            eng.config = cfg
+            MockLLM.reset()
+            await eng.runModule(m.id, "brief").wait()
+            let bsys = (MockLLM.seen.first?.body["messages"] as? [[String: Any]])?.first?["content"] as? String ?? ""
+            check("每篇论文可以单独设阅读目的，研究方向按学科区分", bsys.contains("目的：为我的研究所用") && bsys.contains("研究方向：平台治理与数字劳动") && !bsys.contains("3D 生成"))
+            check("速读一次调用写完，带学术脉络和按目的的用法", MockLLM.seen.filter { MockLLM.userText($0).contains("<任务：速读>") }.count == 1 && MockLLM.userText(MockLLM.seen.first).contains("## 学术脉络") && MockLLM.userText(MockLLM.seen.first).contains("## 对你有什么用"))
             cfg.reviewStyle = "panel"
             eng.config = cfg
             await eng.runModule(m.id, "review").wait()

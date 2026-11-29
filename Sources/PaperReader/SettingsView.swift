@@ -239,7 +239,11 @@ struct ReadingSettings: View {
                 }
             }
             Section("偏好") {
-                TextField("我的研究方向", text: $state.config.focus, axis: .vertical).lineLimit(2...3)
+                TextField("我的研究方向（计算机科学）", text: $state.config.focus, axis: .vertical).lineLimit(2...3)
+                TextField("我的研究方向（传播学）", text: $state.config.focusComm, axis: .vertical).lineLimit(2...3)
+                Picker("默认的阅读目的", selection: $state.config.purpose) { ForEach(Purpose.all) { Text($0.name).tag($0.id) } }
+                Text("研究方向和阅读目的会告诉模型：你熟悉什么、这次想从论文里得到什么，分析会据此取舍，而不是面面俱到。每篇论文可以在标题下方单独改目的。").font(.caption).foregroundStyle(.secondary)
+                Toggle("引文自检：没有在原文里找到的引句，自动对照原文修正一次", isOn: $state.config.repairCitations)
                 TextField("每次送入的全文字符上限", value: $state.config.maxChars, format: .number.grouping(.never))
                 Text("超出时按模块关注的章节截取。1M 上下文的模型（如 MiniMax-M3.1）可以设到 400000；32k 上下文的模型建议 50000。").font(.caption).foregroundStyle(.secondary)
                 Stepper("同时进行的模型调用：\(state.config.concurrency)", value: $state.config.concurrency, in: 1...8)
@@ -268,7 +272,7 @@ struct PromptSettings: View {
     @State private var dirty = false
     @State private var field = "cs"
 
-    static let names = ["_system.md": "总原则（所有模块共用）", "_chat.md": "追问", "_compare.md": "多篇对比", "_figure.md": "图表讲解", "_dig.md": "逐点深挖", "_screen.md": "发现：筛选与总结",
+    static let names = ["_system.md": "总原则（所有模块共用）", "_chat.md": "追问", "_compare.md": "多篇对比", "_figure.md": "图表讲解", "_dig.md": "逐点深挖", "_repair.md": "引文修正", "_find_plan.md": "找论文：拟定检索式", "_screen.md": "发现：筛选与总结",
                         "_panel_r1.md": "审稿人 A（方法）", "_panel_r2.md": "审稿人 B（实验）", "_panel_r3.md": "审稿人 C（创新与价值）", "_panel_ac.md": "AC 汇总"]
 
     var body: some View {

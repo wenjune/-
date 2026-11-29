@@ -168,8 +168,30 @@ extension Checks {
         check("问答不改动分析", store.moduleResult(m.id, "method")?.text == before && !before.isEmpty)
         MockLLM.reset()
         await eng.runModule(m.id, "method", instruction: "多讲讲位置编码").wait()
-        let rev = MockLLM.seen.map { MockLLM.userText($0) }
+        let rev = MockLLM.seen.map { MockLLM.userText($0) }.filter { $0.contains("<任务") }
         check("按要求改写：带上要求和上一版", !rev.isEmpty && rev.allSatisfy { $0.contains("多讲讲位置编码") && $0.contains("<这一部分的上一版分析>") }, "\(rev.count)")
+
+        // 引文自检与修正
+        let withBad = store.moduleResult(m.id, "method")?.text ?? ""
+        let rw = CiteParser.rewrite("甲【P3 \"old one\"】乙【P4·图1】丙【P5·表2 \"old two\"】", fixes: [0: (2, "new one"), 2: (6, "new two")])
+        check("引文改写：只换指定的那几条，保留图表编号", rw == "甲【P2 \"new one\"】乙【P4·图1】丙【P6·表2 \"new two\"】", rw)
+        check("模型给不出能核对上的引句时，保持标红", withBad.contains("this sentence was never written") && MockLLM.seen.contains { MockLLM.userText($0).contains("<需要修正的出处>") })
+        MockLLM.reset()
+        MockLLM.repairFix = true
+        let fixRun = eng.runModule(m.id, "method")
+        await fixRun.wait()
+        MockLLM.repairFix = false
+        let fixedText = store.moduleResult(m.id, "method")?.text ?? ""
+        let fst = eng.pages(for: m.id)?.stats(CiteParser.extract(fixedText).cites)
+        check("引文自检：没核对到的引句对照原文修正后重新核验", fst?.missing == 0 && (fst?.exact ?? 0) >= 2 && !fixedText.contains("this sentence was never written") && fixRun.log.contains { $0.contains("修正了") }, "\(String(describing: fst)) \(fixRun.log)")
+        // 问答很长时只带最近 12 条，更早的只留问题
+        let savedChat = store.chat(m.id)
+        store.saveChat(m.id, (0..<10).flatMap { [ChatMsg(role: "user", content: "第\($0)个问题"), ChatMsg(role: "assistant", content: "第\($0)个回答")] })
+        MockLLM.reset()
+        await eng.chat(m.id, message: "接着问").wait()
+        let longChat = MockLLM.seen.last.map { ($0.body["messages"] as? [[String: Any]] ?? []).compactMap { $0["content"] as? String }.joined(separator: "\n") } ?? ""
+        check("问答很长时：最近 12 条带原文，更早的只留问过什么", longChat.contains("<更早的问答>") && longChat.contains("- 第0个问题") && longChat.contains("- 第3个问题") && !longChat.contains("第3个回答") && longChat.contains("第4个回答") && longChat.contains("第9个回答"))
+        store.saveChat(m.id, savedChat)
 
         // 逐点深挖
         let doc = "## 审稿人会怎么看\n\n- **站得住的**：\n  - 点积注意力实现简单【P4 \"dot-product attention is much faster\"】，\n    而且省空间\n  - 并行度高\n- **存疑的**：长序列的代价只做了理论讨论【P6】\n\n## 值不值得精读\n\n必读。"

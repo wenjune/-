@@ -65,6 +65,9 @@ struct HeaderView: View {
                     Menu(Field.name(d.meta.field ?? state.config.defaultField)) {
                         ForEach(Field.all) { f in Button(f.name + "：" + f.hint) { state.setField(pid, f.id) } }
                     }.menuStyle(.borderlessButton).fixedSize().font(.caption).help("学科版本：决定带读用哪一套提示词和评审标准")
+                    Menu("目的：" + Purpose.get(d.meta.purpose ?? state.config.purpose).name) {
+                        ForEach(Purpose.all) { p in Button(p.name) { state.setPurpose(pid, p.id) } }
+                    }.menuStyle(.borderlessButton).fixedSize().font(.caption).help("这次为什么读这篇论文。之后生成的分析和问答会按这个目的取舍内容；已经生成的不会变，需要的话重新生成")
                     if !d.meta.score.isEmpty { Chip(text: "评分 \(d.meta.score)") }
                     if !d.meta.venue.isEmpty { Chip(text: d.meta.venue) }
                     ForEach(d.meta.tags, id: \.self) { Chip(text: $0) }
