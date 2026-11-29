@@ -42,6 +42,13 @@ final class RegionOverlay: NSView {
 
 final class ReaderPDFView: PDFView {
     var onAction: ((String, String, Int) -> Void)?
+    /// 当前的批注工具（例如 "mark:highlight:yellow"）。选了工具后，松开鼠标时如果选中了文字就直接标注
+    var tool: String?
+
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        if let t = tool, let s = selectionInfo { onAction?(t, s.text, s.page) }
+    }
 
     var selectionInfo: (text: String, page: Int)? {
         guard let sel = currentSelection, let s = sel.string?.trimmingCharacters(in: .whitespacesAndNewlines), s.count > 1,
@@ -89,6 +96,7 @@ struct PDFKitView: NSViewRepresentable {
     var notes: [PDFNote] = []
     var onMark: (PDFNote, Bool) -> Void = { _, _ in }
     var onNoteClick: (String) -> Void = { _ in }
+    var tool: String? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -106,6 +114,7 @@ struct PDFKitView: NSViewRepresentable {
         let c = context.coordinator
         c.parent = self
         v.onAction = { [weak c] key, text, page in c?.action(key, text, page) }
+        v.tool = tool
         if c.url != url {
             c.url = url
             // 换论文时先放掉上一份文档，再加载新的
@@ -261,17 +270,20 @@ struct PDFPane: View {
     @State private var region: (data: Data, page: Int)?
     @State private var question = ""
     @State private var showNotes = false
+    /// 批注工具：nil 是普通选择
+    @State private var tool: String?
     @State private var editing: String?
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 TextField("在原文中查找", text: $find)
-                    .textFieldStyle(.roundedBorder).frame(maxWidth: 200)
+                    .textFieldStyle(.roundedBorder).frame(maxWidth: 150)
                     .onSubmit { findToken += 1 }
                 if found >= 0, !find.isEmpty { Text(found == 0 ? "没有找到" : "\(found) 处").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
-                Toggle(isOn: $showNotes) { Label("批注 \(state.detail?.notesList.count ?? 0)", systemImage: "highlighter") }
+                AnnotTools(tool: $tool)
+                Toggle(isOn: $showNotes) { Label("\(state.detail?.notesList.count ?? 0)", systemImage: "list.bullet.rectangle") }
                     .toggleStyle(.button).help("选中文字后右键可以高亮、下划线、删除线和写批注；这里列出所有批注，可以写内容、让 AI 总结")
                 Toggle(isOn: $state.regionMode) { Label("框选提问", systemImage: "rectangle.dashed") }
                     .toggleStyle(.button).help("在页面上拖出一块区域（图、表、公式），让模型讲解")
@@ -282,6 +294,7 @@ struct PDFPane: View {
             content
         }
         .sheet(isPresented: Binding(get: { region != nil }, set: { if !$0 { region = nil } })) { regionSheet }
+        .onExitCommand { tool = nil }
     }
 
     @ViewBuilder var content: some View {
@@ -295,7 +308,7 @@ struct PDFPane: View {
                            onAction: handle, onRegion: { data, page in region = (data, page); question = ""; state.regionMode = false },
                            onEdited: { state.store.updateMeta(pid) { $0.pdfEdited = true } }, onFound: { found = $0 },
                            notes: d.notesList, onMark: { n, edit in state.engine.addNote(pid, n); if edit { editing = n.id; showNotes = true } },
-                           onNoteClick: { id in editing = id; showNotes = true })
+                           onNoteClick: { id in editing = id; showNotes = true }, tool: tool)
                     .id(pid)
                 if showNotes { NotesDrawer(pid: pid, notes: d.notesList, editing: $editing) }
             } else if let run = state.engine.activeRun(pid, "pdf") {
@@ -441,5 +454,39 @@ struct NoteCard: View {
     func save() {
         let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if t != note.note { state.engine.updateNote(pid, note.id) { $0.note = t } }
+    }
+}
+
+
+/// 批注工具栏：点一个工具，然后在原文上选中文字，松开鼠标就标注好；再点一次工具回到普通选择
+struct AnnotTools: View {
+    @Binding var tool: String?
+    static let colors: [(String, Color)] = [("yellow", .yellow), ("green", .green), ("blue", .blue), ("pink", .pink), ("purple", .purple)]
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Self.colors, id: \.0) { name, c in
+                let key = "mark:highlight:\(name)"
+                Button { tool = tool == key ? nil : key } label: {
+                    Circle().fill(c.opacity(0.85)).frame(width: 13, height: 13)
+                        .overlay(Circle().strokeBorder(tool == key ? Color.primary : .clear, lineWidth: 2))
+                        .padding(3)
+                }.buttonStyle(.plain).help("高亮（\(name)）：选中后在原文上选文字")
+            }
+            Divider().frame(height: 14).padding(.horizontal, 2)
+            toolButton("mark:underline:blue", "underline", "下划线")
+            toolButton("mark:strike:red", "strikethrough", "删除线")
+            toolButton("mark:highlight:yellow:edit", "text.bubble", "高亮并写批注")
+        }
+        .padding(.horizontal, 4).padding(.vertical, 2)
+        .background(tool == nil ? Color.clear : Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    func toolButton(_ key: String, _ icon: String, _ help: String) -> some View {
+        Button { tool = tool == key ? nil : key } label: {
+            Image(systemName: icon).frame(width: 20, height: 18)
+                .foregroundStyle(tool == key ? Color.white : Color.primary)
+                .background(tool == key ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 4))
+        }.buttonStyle(.plain).help(help + "：选中后在原文上选文字")
     }
 }

@@ -65,6 +65,7 @@ struct SidebarView: View {
             List(selection: $state.selection) {
                 ForEach(state.visibleRows) { r in
                     RowView(row: r).tag(r.id).contextMenu { menu(for: r) }
+                        .simultaneousGesture(TapGesture(count: 2).onEnded { state.selection = [r.id]; state.open(r.id) })
                         .onDrag {
                             // 拖到左边的文件夹里：选中了几篇就一起拖
                             let ids = state.selection.contains(r.id) ? Array(state.selection) : [r.id]
@@ -113,6 +114,7 @@ struct SidebarView: View {
 
     @ViewBuilder func menu(for r: PaperRow) -> some View {
         let ids = state.selection.contains(r.id) ? Array(state.selection) : [r.id]
+        if ids.count > 1 { Button("在标签页中打开这 \(ids.count) 篇") { state.openMany(ids) } } else { Button("在新标签页中打开") { state.open(r.id) } }
         Menu("重要程度") {
             ForEach((1...5).reversed(), id: \.self) { i in Button(String(repeating: "●", count: i) + String(repeating: "○", count: 5 - i) + "  \(i)") { state.setImportance(ids, i) } }
             Button("清除") { for id in ids { state.store.updateMeta(id) { $0.importance = nil }; state.refreshRow(id) } }

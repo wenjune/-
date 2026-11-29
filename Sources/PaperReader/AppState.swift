@@ -543,6 +543,12 @@ final class AppState: ObservableObject {
         reloadDetail()
     }
 
+    /// 一次打开几篇：都放进标签页，显示第一篇
+    func openMany(_ ids: [String]) {
+        for id in ids.reversed() where !openTabs.contains(id) { openTabs.append(id) }
+        if let first = ids.first { selection = [first]; open(first) }
+    }
+
     func closeTab(_ pid: String) {
         guard let i = openTabs.firstIndex(of: pid) else { return }
         openTabs.remove(at: i)
