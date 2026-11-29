@@ -252,6 +252,17 @@ extension Checks {
             check("删除批注", wstore.annotations("p_wf").count == 1)
         }
 
+        section("API Key 存在本机配置文件")
+        do {
+            let su = dir.appendingPathComponent("cfg/secrets.json")
+            let fs = FileSecrets(url: su, migrateFromKeychain: false)
+            fs.setKey("sk-123", for: "p1")
+            fs.setKey("", for: "p2")
+            let again = FileSecrets(url: su, migrateFromKeychain: false)
+            let perm = (try? fm.attributesOfItem(atPath: su.path)[.posixPermissions] as? Int) ?? 0
+            check("保存后重新打开还能读到，空值不保存，文件只有本人可读写", again.key(for: "p1") == "sk-123" && !again.hasKey(for: "p2") && perm == 0o600, String(perm, radix: 8))
+        }
+
         section("更新")
         check("版本号比较", Updater.isNewer("0.1.10", than: "0.1.9") && Updater.isNewer("v0.2.0", than: "0.1.9") && !Updater.isNewer("0.1.0", than: "0.1.0") && Updater.isNewer("0.2.0", than: "0.2.0-beta.2")
               && Updater.isNewer("0.2.0-beta.10", than: "0.2.0-beta.9") && !Updater.isNewer("0.1.0", than: "0.1.1") && Updater.isNewer("1.0", than: "0.9.9"))

@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 @main
 struct PaperReaderApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
-    @StateObject private var state = AppState(secrets: ProcessInfo.processInfo.environment["PAPER_NO_KEYCHAIN"] == nil ? KeychainSecrets() : MemorySecrets())
+    @StateObject private var state = AppState(secrets: ProcessInfo.processInfo.environment["PAPER_NO_KEYCHAIN"] == nil ? FileSecrets() : MemorySecrets())
 
     var body: some Scene {
         Window("论文带读助手", id: "main") {

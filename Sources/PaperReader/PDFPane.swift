@@ -72,12 +72,21 @@ final class ReaderPDFView: PDFView {
         bar?.close()
         // 不在窗口里（例如界面自检的离屏渲染）时不能弹出，否则会抛异常
         guard window != nil, let s = selectionInfo, let sel = currentSelection, let page = sel.pages.first else { return }
-        // 弹在松开鼠标的位置上方，紧挨着选中的那一行；选区算出来的矩形在多行、缩放时不可靠
-        _ = sel; _ = page
+        // 弹在选中文字的正上方（上面放不下时系统会自动放到下方）：用选区第一行的位置，横向居中在整段选区上
         guard let w = window else { return }
-        let p = convert(w.mouseLocationOutsideOfEventStream, from: nil)
-        var r = CGRect(x: p.x - 1, y: p.y + 8, width: 2, height: 2)
-        if !visibleRect.contains(r.origin) { r.origin = CGPoint(x: visibleRect.midX, y: visibleRect.maxY - 40) }
+        let mouse = convert(w.mouseLocationOutsideOfEventStream, from: nil)
+        let lines = sel.selectionsByLine().filter { $0.pages.first == page }
+        let first = lines.first.map { convert($0.bounds(for: page), from: page) }
+        let whole = convert(sel.bounds(for: page), from: page)
+        var r: CGRect
+        if let f = first, abs(f.midY - mouse.y) < whole.height + 80 {
+            r = CGRect(x: whole.midX - 1, y: f.minY, width: 2, height: f.height)
+        } else {
+            // 算出来的位置和鼠标对不上（例如页面正在滚动）时，退回到鼠标所在的位置
+            r = CGRect(x: mouse.x - 1, y: mouse.y + 6, width: 2, height: 2)
+        }
+        r = r.intersection(visibleRect.insetBy(dx: 4, dy: 4))
+        if r.isNull || r.isEmpty { r = CGRect(x: mouse.x - 1, y: mouse.y, width: 2, height: 2) }
         let pop = NSPopover()
         pop.behavior = .transient
         pop.animates = false

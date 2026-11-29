@@ -70,10 +70,70 @@ public final class KeychainSecrets: SecretStore {
 
     public func hasKey(for id: String) -> Bool { !key(for: id).isEmpty }
 
+    /// 读出全部 Key（搬到配置文件时用）
+    public func all() -> [String: String] {
+        lock.lock(); defer { lock.unlock() }
+        return load()
+    }
+
     /// 删除整个条目（自测清理用）
     public func wipe() {
         lock.lock(); defer { lock.unlock() }
         SecItemDelete(query as CFDictionary)
         cache = nil
     }
+}
+
+/// 把 API Key 存在本机的配置文件里（~/Library/Application Support/com.wenjune.paperreader/secrets.json，只有当前用户可读写）。
+/// 和钥匙串相比，更新 App 后不用再确认访问权限；这个文件不在资料库里，不会被同步到云端。
+/// 第一次使用时，如果钥匙串里有以前存的 Key，读出来搬到文件里（只会问一次权限），之后不再访问钥匙串。
+public final class FileSecrets: SecretStore {
+    public let url: URL
+    private var cache: [String: String]?
+    private let lock = NSLock()
+
+    public static var defaultURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        return base.appendingPathComponent("com.wenjune.paperreader/secrets.json")
+    }
+
+    public init(url: URL = FileSecrets.defaultURL, migrateFromKeychain: Bool = true) {
+        self.url = url
+        if migrateFromKeychain, !FileManager.default.fileExists(atPath: url.path) {
+            let old = KeychainSecrets()
+            let keys = old.all()
+            if !keys.isEmpty { save(keys) }
+        }
+    }
+
+    private func load() -> [String: String] {
+        if let cache { return cache }
+        let d = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        cache = d
+        return d
+    }
+
+    private func save(_ dict: [String: String]) {
+        cache = dict
+        let fm = FileManager.default
+        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard let data = try? JSONEncoder().encode(dict) else { return }
+        try? data.write(to: url, options: .atomic)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    public func key(for id: String) -> String {
+        lock.lock(); defer { lock.unlock() }
+        return load()[id] ?? ""
+    }
+
+    public func setKey(_ key: String, for id: String) {
+        lock.lock(); defer { lock.unlock() }
+        var d = load()
+        d[id] = key.isEmpty ? nil : key
+        save(d)
+    }
+
+    public func hasKey(for id: String) -> Bool { !key(for: id).isEmpty }
 }

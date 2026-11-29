@@ -7,7 +7,7 @@ extension Checks {
     @MainActor
     static func live(_ mid: String, paper: String = "") async {
         let store = Store()
-        let eng = Engine(store: store, secrets: KeychainSecrets())
+        let eng = Engine(store: store, secrets: FileSecrets())
         let lib = store.library()
         guard let pid = lib.order.first(where: { store.hasText($0) && (paper.isEmpty || $0.contains(paper)) }), let m = lib.papers[pid] else { print("资料库里没有带全文的论文"); return }
         let rc = eng.config.role(eng.modules().first { $0.id == mid }?.role ?? "strong")
@@ -27,7 +27,7 @@ extension Checks {
     @MainActor
     static func liveAsk(_ args: [String]) async {
         let store = Store()
-        let eng = Engine(store: store, secrets: KeychainSecrets())
+        let eng = Engine(store: store, secrets: FileSecrets())
         guard let pid = store.library().order.first(where: { store.hasText($0) }), args.count >= 2 else { print("用法：--ask 正在看的部分 问题…"); return }
         let saved = store.chat(pid)
         defer { store.saveChat(pid, saved) }
@@ -46,7 +46,7 @@ extension Checks {
     @MainActor
     static func liveQuota() async {
         let store = Store()
-        let cfg = store.loadConfig(), secrets = KeychainSecrets()
+        let cfg = store.loadConfig(), secrets = FileSecrets()
         let f = DateFormatter()
         f.dateFormat = "M 月 d 日 HH:mm"
         for p in cfg.providers where p.isMiniMax {
@@ -64,7 +64,7 @@ extension Checks {
     @MainActor
     static func liveDig(_ mid: String, _ shown: String) async {
         let store = Store()
-        let eng = Engine(store: store, secrets: KeychainSecrets())
+        let eng = Engine(store: store, secrets: FileSecrets())
         guard let pid = store.library().order.first(where: { store.hasText($0) }), let before = store.moduleResult(pid, mid) else { print("没有这一节的分析"); return }
         guard let t = Dig.find(before.text, shown: shown) else { print("没有定位到这一条"); return }
         print("定位到第 \(t.line + 1) 行：\(t.text.prefix(80))…")
@@ -84,7 +84,7 @@ extension Checks {
     @MainActor
     static func liveFind(_ requirement: String) async {
         let store = Store()
-        let eng = Engine(store: store, secrets: KeychainSecrets())
+        let eng = Engine(store: store, secrets: FileSecrets())
         var plan = FindPlan(), items: [FeedItem] = []
         let t0 = Date()
         let run = eng.find(requirement, onPlan: { plan = $0 }, onItems: { items = $0 })
@@ -106,7 +106,7 @@ extension Checks {
         let store = Store()
         var cfg = store.loadConfig()
         if useKeys {
-            let secrets = KeychainSecrets(), client = LLMClient()
+            let secrets = FileSecrets(), client = LLMClient()
             for p in cfg.providers {
                 do {
                     let info = try await client.modelInfo(p, apiKey: secrets.key(for: p.id))
@@ -129,7 +129,7 @@ extension Checks {
         let cfg = Store().loadConfig()
         let r = cfg.role(role)
         guard let p = cfg.provider(r.provider) else { print("没有配置 \(role)"); return }
-        let key = KeychainSecrets().key(for: p.id), client = LLMClient()
+        let key = FileSecrets().key(for: p.id), client = LLMClient()
         for e in ["none", "low", "medium", "high", "xhigh", "max"] {
             var req = LLMRequest(provider: p, apiKey: key, model: r.model, messages: [LLMMessage(role: "user", text: "1+1=? 只回答数字")], temperature: nil, maxTokens: 2048, effort: e)
             req.maxRetries = 0
@@ -152,7 +152,7 @@ extension Checks {
         ("4817" as NSString).draw(at: NSPoint(x: 40, y: 30), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 56), .foregroundColor: NSColor.black])
         img.unlockFocus()
         guard let tiff = img.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return }
-        let secrets = KeychainSecrets(), client = LLMClient()
+        let secrets = FileSecrets(), client = LLMClient()
         var seen = Set<String>()
         for k in ["strong", "chat"] {
             let r = cfg.role(k)
@@ -171,7 +171,7 @@ extension Checks {
     @MainActor
     static func liveSync() async {
         let store = Store()
-        let eng = Engine(store: store, secrets: KeychainSecrets())
+        let eng = Engine(store: store, secrets: FileSecrets())
         print("资料库：\(store.root.path)\n云存储：\(eng.archiveBackend()?.summary ?? "未设置")　自动同步：\(eng.config.cloudSync)　本地上限：\(eng.config.pdfCapMB) MB")
         let t0 = Date()
         let r = await eng.syncAll()

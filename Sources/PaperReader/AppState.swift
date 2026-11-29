@@ -106,7 +106,7 @@ final class AppState: ObservableObject {
 
     static let extraTabs = [("reviews", "真实审稿"), ("notes", "笔记")]
 
-    init(store: Store = .shared, secrets: SecretStore = KeychainSecrets()) {
+    init(store: Store = .shared, secrets: SecretStore = FileSecrets()) {
         self.store = store
         self.secrets = secrets
         engine = Engine(store: store, secrets: secrets)

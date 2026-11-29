@@ -378,7 +378,7 @@ struct StorageSettings: View {
             }
             Section("本地资料库位置") {
                 Text(state.store.root.path).font(.caption).textSelection(.enabled).foregroundStyle(.secondary)
-                Text("本地缓存和基础设置（config.json）都放在这里。每篇论文一个文件夹（标题 [编号]），里面是 paper.pdf、notes.md、analysis/各模块.md、chat.json 等普通文件。API Key 和云存储密码在系统钥匙串里，不在这个文件夹。").font(.caption).foregroundStyle(.secondary)
+                Text("本地缓存和基础设置（config.json）都放在这里。每篇论文一个文件夹（标题 [编号]），里面是 paper.pdf、notes.md、analysis/各模块.md、chat.json 等普通文件。API Key 和云存储密码存在本机的 ~/Library/Application Support/com.wenjune.paperreader/secrets.json（只有你的账户能读），不在这个文件夹，也不会同步到云端。").font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Button("在访达中显示") { NSWorkspace.shared.open(state.store.root) }
                     Button("移到别的位置…") { moveLibrary() }
