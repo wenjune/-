@@ -45,9 +45,28 @@ final class ReaderPDFView: PDFView {
     /// 当前的批注工具（例如 "mark:highlight:yellow"）。选了工具后，松开鼠标时如果选中了文字就直接标注
     var tool: String?
 
-    override func mouseUp(with event: NSEvent) {
-        super.mouseUp(with: event)
+    /// 点到自己的批注时回调批注 id
+    var onNoteHit: ((String) -> Void)?
+    var isOwnNote: ((PDFAnnotation) -> Bool)?
+
+    // PDFView 在 mouseDown 里自己跟踪拖选，一直到松开鼠标才返回，子类收不到 mouseUp。
+    // 所以在 super.mouseDown 返回之后（也就是松开鼠标时）检查有没有选中文字，有就按当前工具标注。
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if tool == nil, event.clickCount == 1, let page = page(for: p, nearest: false) {
+            let pt = convert(p, to: page)
+            if let a = page.annotations.first(where: { $0.bounds.insetBy(dx: -1, dy: -2).contains(pt) && (isOwnNote?($0) ?? false) }), let id = a.userName {
+                onNoteHit?(id)
+                return
+            }
+        }
+        super.mouseDown(with: event)
         if let t = tool, let s = selectionInfo { onAction?(t, s.text, s.page) }
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if tool != nil { addCursorRect(bounds, cursor: .iBeam) }
     }
 
     var selectionInfo: (text: String, page: Int)? {
@@ -114,7 +133,9 @@ struct PDFKitView: NSViewRepresentable {
         let c = context.coordinator
         c.parent = self
         v.onAction = { [weak c] key, text, page in c?.action(key, text, page) }
-        v.tool = tool
+        v.onNoteHit = { [weak c] id in c?.parent?.onNoteClick(id) }
+        v.isOwnNote = { [weak c] a in c?.added.contains(a) ?? false }
+        if v.tool != tool { v.tool = tool; v.window?.invalidateCursorRects(for: v) }
         if c.url != url {
             c.url = url
             // 换论文时先放掉上一份文档，再加载新的
@@ -123,6 +144,14 @@ struct PDFKitView: NSViewRepresentable {
             c.added = []
             c.renderNotes()
             c.observe()
+            // 界面自检：模拟"选了高亮工具后拖选一段文字再松开"
+            if let t = ProcessInfo.processInfo.environment["PAPER_TEST_ANNOT"] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak v] in
+                    guard let v, let page = v.document?.page(at: 0), let sel = page.selection(for: NSRange(location: 0, length: 60)) else { return }
+                    v.setCurrentSelection(sel, animate: false)
+                    if let s = v.selectionInfo { v.onAction?(t, s.text, s.page) }
+                }
+            }
             c.lastTarget = nil
             c.matches = []
         }
@@ -169,7 +198,6 @@ struct PDFKitView: NSViewRepresentable {
                     let a = PDFAnnotation(bounds: CGRect(x: r[0], y: r[1], width: r[2], height: r[3]), forType: type, withProperties: nil)
                     a.color = Self.color(n.color).withAlphaComponent(n.kind == "highlight" ? 0.45 : 0.9)
                     a.userName = n.id
-                    a.contents = n.note.isEmpty ? nil : n.note
                     page.addAnnotation(a)
                     added.append(a)
                 }
@@ -291,6 +319,14 @@ struct PDFPane: View {
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             Divider()
+            if tool != nil {
+                HStack(spacing: 6) {
+                    Image(systemName: "highlighter")
+                    Text(tool?.hasSuffix(":edit") == true ? "拖选文字即可高亮，松开后在下方写批注" : "拖选文字即可标注，可以连续标").font(.caption)
+                    Spacer()
+                    Button("完成（Esc）") { tool = nil }.controlSize(.small)
+                }.padding(.horizontal, 10).padding(.vertical, 4).background(Color.accentColor.opacity(0.12))
+            }
             content
         }
         .sheet(isPresented: Binding(get: { region != nil }, set: { if !$0 { region = nil } })) { regionSheet }
