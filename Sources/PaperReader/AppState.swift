@@ -62,7 +62,7 @@ final class AppState: ObservableObject {
     @Published var currentID: String?
     @Published var detail: PaperDetail?
     @Published var tab = "profile"
-    @Published var showPDF = false
+    @Published var showPDF = true
     @Published var citeTarget: CiteTarget?
     @Published var search = ""
     @Published var statusFilter = ""

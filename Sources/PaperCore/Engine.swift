@@ -312,7 +312,8 @@ public final class Engine: ObservableObject {
         var parts = ["<论文信息>\n\(Engine.metaBlock(meta))\n</论文信息>", "<论文全文>\n\(paper)\n</论文全文>"]
         if withDeps {
             let all = Dictionary(uniqueKeysWithValues: modules(for: pid).map { ($0.id, $0) })
-            let deps = m.deps.compactMap { d -> String? in
+            let depIDs = (m.id == "brief" || m.deps.contains("brief") ? [] : ["brief"]) + m.deps
+            let deps = depIDs.compactMap { d -> String? in
                 guard let r = store.moduleResult(pid, d) else { return nil }
                 return "### 【\(all[d]?.title ?? d)】\n\(r.text.prefix(14000))"
             }
@@ -460,9 +461,39 @@ public final class Engine: ObservableObject {
         }
         let ctx = try context(pid, m)
         if ctx.truncated { run.addLog("全文超过字符预算，已按本模块关注的章节截取") }
-        let user = (ctx.parts + [taskPrompt(m, title: title)]).joined(separator: "\n\n")
-        let c = try await callStrippingImages(run, role: role, messages: [LLMMessage(role: "system", text: prompts.text("_system.md", field(pid))),
-                                                                         LLMMessage(role: "user", text: user, images: ctx.images)])
+        let system = prompts.text("_system.md", field(pid))
+        let base = ctx.parts.joined(separator: "\n\n")
+        let rule = "\n\n写作要求：精炼，只写有信息量的判断，不要复述速读里已经说过的内容，不要铺垫和总结套话。每一节控制在 5 条或 200 字以内，表格不超过 6 行。"
+        let groups = Engine.sectionGroups(m.body, per: 2)
+        var user = base + "\n\n" + taskPrompt(m, title: title) + (m.id == "brief" ? "" : rule)
+        var c: Call
+        if groups.count <= 1 {
+            c = try await callStrippingImages(run, role: role, messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user, images: ctx.images)])
+        } else {
+            // 分几次写：每次只写两节，前面写好的部分作为上文带上。这样单次输出很短，不会撞到长度上限。
+            var done = "", last: Call?, usageAll = Usage()
+            run.total = groups.count
+            for (i, g) in groups.enumerated() {
+                try Task.checkCancellation()
+                user = base + "\n\n" + taskPrompt(m, body: g.intro + "\n\n本次只写下面这几节，标题保持原样，写完就停，不要写其他节：\n\n" + g.body, title: title) + rule
+                var msgs = [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user, images: i == 0 ? ctx.images : [])]
+                if !done.isEmpty { msgs[1].text += "\n\n<已经写好的部分（不要重复）>\n\(done.suffix(6000))\n</已经写好的部分>" }
+                let head = done
+                let part = try await callStrippingImages(run, role: role, messages: msgs.map { $0 })
+                _ = head
+                done += (done.isEmpty ? "" : "\n\n") + part.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                usageAll = Usage(input: usageAll.input + part.result.usage.input, output: usageAll.output + part.result.usage.output)
+                run.done = i + 1
+                run.resetLive()
+                run.replaceLive(done + "\n\n")
+                last = part
+            }
+            guard var l = last else { throw LLMError.empty }
+            l.result.text = done
+            l.result.usage = usageAll
+            l.result.cut = false
+            c = l
+        }
         try Task.checkCancellation()
         var text = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         // 正文为空但有思考内容：输出额度被思考过程用完了
@@ -500,6 +531,15 @@ public final class Engine: ObservableObject {
         meta.think = String(c.result.thinking.suffix(20000))
         store.saveModule(pid, m.id, text: text, meta: meta)
         if m.id == "overview" || m.id == "brief" { saveSummary(pid, text) }
+    }
+
+    /// 把模块提示词按二级标题分组：标题之前的说明作为每次调用的共同前言
+    nonisolated static func sectionGroups(_ body: String, per: Int) -> [(intro: String, body: String)] {
+        let parts = ("\n" + body).components(separatedBy: "\n## ")
+        guard parts.count > per + 1 else { return [(body, "")] }
+        let intro = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+        let secs = parts.dropFirst().map { "## " + $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return stride(from: 0, to: secs.count, by: per).map { (intro, secs[$0..<min($0 + per, secs.count)].joined(separator: "\n\n")) }
     }
 
     /// 从"速览"里摘出一句话总结，显示在论文列表里

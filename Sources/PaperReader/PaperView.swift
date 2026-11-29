@@ -180,6 +180,8 @@ struct ModuleTab: View {
                     empty(pid, d, m)
                 }
                 Divider()
+                QuickAsk(pid: pid, context: m.title)
+                Divider()
                 footer(d, m, hasResult: d.results[m.id] != nil, running: run != nil)
             }
         }
@@ -431,5 +433,52 @@ struct ReviewsTab: View {
                 }
             }.padding(.horizontal, 20).padding(.vertical, 10)
         }
+    }
+}
+
+
+/// 分析栏下面的短问答：就着正在看的内容随手问一句，回答显示在输入框上方；完整记录在「问答」里
+struct QuickAsk: View {
+    @EnvironmentObject var state: AppState
+    var pid: String
+    var context: String
+    @State private var input = ""
+    @State private var showAnswer = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let run = state.engine.activeRun(pid, "chat") {
+                QuickAnswer(run: run)
+            } else if showAnswer, let last = state.detail?.chat.last, last.role == "assistant" {
+                HStack(alignment: .top) {
+                    MarkdownView(source: .doc(last.content, streaming: false), pages: state.pages, identity: "quick/\(last.id)", onCite: state.jump).frame(maxHeight: 190)
+                    Button { showAnswer = false } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless).foregroundStyle(.secondary)
+                }.background(Color.accentColor.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            }
+            HStack {
+                Image(systemName: "bubble.left.and.text.bubble.right").foregroundStyle(.secondary)
+                TextField(state.quote.isEmpty ? "就这篇论文随手问一句…" : "针对选中的文字提问…", text: $input).textFieldStyle(.plain).onSubmit(send)
+                if !input.isEmpty { Button("发送", action: send).controlSize(.small) }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
+        }.padding(.horizontal, 20).padding(.vertical, 8)
+    }
+
+    func send() {
+        let t = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        state.sendChat("（我正在看「\(context)」这一部分）" + t)
+        input = ""
+        showAnswer = true
+    }
+}
+
+struct QuickAnswer: View {
+    @EnvironmentObject var state: AppState
+    @ObservedObject var run: LiveRun
+    var body: some View {
+        MarkdownView(source: .doc(run.text.isEmpty ? "思考中…" : run.text, streaming: true), pages: state.pages, identity: "quick/live", onCite: state.jump)
+            .frame(maxHeight: 190).background(Color.accentColor.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
     }
 }
