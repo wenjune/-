@@ -415,7 +415,7 @@ struct StorageSettings: View {
                     }.help(it.path)
                 }
                 HStack {
-                    Text("论文、分析和 PDF 都在上面的资料库位置，不占系统盘。"清理缓存"只清网络缓存和临时文件，不会动资料库和设置；每次更新后第一次启动会先把设置、论文列表和 API Key 各备份一份（资料库的 .backups 文件夹）。").font(.caption).foregroundStyle(.secondary)
+                    Text("论文、分析和 PDF 都在上面的资料库位置，不占系统盘。「清理缓存」只清网络缓存和临时文件，不会动资料库和设置；每次更新后第一次启动会先把设置、论文列表和 API Key 各备份一份（资料库的 .backups 文件夹）。").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("清理缓存") { Housekeeping.cleanCaches(tempAge: 0); Task { await loadFootprint() } }.controlSize(.small)
                 }
