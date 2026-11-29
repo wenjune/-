@@ -560,6 +560,19 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// 选了一段文字准备追问时，AI 想的几个追问
+    @Published var suggestions: [String] = []
+
+    func refreshSuggestions() {
+        suggestions = []
+        guard let pid = currentID, !quote.isEmpty, config.isConfigured else { return }
+        let q = quote
+        let recent = (detail?.chat ?? []).filter { $0.role == "user" }.map(\.text)
+        engine.suggestQuestions(pid, quote: q, focus: viewingModule?.title ?? "", recent: recent) { [weak self] list in
+            if self?.quote == q { self?.suggestions = list }
+        }
+    }
+
     // MARK: 文件夹和标签
 
     func newCollection(_ name: String, adding ids: [String] = []) {

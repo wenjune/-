@@ -100,6 +100,7 @@ public final class FileSecrets: SecretStore {
 
     public init(url: URL = FileSecrets.defaultURL, migrateFromKeychain: Bool = true) {
         self.url = url
+        self.allowKeychain = migrateFromKeychain
         if migrateFromKeychain, !FileManager.default.fileExists(atPath: url.path) {
             let old = KeychainSecrets()
             let keys = old.all()
@@ -123,9 +124,23 @@ public final class FileSecrets: SecretStore {
         try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
+    private var triedKeychain = false
+    private let allowKeychain: Bool
+
     public func key(for id: String) -> String {
         lock.lock(); defer { lock.unlock() }
-        return load()[id] ?? ""
+        if let k = load()[id], !k.isEmpty { return k }
+        // 文件里没有：可能是第一次搬迁时钥匙串没给权限。每次启动最多再去钥匙串找一次，找到的补进文件
+        if allowKeychain, !triedKeychain {
+            triedKeychain = true
+            let old = KeychainSecrets().all()
+            var d = load()
+            var changed = false
+            for (k, v) in old where (d[k] ?? "").isEmpty && !v.isEmpty { d[k] = v; changed = true }
+            if changed { save(d) }
+            return d[id] ?? ""
+        }
+        return ""
     }
 
     public func setKey(_ key: String, for id: String) {

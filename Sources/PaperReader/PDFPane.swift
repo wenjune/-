@@ -60,6 +60,7 @@ final class ReaderPDFView: PDFView {
                 return
             }
         }
+        downPoint = p
         super.mouseDown(with: event)
         if let t = tool, let s = selectionInfo { onAction?(t, s.text, s.page); return }
         // 没选工具时：选中文字后在旁边弹出常用操作（像 Zotero 那样）
@@ -67,26 +68,22 @@ final class ReaderPDFView: PDFView {
     }
 
     private var bar: NSPopover?
+    private var downPoint: CGPoint = .zero
 
     func showSelectionBar() {
         bar?.close()
         // 不在窗口里（例如界面自检的离屏渲染）时不能弹出，否则会抛异常
         guard window != nil, let s = selectionInfo, let sel = currentSelection, let page = sel.pages.first else { return }
-        // 弹在选中文字的正上方（上面放不下时系统会自动放到下方）：用选区第一行的位置，横向居中在整段选区上
+        // 位置只用鼠标来定：系统把选区换算到视图坐标的结果在 SwiftUI 里会偏（偏到页面上方），不可靠。
+        // 鼠标松开的地方就是选区的一端：往下拖选时弹在松开处的下方，往上拖选时弹在上方，这样不会挡住选中的文字。
         guard let w = window else { return }
-        let mouse = convert(w.mouseLocationOutsideOfEventStream, from: nil)
-        let lines = sel.selectionsByLine().filter { $0.pages.first == page }
-        let first = lines.first.map { convert($0.bounds(for: page), from: page) }
-        let whole = convert(sel.bounds(for: page), from: page)
-        var r: CGRect
-        if let f = first, abs(f.midY - mouse.y) < whole.height + 80 {
-            r = CGRect(x: whole.midX - 1, y: f.minY, width: 2, height: f.height)
-        } else {
-            // 算出来的位置和鼠标对不上（例如页面正在滚动）时，退回到鼠标所在的位置
-            r = CGRect(x: mouse.x - 1, y: mouse.y + 6, width: 2, height: 2)
-        }
-        r = r.intersection(visibleRect.insetBy(dx: 4, dy: 4))
-        if r.isNull || r.isEmpty { r = CGRect(x: mouse.x - 1, y: mouse.y, width: 2, height: 2) }
+        _ = sel; _ = page
+        let up = convert(w.mouseLocationOutsideOfEventStream, from: nil)
+        let downward = up.y <= downPoint.y + 2
+        let line: CGFloat = 12 * scaleFactor
+        var r = CGRect(x: up.x - 1, y: downward ? up.y - line : up.y + line, width: 2, height: 2)
+        if !visibleRect.insetBy(dx: 2, dy: 2).contains(r.origin) { r.origin = up }
+        let edge: NSRectEdge = downward ? .minY : .maxY
         let pop = NSPopover()
         pop.behavior = .transient
         pop.animates = false
@@ -94,7 +91,7 @@ final class ReaderPDFView: PDFView {
             pop?.close()
             self?.onAction?(key, s.text, s.page)
         })
-        pop.show(relativeTo: r, of: self, preferredEdge: isFlipped ? .minY : .maxY)
+        pop.show(relativeTo: r, of: self, preferredEdge: edge)
         bar = pop
     }
 

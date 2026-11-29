@@ -58,3 +58,27 @@ extension Engine {
         }
     }
 }
+
+extension Engine {
+    /// 选了一段文字准备追问时，结合这段文字、正在看的那一步、之前问过的问题，想几个值得问的追问（研究者可以直接用或改）
+    @discardableResult
+    public func suggestQuestions(_ pid: String, quote: String, focus: String, recent: [String], onDone: @escaping @MainActor ([String]) -> Void) -> LiveRun {
+        start(kind: "suggest", pid: pid, title: "想几个追问", key: "\(pid):suggest") { [unowned self] run in
+            let summary = self.store.readString(pid, "summary.txt")
+            let user = "论文：\(self.store.meta(pid)?.title ?? "")" + (summary.isEmpty ? "" : "\n论文概要：\(summary.prefix(300))")
+                + (focus.isEmpty ? "" : "\n研究者正在看：\(focus)") + (self.config.focus.isEmpty ? "" : "\n研究者的方向：\(self.config.focus)")
+                + (recent.isEmpty ? "" : "\n研究者之前问过：\n" + recent.suffix(4).map { "- " + $0.prefix(80) }.joined(separator: "\n"))
+                + "\n\n研究者选中的这段：\n> \(quote.prefix(1200))\n\n" + self.prompts.text("_suggest.md")
+            let c = try await self.call(run, role: "fast", messages: [LLMMessage(role: "user", text: user)])
+            onDone(Engine.parseSuggestions(c.result.text))
+        }
+    }
+
+    public nonisolated static func parseSuggestions(_ text: String) -> [String] {
+        text.components(separatedBy: "\n").map { l in
+            var t = l.trimmingCharacters(in: .whitespaces)
+            while let f = t.first, "-*•·0123456789.、)） ".contains(f) { t.removeFirst() }
+            return t.trimmingCharacters(in: CharacterSet(charactersIn: " \"“”"))
+        }.filter { $0.count >= 4 && $0.count <= 60 }.prefix(4).map { $0 }
+    }
+}

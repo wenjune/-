@@ -132,6 +132,7 @@ public enum LLMError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case let .config(m): return m
+        case let .http(code, m) where code == 401 || code == 403: return "API Key 无效或没有填写（HTTP \(code)）。请在设置 → 模型里重新粘贴 Key。服务商原话：\(m.prefix(120))"
         case let .http(code, m): return "HTTP \(code)：\(m)"
         case let .network(m): return "网络错误：\(m)"
         case .empty: return "模型返回了空内容（可能是输出长度不够，可在设置里调大 max_tokens）"

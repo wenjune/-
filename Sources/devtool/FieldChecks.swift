@@ -252,6 +252,8 @@ extension Checks {
             check("删除批注", wstore.annotations("p_wf").count == 1)
         }
 
+        check("追问建议：去掉编号和引号，只留合适长度的，最多 4 条", Engine.parseSuggestions("1. 这里的“规训”具体指什么？\n- 样本只有 10 位博主，结论能推广吗？\n好\n3）如果换到小红书，这个机制还成立吗？\n4. 第四个问题是什么呢？\n5. 第五个问题是什么呢？") == ["这里的“规训”具体指什么？", "样本只有 10 位博主，结论能推广吗？", "如果换到小红书，这个机制还成立吗？", "第四个问题是什么呢？"])
+
         section("API Key 存在本机配置文件")
         do {
             let su = dir.appendingPathComponent("cfg/secrets.json")

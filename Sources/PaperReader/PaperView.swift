@@ -569,6 +569,26 @@ struct ChatDock: View {
                     Spacer()
                     Button { state.quote = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless).foregroundStyle(.secondary)
                 }.padding(7).background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                // AI 想的追问：点一下放进输入框，可以改了再发
+                if let pid = state.currentID {
+                    HStack(spacing: 6) {
+                        Image(systemName: "lightbulb").font(.caption).foregroundStyle(.orange)
+                        if state.suggestions.isEmpty, state.engine.activeRun(pid, "suggest") != nil {
+                            ProgressView().controlSize(.mini); Text("正在想几个值得问的问题…").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    if !state.suggestions.isEmpty {
+                        FlowLayout(spacing: 5) {
+                            ForEach(state.suggestions, id: \.self) { q in
+                                Button { state.chatDraft = q; focused = true } label: {
+                                    Text(q).font(.caption).multilineTextAlignment(.leading).padding(.horizontal, 8).padding(.vertical, 4)
+                                        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                                }.buttonStyle(.plain).help("放进输入框，可以改了再发")
+                            }
+                        }
+                    }
+                }
             }
             HStack(alignment: .bottom, spacing: 8) {
                 Menu {
@@ -589,6 +609,7 @@ struct ChatDock: View {
             .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 11))
             .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(focused ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.1)))
         }.padding(.horizontal, 14).padding(.bottom, 10)
+        .onChange(of: state.quote) { _, q in if !q.isEmpty { state.refreshSuggestions() } else { state.suggestions = [] } }
     }
 
     func placeholder(_ d: PaperDetail) -> String {
