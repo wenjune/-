@@ -46,7 +46,12 @@ struct SidebarView: View {
                         Text("全部标签").tag("")
                         ForEach(state.allTags, id: \.self) { Text($0).tag($0) }
                     }
+                    Picker("重要程度", selection: $state.importanceFilter) {
+                        Text("全部").tag(0)
+                        ForEach([5, 4, 3, 2], id: \.self) { Text("\($0) 分及以上").tag($0) }
+                    }
                     Picker("排序", selection: $state.sortKey) {
+                        Text("重要程度").tag("importance")
                         Text("导入顺序").tag("added")
                         Text("标题").tag("title")
                         Text("评分").tag("score")
@@ -108,6 +113,10 @@ struct SidebarView: View {
 
     @ViewBuilder func menu(for r: PaperRow) -> some View {
         let ids = state.selection.contains(r.id) ? Array(state.selection) : [r.id]
+        Menu("重要程度") {
+            ForEach((1...5).reversed(), id: \.self) { i in Button(String(repeating: "●", count: i) + String(repeating: "○", count: 5 - i) + "  \(i)") { state.setImportance(ids, i) } }
+            Button("清除") { for id in ids { state.store.updateMeta(id) { $0.importance = nil }; state.refreshRow(id) } }
+        }
         Button("打标签…（⌘T）") { state.openTags(ids) }
         Menu("放进文件夹") {
             ForEach(state.collections) { c in
@@ -177,8 +186,32 @@ struct SidebarView: View {
     }
 }
 
+/// 重要程度：五个小圆点。悬停时出现，点第几个就是几分，再点同一个清除
+struct ImportanceDots: View {
+    var level: Int
+    var editable: Bool
+    var size: CGFloat = 8
+    var onSet: (Int) -> Void = { _ in }
+    static func color(_ l: Int) -> Color { [Color.gray, .gray, .teal, .blue, .orange, .red][min(max(l, 0), 5)] }
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(1...5, id: \.self) { i in
+                Circle()
+                    .fill(i <= level ? Self.color(level) : Color.secondary.opacity(editable ? 0.25 : 0))
+                    .frame(width: size, height: size)
+                    .contentShape(Rectangle().inset(by: -3))
+                    .onTapGesture { if editable { onSet(i) } }
+                    .help(editable ? "重要程度 \(i)" : "")
+            }
+        }
+    }
+}
+
 struct RowView: View {
+    @EnvironmentObject var state: AppState
     var row: PaperRow
+    @State private var hover = false
 
     var color: Color {
         switch row.state {
@@ -194,8 +227,16 @@ struct RowView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(row.meta.title).font(.callout).lineLimit(2)
-            if !row.summary.isEmpty { Text(row.summary).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(row.meta.title).font(.callout).lineLimit(2)
+                Spacer(minLength: 0)
+                // 有分数时一直显示；没有分数时悬停才出现，点一下就打分
+                if hover || (row.meta.importance ?? 0) > 0 {
+                    let ids = state.selection.contains(row.id) && state.selection.count > 1 ? Array(state.selection) : [row.id]
+                    ImportanceDots(level: row.meta.importance ?? 0, editable: hover, size: 7) { state.setImportance(ids, $0) }
+                }
+            }
+            if !row.summary.isEmpty { Text(row.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
             HStack(spacing: 5) {
                 Circle().fill(color).frame(width: 7, height: 7)
                 Text(PaperRow.stateText[row.state] ?? "").font(.caption2).foregroundStyle(.secondary)
@@ -207,7 +248,8 @@ struct RowView: View {
             }
         }
         .padding(.vertical, 2)
-        .help(row.summary.isEmpty ? row.meta.title : "\(row.meta.title)\n\(row.summary)")
+        .onHover { hover = $0 }
+        .help(row.summary.isEmpty ? row.meta.title : "\(row.meta.title)\n\n\(row.summary.prefix(200))")
     }
 }
 

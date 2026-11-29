@@ -28,6 +28,7 @@ struct PaperReaderApp: App {
                 Button("导入论文…") { state.sheet = .importer }.keyboardShortcut("i")
                 Button("全库搜索…") { state.sheet = .search }.keyboardShortcut("f", modifiers: [.command, .shift])
                 Button("打标签…") { state.openTags() }.keyboardShortcut("t")
+                Button("关闭当前标签页") { if let c = state.currentID { state.closeTab(c) } }.keyboardShortcut("w", modifiers: [.command, .shift])
                 Button("找论文…") { state.discoverSource = "find"; state.sheet = .discover }.keyboardShortcut("d", modifiers: [.command, .shift])
             }
             CommandMenu("带读") {

@@ -10,6 +10,7 @@ struct PaperView: View {
         HSplitView {
             GeometryReader { geo in
                 VStack(spacing: 0) {
+                    if state.openTabs.count > 1 { TabStrip() }
                     HeaderView()
                     StepBar()
                     Divider()
@@ -56,6 +57,7 @@ struct HeaderView: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(d.meta.title).font(.system(size: 21, weight: .bold, design: .serif)).lineLimit(3).textSelection(.enabled)
                     Spacer()
+                    ImportanceDots(level: d.meta.importance ?? 0, editable: true, size: 9) { state.setImportance([pid], $0) }.help("重要程度：点第几个就是几分，再点一次清除")
                     Button { state.toggleStar(pid) } label: { Image(systemName: d.meta.starred == true ? "star.fill" : "star") }
                         .buttonStyle(.borderless).foregroundStyle(d.meta.starred == true ? .yellow : .secondary).help("星标")
                 }
@@ -76,7 +78,13 @@ struct HeaderView: View {
                 if d.hasText { PersonaLine(pid: pid, persona: d.persona) }
                 if let run = state.engine.activeRun(pid, "pipeline") { PipelineLine(run: run) }
                 else if let run = state.engine.activeRun(pid, "local") ?? state.engine.activeRun(pid, "fetch") ?? state.engine.activeRun(pid, "openreview") { FetchLine(run: run) }
-                if !d.meta.note.isEmpty { Text(d.meta.note).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
+                if !d.summary.isEmpty {
+                    // 速读第一节：这篇论文到底做了什么（200 字以内）
+                    Text(String(d.summary.prefix(200)) + (d.summary.count > 200 ? "…" : "")).font(.callout).foregroundStyle(.primary.opacity(0.8))
+                        .lineLimit(5).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 6).padding(.horizontal, 10)
+                        .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                } else if !d.meta.note.isEmpty { Text(d.meta.note).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
             }
             .padding(.horizontal, 22).padding(.top, 16).padding(.bottom, 10)
             .background(LinearGradient(colors: [Color.accentColor.opacity(0.07), .clear], startPoint: .top, endPoint: .bottom))
@@ -607,5 +615,34 @@ struct LiveChat: View {
     var body: some View {
         MarkdownView(source: .chat(msgs + [ChatMsg(role: "user", content: pending.isEmpty ? "（正在回答…）" : pending)], live: run.text.isEmpty ? "思考中…" : run.text, note: run.model, dir: dir),
                      pages: state.pages, identity: "\(pid)/chat", onCite: state.jump)
+    }
+}
+
+
+/// 打开的论文标签页：点标签切换，× 关闭，⌘W 关闭当前
+struct TabStrip: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 2) {
+                ForEach(state.openTabs, id: \.self) { pid in
+                    let on = pid == state.currentID
+                    HStack(spacing: 5) {
+                        Image(systemName: "doc.text").font(.caption2).foregroundStyle(on ? Color.accentColor : .secondary)
+                        Text(state.store.meta(pid)?.title ?? pid).font(.caption).lineLimit(1).frame(maxWidth: 170, alignment: .leading)
+                        Button { state.closeTab(pid) } label: { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)) }
+                            .buttonStyle(.borderless).foregroundStyle(.secondary).help("关闭")
+                    }
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(on ? Color(nsColor: .textBackgroundColor) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(on ? Color.accentColor.opacity(0.4) : .clear))
+                    .contentShape(Rectangle())
+                    .onTapGesture { if !on { state.selection = [pid]; state.open(pid) } }
+                    .help(state.store.meta(pid)?.title ?? "")
+                }
+            }.padding(.horizontal, 10).padding(.vertical, 5)
+        }
+        .background(.bar)
     }
 }

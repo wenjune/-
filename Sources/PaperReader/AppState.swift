@@ -47,6 +47,8 @@ struct PaperDetail {
     var persona = ""
     /// PDF 批注
     var notesList: [PDFNote] = []
+    /// 速读第一节的总结
+    var summary = ""
     var pdfState = "none"
     var usage = Usage()
 }
@@ -76,6 +78,10 @@ final class AppState: ObservableObject {
     @Published var tagFilter = ""
     /// 左侧文件夹："" 全部论文，"_none" 未分类，其余是文件夹 id
     @Published var collectionFilter = ""
+    /// 打开的论文标签页（像 Zotero 一样可以同时打开几篇，点标签切换）。只有当前这篇的 PDF 加载在内存里
+    @Published var openTabs: [String] = UserDefaults.standard.stringArray(forKey: "openTabs") ?? [] { didSet { UserDefaults.standard.set(openTabs, forKey: "openTabs") } }
+    /// 只看重要程度不低于这个分数的（0 表示不筛）
+    @Published var importanceFilter = 0
     @Published var collections: [PaperCollection] = []
     /// 打标签窗口作用的论文
     var tagTargets: [String] = []
@@ -172,6 +178,7 @@ final class AppState: ObservableObject {
             if !statusFilter.isEmpty, r.state != statusFilter, !(statusFilter == "partial" && r.state == "run"),
                !(statusFilter == "starred" && r.meta.starred == true) { return false }
             if !tagFilter.isEmpty, !r.meta.tags.contains(tagFilter) { return false }
+            if importanceFilter > 0, (r.meta.importance ?? 0) < importanceFilter { return false }
             if collectionFilter == "_none", !(r.meta.collections ?? []).isEmpty { return false }
             if !collectionFilter.isEmpty, collectionFilter != "_none", !(r.meta.collections ?? []).contains(collectionFilter) { return false }
             return q.isEmpty || r.meta.title.lowercased().contains(q) || r.meta.tags.joined(separator: " ").lowercased().contains(q)
@@ -179,6 +186,7 @@ final class AppState: ObservableObject {
         switch sortKey {
         case "title": out.sort { $0.meta.title.localizedCompare($1.meta.title) == .orderedAscending }
         case "score": out.sort { $0.meta.score > $1.meta.score }
+        case "importance": out.sort { ($0.meta.importance ?? 0) > ($1.meta.importance ?? 0) }
         case "recent": out.sort { ($0.meta.lastOpened ?? 0) > ($1.meta.lastOpened ?? 0) }
         default: break
         }
@@ -190,6 +198,13 @@ final class AppState: ObservableObject {
     func open(_ pid: String, tab: String? = nil) {
         guard store.meta(pid) != nil else { return }
         if engine.isInCloud(pid) { engine.fetchFromCloud(pid) }
+        if !openTabs.contains(pid) {
+            var t = openTabs
+            if let cur = currentID, let i = t.firstIndex(of: cur) { t.insert(pid, at: i + 1) } else { t.append(pid) }
+            // 最多 12 个，超出时关掉最早打开的
+            while t.count > 12, let old = t.first(where: { $0 != pid }) { t.removeAll { $0 == old } }
+            openTabs = t
+        }
         if currentID != pid {
             currentID = pid
             pages = nil
@@ -231,6 +246,7 @@ final class AppState: ObservableObject {
         d.chat = store.chat(pid)
         d.persona = engine.persona(pid)
         d.notesList = store.annotations(pid)
+        d.summary = store.readString(pid, "summary.txt").trimmingCharacters(in: .whitespacesAndNewlines)
         d.pdfState = engine.pdfState(pid)
         d.usage = d.results.values.reduce(Usage()) { Usage(input: $0.input + $1.meta.usage.input, output: $0.output + $1.meta.usage.output) }
         detail = d
@@ -385,6 +401,7 @@ final class AppState: ObservableObject {
 
     func delete(_ ids: [String]) {
         for id in ids where !engine.isBusy(id) { store.deletePaper(id); engine.forgetSync(id) }
+        openTabs.removeAll { ids.contains($0) }
         if let c = currentID, ids.contains(c) { currentID = nil; detail = nil }
         selection.subtract(ids)
         reloadRows()
@@ -526,6 +543,14 @@ final class AppState: ObservableObject {
         reloadDetail()
     }
 
+    func closeTab(_ pid: String) {
+        guard let i = openTabs.firstIndex(of: pid) else { return }
+        openTabs.remove(at: i)
+        if currentID == pid {
+            if let next = openTabs[safe: min(i, openTabs.count - 1)] { selection = [next]; open(next) } else { currentID = nil; detail = nil; selection = [] }
+        }
+    }
+
     // MARK: 文件夹和标签
 
     func newCollection(_ name: String, adding ids: [String] = []) {
@@ -552,6 +577,16 @@ final class AppState: ObservableObject {
     func setCollection(_ ids: [String], _ cid: String, member: Bool) {
         store.setCollection(ids, cid, member: member)
         ids.forEach { refreshRow($0) }
+        if let c = currentID, ids.contains(c) { reloadDetail() }
+    }
+
+    /// 设重要程度：再点一次同样的分数就清除
+    func setImportance(_ ids: [String], _ level: Int) {
+        for id in ids {
+            let cur = store.meta(id)?.importance ?? 0
+            store.updateMeta(id) { $0.importance = (ids.count == 1 && cur == level) ? nil : level }
+            refreshRow(id)
+        }
         if let c = currentID, ids.contains(c) { reloadDetail() }
     }
 
