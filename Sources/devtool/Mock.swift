@@ -9,6 +9,7 @@ final class MockLLM: URLProtocol {
     nonisolated(unsafe) static var failPut = false
     nonisolated(unsafe) static var repairFix = false
     nonisolated(unsafe) static var personaFail = false
+    nonisolated(unsafe) static var hardQuota = false
     private static let lock = NSLock()
     private static var _seen: [Seen] = []
     private static var counters: [String: Int] = [:]
@@ -115,11 +116,11 @@ final class MockLLM: URLProtocol {
         if path.hasSuffix("/models") { return json(200, ["data": [["id": "mock-strong", "effort": ["supported_levels": ["high", "low"], "default_level": "high"], "input_modalities": ["text"], "max_output_tokens": 65536], ["id": "mock-fast"]]]) }
         if path.hasSuffix("/token_plan/remains") {
             // 查询额度时模拟"额度刚好重置"
-            let end = (Date().timeIntervalSince1970 + 1) * 1000
-            let pct = MockLLM.quotaExhausted ? 0 : 62
+            let end = (Date().timeIntervalSince1970 + (MockLLM.hardQuota ? 3600 : 1)) * 1000
+            let pct = MockLLM.quotaExhausted || MockLLM.hardQuota ? 0 : 62
             MockLLM.quotaExhausted = false
             return json(200, ["base_resp": ["status_code": 0], "model_remains": [[
-                "model_name": "MiniMax-M3.1-Flash", "current_interval_remaining_percent": pct, "current_weekly_remaining_percent": 80,
+                "model_name": "quota-hard", "current_interval_remaining_percent": pct, "current_weekly_remaining_percent": 80,
                 "end_time": end, "weekly_end_time": end + 86_400_000, "current_interval_status": 1, "current_weekly_status": 1]]])
         }
         let model = body["model"] as? String ?? ""
@@ -132,6 +133,7 @@ final class MockLLM: URLProtocol {
         }
         if model == "rate-once", MockLLM.bump("rate") == 1 { return json(429, ["error": ["message": "rate limited"]]) }
         if model == "quota-model", MockLLM.quotaExhausted { return json(429, ["error": ["message": "usage limit exceeded"]]) }
+        if model == "quota-hard", MockLLM.hardQuota { return json(429, ["error": ["message": "usage limit exceeded"]]) }
         let hasImage = (body["messages"] as? [[String: Any]] ?? []).contains { m in
             (m["content"] as? [[String: Any]] ?? []).contains { ["image", "image_url"].contains($0["type"] as? String ?? "") }
         }

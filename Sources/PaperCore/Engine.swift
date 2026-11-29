@@ -26,6 +26,14 @@ public final class Engine: ObservableObject {
 
     @Published public private(set) var runs: [LiveRun] = []
     @Published public private(set) var quota: [String: PlanQuota] = [:]
+    /// 额度用尽、暂时改用备用模型的主模型（键是 服务商 id|模型名）
+    @Published public internal(set) var fallbacks: [String: Fallback] = [:]
+    public struct Fallback: Equatable, Sendable {
+        public var primary: String
+        public var backup: String
+        public var until: Date
+        var checked: Date
+    }
     private var active: [String: LiveRun] = [:]
     private let limiter: Limiter
     private var pagesCache: [(id: String, pages: PaperPages)] = []
@@ -38,6 +46,8 @@ public final class Engine: ObservableObject {
     public var openReviewFetch: ((_ forumID: String, _ wantPDF: Bool, _ log: @escaping @MainActor (String) -> Void) async throws -> OpenReviewPayload)?
     /// 额度等待时间的倍率，自测时调小
     public var quotaWaitScale: Double = 1
+    /// 自测时缩短恢复等待
+    public var recoveryScale: Double = 1
 
     public init(store: Store = .shared, secrets: SecretStore, client: LLMClient = LLMClient(), fetcher: Fetcher = Fetcher()) {
         self.store = store
@@ -386,7 +396,7 @@ public final class Engine: ObservableObject {
     func backupRole(for rc: RoleConfig) -> RoleConfig? {
         guard let b = config.roles["backup"], !b.model.isEmpty, config.provider(b.provider) != nil,
               b.provider != rc.provider || b.model != rc.model else { return nil }
-        return b
+        return config.role("backup")
     }
 
     struct Call {
@@ -395,18 +405,72 @@ public final class Engine: ObservableObject {
         var role: RoleConfig
     }
 
-    /// 调用模型。失败时：配置了备用模型就切过去；MiniMax 订阅额度用尽且没有备用模型时，等到额度重置后自动继续。
+    static func modelKey(_ rc: RoleConfig) -> String { rc.provider + "|" + rc.model }
+
+    /// 调用模型。
+    /// - 主模型额度用尽（或者限流）时切到备用模型，并记下主模型什么时候恢复；恢复之前直接用备用模型，到点后自动切回主模型
+    /// - 主模型出别的错时，这一次改用备用模型
+    /// - 没有备用模型、而 MiniMax 订阅额度用尽时，等到额度重置后自动继续
     func call(_ run: LiveRun, role: String, messages: [LLMMessage], onEvent: (@Sendable (LLMEvent) -> Void)? = nil) async throws -> Call {
         let primary = config.role(role)
+        let backup = backupRole(for: primary)
+        let key = Engine.modelKey(primary)
+        if let fb = fallbacks[key], let backup {
+            if await stillExhausted(fb, primary) {
+                run.addLog("\(primary.model) 额度用尽，暂用备用模型 \(backup.model)（\(Engine.hm(fb.until)) 后自动切回）")
+                return try await callOnce(run, backup, messages, onEvent: onEvent, allowWait: true)
+            }
+            fallbacks[key] = nil
+            run.addLog("\(primary.model) 的额度已恢复，切回主模型")
+        }
         do {
-            return try await callOnce(run, primary, messages, onEvent: onEvent, allowWait: backupRole(for: primary) == nil)
+            return try await callOnce(run, primary, messages, onEvent: onEvent, allowWait: backup == nil)
         } catch let e as LLMError {
             if Task.isCancelled { throw CancellationError() }
-            guard let backup = backupRole(for: primary) else { throw e }
-            run.addLog("主模型失败（\(e.localizedDescription)），改用备用模型")
+            guard let backup else { throw e }
+            if e.isRateOrQuota {
+                let until = await recoveryTime(primary)
+                fallbacks[key] = Fallback(primary: primary.model, backup: backup.model, until: until, checked: Date())
+                run.addLog("\(primary.model) 额度用尽或被限流，切到备用模型 \(backup.model)，\(Engine.hm(until)) 后自动切回")
+            } else {
+                run.addLog("主模型失败（\(e.localizedDescription)），这一次改用备用模型 \(backup.model)")
+            }
             if onEvent == nil { run.resetLive() }
             return try await callOnce(run, backup, messages, onEvent: onEvent, allowWait: true)
         }
+    }
+
+    /// 让所有"暂用备用模型"的记录到期，下一次调用会先试主模型（设置里可以手动触发）
+    public func expireFallbacks() {
+        for k in fallbacks.keys { fallbacks[k]?.until = Date().addingTimeInterval(-1) }
+    }
+
+    public static func hm(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = Calendar.current.isDateInToday(d) ? "HH:mm" : "M 月 d 日 HH:mm"
+        return f.string(from: d)
+    }
+
+    /// 主模型什么时候能再用：MiniMax 订阅查额度接口拿到重置时间；只是临时限流时 2 分钟后再试；其他服务商 15 分钟后再试
+    func recoveryTime(_ rc: RoleConfig) async -> Date {
+        guard let prov = config.provider(rc.provider) else { return Date().addingTimeInterval(15 * 60) }
+        if prov.isMiniMax, let q = try? await PlanQuota.fetch(provider: prov, apiKey: secrets.key(for: prov.id), session: client.session) {
+            quota[prov.id] = q
+            return q.exhaustedUntil(model: rc.model).map { $0.addingTimeInterval(20) } ?? Date().addingTimeInterval(120 * recoveryScale)
+        }
+        return Date().addingTimeInterval(15 * 60 * recoveryScale)
+    }
+
+    /// 还在等恢复吗。MiniMax 每 10 分钟查一次额度，提前恢复（例如续费、窗口提前重置）就提前切回
+    func stillExhausted(_ fb: Fallback, _ rc: RoleConfig) async -> Bool {
+        guard Date() < fb.until else { return false }
+        guard let prov = config.provider(rc.provider), prov.isMiniMax, Date().timeIntervalSince(fb.checked) > 600 * recoveryScale else { return true }
+        let key = Engine.modelKey(rc)
+        fallbacks[key]?.checked = Date()
+        guard let q = try? await PlanQuota.fetch(provider: prov, apiKey: secrets.key(for: prov.id), session: client.session) else { return true }
+        quota[prov.id] = q
+        if let until = q.exhaustedUntil(model: rc.model) { fallbacks[key]?.until = until.addingTimeInterval(20); return true }
+        return false
     }
 
     func callOnce(_ run: LiveRun, _ rc: RoleConfig, _ messages: [LLMMessage], onEvent: (@Sendable (LLMEvent) -> Void)?, allowWait: Bool) async throws -> Call {
@@ -420,6 +484,8 @@ public final class Engine: ObservableObject {
         // 订阅套餐遇到限流时，先查额度再决定怎么等，不在客户端里盲目重试
         let planAware = allowWait && config.waitForQuota && prov.isMiniMax
         if planAware { req.maxRetries = 1 }
+        // 有备用模型时不在主模型上反复重试，尽快切过去
+        if !allowWait { req.maxRetries = 1 }
         // 调用方自己处理输出时，重试之类的提示仍然记到任务日志里，否则卡住了也看不出原因
         let cb: @Sendable (LLMEvent) -> Void = { [weak run] ev in
             guard let onEvent else { run?.feed(ev); return }

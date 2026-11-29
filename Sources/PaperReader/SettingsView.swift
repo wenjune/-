@@ -34,6 +34,7 @@ struct ModelSettings: View {
     static let roles: [(String, String, String)] = [
         ("strong", "读论文", "速读、方法、证据、评审意见、阅读身份、找论文"),
         ("chat", "对话", "问答、逐点深挖、框选图表讲解。不填就用读论文的模型"),
+        ("backup", "备用", "上面的模型额度用尽或被限流时自动切过来，额度恢复后自动切回。不填则不启用"),
     ]
 
     var body: some View {
@@ -54,7 +55,7 @@ struct ModelSettings: View {
 
                 Divider().padding(.vertical, 4)
                 Text("模型").font(.headline)
-                Text("只需要两个：读论文的和对话的，对话可以不填。速读、筛选这类轻量任务自动用读论文模型的最低思考强度；最大输出按模型的上限自动设置。").font(.caption).foregroundStyle(.secondary)
+                Text("读论文和对话两个模型，对话可以不填；备用模型在额度用尽时自动顶上。速读、筛选这类轻量任务自动用读论文模型的最低思考强度；最大输出按模型的上限自动设置。").font(.caption).foregroundStyle(.secondary)
                 ForEach(Self.roles, id: \.0) { id, name, hint in roleRow(id, name, hint) }
                 if !state.config.visionNote.isEmpty { Text(state.config.visionNote).font(.caption).foregroundStyle(.secondary) }
 
@@ -165,7 +166,7 @@ struct ModelSettings: View {
                 }
                 HStack(spacing: 8) {
                     Picker("", selection: rc.provider) {
-                        Text(id == "strong" ? "选择服务商" : "同读论文").tag("")
+                        Text(id == "strong" ? "选择服务商" : id == "backup" ? "不启用" : "同读论文").tag("")
                         ForEach(state.config.providers) { Text($0.name).tag($0.id) }
                     }.labelsHidden().frame(minWidth: 130, maxWidth: 190)
                     HStack(spacing: 2) {

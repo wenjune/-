@@ -307,6 +307,14 @@ public final class Store: @unchecked Sendable {
             cfg.modes = AppConfig.defaultModes
             cfg.configVersion = 4
         }
+        if cfg.configVersion < 8 {
+            // 备用模型默认用 DeepSeek：额度用尽时自动切过去，恢复后切回
+            if (cfg.roles["backup"]?.model ?? "").isEmpty, let ds = cfg.providers.first(where: { $0.preset == "deepseek" || (URL(string: $0.baseURL)?.host ?? "").hasSuffix("deepseek.com") }) {
+                var b = RoleConfig(provider: ds.id, model: "deepseek-flash", maxTokens: 64000)
+                b.effort = "high"
+                cfg.roles["backup"] = b
+            }
+        }
         if cfg.configVersion < 7 {
             // 只保留读论文和对话两个模型：以前单独设的快速模型、多模态模型不再使用；旧的目的"学方法、复现""为我的研究所用"并入"学习论文"
             if ["use", "learn"].contains(cfg.purpose) { cfg.purpose = "learn" }
@@ -317,8 +325,8 @@ public final class Store: @unchecked Sendable {
             cfg.moduleRoles = cfg.moduleRoles.filter { ["brief", "method", "experiments", "review", "realreview"].contains($0.key) }
             cfg.configVersion = 6
         }
-        if cfg.configVersion < 7 {
-            cfg.configVersion = 7
+        if cfg.configVersion < 8 {
+            cfg.configVersion = 8
             saveConfig(cfg)
         }
         for (k, v) in AppConfig().roles where cfg.roles[k] == nil { cfg.roles[k] = v }

@@ -230,6 +230,36 @@ extension Checks {
         await b.wait()
         check("主模型失败后自动切到备用模型", b.status == .done && store.moduleResult(m.id, "experiments")?.meta.model == "mock-fast", b.error)
 
+        // 额度用尽 → 切到备用模型，记住恢复时间；恢复前直接用备用模型；到点后切回
+        cfg.roles["strong"] = RoleConfig(provider: "mm", model: "quota-hard")
+        cfg.roles["backup"] = RoleConfig(provider: "pa", model: "mock-fast")
+        eng.config = cfg
+        MockLLM.reset()
+        MockLLM.hardQuota = true
+        let tq = Date()
+        let f1 = eng.runModule(m.id, "experiments")
+        await f1.wait()
+        let fb = eng.fallbacks["mm|quota-hard"]
+        check("额度用尽：切到备用模型，按额度接口给的时间记下何时切回", f1.status == .done && store.moduleResult(m.id, "experiments")?.meta.model == "mock-fast" && fb?.backup == "mock-fast"
+              && (fb?.until.timeIntervalSinceNow ?? 0) > 3000 && f1.log.contains { $0.contains("切到备用模型") } && Date().timeIntervalSince(tq) < 15, "\(f1.error) \(f1.log)")
+        MockLLM.reset()
+        await eng.runModule(m.id, "method").wait()
+        check("恢复之前不再试主模型，直接用备用模型", !MockLLM.seen.contains { $0.body["model"] as? String == "quota-hard" } && store.moduleResult(m.id, "method")?.meta.model == "mock-fast")
+        MockLLM.hardQuota = false
+        eng.expireFallbacks()
+        MockLLM.reset()
+        let f3 = eng.runModule(m.id, "method")
+        await f3.wait()
+        check("到恢复时间后自动切回主模型", eng.fallbacks.isEmpty && store.moduleResult(m.id, "method")?.meta.model == "quota-hard" && f3.log.contains { $0.contains("切回主模型") }, "\(f3.log)")
+        MockLLM.hardQuota = true
+        await eng.runModule(m.id, "method").wait()
+        eng.recoveryScale = 0
+        MockLLM.hardQuota = false
+        MockLLM.reset()
+        await eng.runModule(m.id, "method").wait()
+        check("MiniMax 额度提前恢复时（查额度接口确认）提前切回", eng.fallbacks.isEmpty && store.moduleResult(m.id, "method")?.meta.model == "quota-hard" && MockLLM.seen.contains { $0.path.hasSuffix("/token_plan/remains") })
+        eng.recoveryScale = 1
+
         // MiniMax 订阅额度用尽 → 等重置后继续
         cfg.roles["strong"] = RoleConfig(provider: "mm", model: "quota-model")
         cfg.roles["backup"] = nil

@@ -215,7 +215,7 @@ public struct AppConfig: Codable, Equatable {
     public var modes: [ReadingMode] = AppConfig.defaultModes
     public var defaultMode: String = "quick"
     /// 配置格式的版本，用于升级旧配置
-    public var configVersion: Int = 7
+    public var configVersion: Int = 8
     /// 从服务商的模型列表接口取到的模型能力（键是 服务商 id|模型名）
     public var modelCaps: [String: ModelCaps] = [:]
     /// 实验审查时附带实验章节的页面截图（需要多模态模型）

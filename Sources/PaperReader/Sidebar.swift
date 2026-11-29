@@ -55,11 +55,19 @@ struct SidebarView: View {
             .onChange(of: state.selection) { _, sel in if sel.count == 1, let id = sel.first, id != state.currentID { state.open(id) } }
             .overlay {
                 if state.rows.isEmpty {
-                    Text("还没有论文\n把 PDF 拖进窗口，或者点上方的「导入」").multilineTextAlignment(.center).foregroundStyle(.secondary).font(.callout)
+                    Text("还没有论文\n把 PDF 拖进窗口，或者点上方的「导入论文」").multilineTextAlignment(.center).foregroundStyle(.secondary).font(.callout)
                 }
             }
 
             Divider()
+            if !state.fallbackLine.isEmpty {
+                HStack(alignment: .top, spacing: 5) {
+                    Image(systemName: "arrow.triangle.swap").foregroundStyle(.orange)
+                    Text(state.fallbackLine).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button("现在试") { state.engine.expireFallbacks() }.buttonStyle(.borderless).font(.caption).help("下一次调用先试主模型；额度还没恢复的话会再切回备用模型")
+                }.padding(.horizontal, 10).padding(.top, 6).help("主模型的额度恢复后会自动切回，不需要手动操作")
+            }
             HStack(spacing: 6) {
                 Text(footer).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()

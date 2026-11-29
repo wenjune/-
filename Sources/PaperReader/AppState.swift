@@ -99,7 +99,7 @@ final class AppState: ObservableObject {
         watchMemory()
         Task { await refreshCaps() }
         engine.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { self?.syncBusy() }
+            DispatchQueue.main.async { self?.syncBusy(); self?.updateFallbackLine() }
         }.store(in: &bag)
         engine.onPaperChanged = { [weak self] pid in self?.paperChanged(pid) }
         engine.onRunFinished = { [weak self] run in self?.runFinished(run) }
@@ -531,6 +531,14 @@ final class AppState: ObservableObject {
         store.updateMeta(pid) { $0.purpose = text }
         paperChanged(pid)
         if detail?.results["brief"] != nil { show("阅读目的已改为「\(Purpose.get(purpose).name)」，重新生成速读后生效") }
+    }
+
+    /// 有模型额度用尽、暂用备用模型时，在侧边栏底部提示
+    @Published var fallbackLine = ""
+
+    func updateFallbackLine() {
+        let line = engine.fallbacks.values.sorted { $0.until < $1.until }.map { "\($0.primary) 额度用尽，暂用 \($0.backup)，\(Engine.hm($0.until)) 后自动切回" }.joined(separator: "；")
+        if line != fallbackLine { fallbackLine = line }
     }
 
     // MARK: 模型能力

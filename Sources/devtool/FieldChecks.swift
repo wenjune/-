@@ -103,7 +103,11 @@ extension Checks {
         let old = Store(root: dir.appendingPathComponent("old"))
         try? fm.createDirectory(at: old.root, withIntermediateDirectories: true)
         try? #"{"configVersion": 4, "focus": "3D 生成", "focusComm": "平台研究", "defaultField": "comm"}"#.write(to: old.root.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
-        check("旧配置升级：两个学科的研究方向合并", old.loadConfig().focus == "3D 生成；平台研究" && old.loadConfig().configVersion == 7, old.loadConfig().focus)
+        let old2 = Store(root: dir.appendingPathComponent("old2"))
+        try? fm.createDirectory(at: old2.root, withIntermediateDirectories: true)
+        try? #"{"configVersion": 7, "providers": [{"id": "d1", "name": "DeepSeek", "kind": "openai", "baseURL": "https://api.deepseek.com/v1", "preset": "deepseek"}]}"#.write(to: old2.root.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+        check("旧配置升级：有 DeepSeek 时备用模型默认用 deepseek-flash", old2.loadConfig().roles["backup"]?.provider == "d1" && old2.loadConfig().roles["backup"]?.model == "deepseek-flash" && old2.loadConfig().configVersion == 8)
+        check("旧配置升级：两个学科的研究方向合并", old.loadConfig().focus == "3D 生成；平台研究" && old.loadConfig().configVersion == 8, old.loadConfig().focus)
 
         check("出处右括号写错时改回来", CiteParser.repairBrackets("甲【P4 \"人工标注视频\"] 乙【P7 “编码”）丙【P2】丁 [1]") == "甲【P4 \"人工标注视频\"】 乙【P7 “编码”】丙【P2】丁 [1]")
 

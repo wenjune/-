@@ -114,11 +114,11 @@ extension Checks {
                 } catch { print("\(p.name)：模型列表获取失败 \(error.localizedDescription)") }
             }
         }
-        for k in ["strong", "fast", "chat", "vision"] {
+        for k in ["strong", "fast", "chat", "vision", "backup"] {
             let r = cfg.role(k)
             guard !r.model.isEmpty else { print("\(k)：未配置"); continue }
             let c = cfg.caps(provider: r.provider, model: r.model)
-            print("\(["strong": "读论文", "fast": "轻量任务", "chat": "对话", "vision": "框选图表"][k] ?? k)：\(cfg.provider(r.provider)?.name ?? "?") / \(r.model)　图像 \(cfg.caps(provider: r.provider, model: r.model)?.vision.map { $0 ? "✓" : "✗" } ?? "?")　设置的 \(r.effort ?? "默认") → 实际发送 \(cfg.effectiveEffort(r) ?? "不发送")　可选：\(c.map { (($0.canDisable ? ["none"] : []) + $0.efforts).joined(separator: "、") + "（默认 \($0.defaultEffort ?? "-")，来源 \($0.source)）" } ?? "无法确认")")
+            print("\(["strong": "读论文", "fast": "轻量任务", "chat": "对话", "vision": "框选图表", "backup": "备用"][k] ?? k)：\(cfg.provider(r.provider)?.name ?? "?") / \(r.model)　图像 \(cfg.caps(provider: r.provider, model: r.model)?.vision.map { $0 ? "✓" : "✗" } ?? "?")　设置的 \(r.effort ?? "默认") → 实际发送 \(cfg.effectiveEffort(r) ?? "不发送")　可选：\(c.map { (($0.canDisable ? ["none"] : []) + $0.efforts).joined(separator: "、") + "（默认 \($0.defaultEffort ?? "-")，来源 \($0.source)）" } ?? "无法确认")")
         }
     }
 
