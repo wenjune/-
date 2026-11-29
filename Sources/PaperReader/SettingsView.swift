@@ -32,18 +32,15 @@ struct ModelSettings: View {
     @State private var advanced = false
 
     static let roles: [(String, String, String)] = [
-        ("strong", "主力模型", "动机、方法、实验、不足、审稿等深度分析"),
-        ("fast", "快速模型", "速读、阅读身份、筛选论文、引文修正。留空则用主力模型"),
-        ("chat", "问答模型", "追问。留空则用主力模型"),
-        ("vision", "多模态模型", "框选图表讲解，需要支持图像输入。留空则用问答模型"),
-        ("backup", "备用模型", "主模型失败或额度用尽时自动切换。留空则不启用"),
+        ("strong", "读论文", "速读、方法、证据、评审意见、阅读身份、找论文"),
+        ("chat", "对话", "问答、逐点深挖、框选图表讲解。不填就用读论文的模型"),
     ]
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("快速配置").font(.headline)
-                Text("粘贴 API Key 就行：会自动识别服务商、选好深度分析和速读用的模型，并测试连接。这些服务只提供 Key，没有网页登录的方式。").font(.caption).foregroundStyle(.secondary)
+                Text("粘贴 API Key 就行：会自动识别服务商、选好模型、确认它支持的思考强度和图像输入，并测试连接。").font(.caption).foregroundStyle(.secondary)
                 HStack {
                     SecureField("API Key", text: $quickKey).textFieldStyle(.roundedBorder)
                         .onChange(of: quickKey) { _, k in if let id = Presets.detect(key: k) { quickPreset = id } }
@@ -54,21 +51,22 @@ struct ModelSettings: View {
                     }.disabled(quickBusy || (quickKey.isEmpty && quickPreset != "ollama")).keyboardShortcut(.defaultAction)
                 }
                 if !quickStatus.isEmpty { Text(quickStatus).font(.callout).foregroundStyle(quickStatus.hasPrefix("连接成功") ? .green : .red) }
-                if state.config.isConfigured {
-                    let s = state.config.role("strong"), f = state.config.role("fast")
-                    Text("当前：深度分析 \(s.model)，速读 \(f.model)（\(state.config.provider(s.provider)?.name ?? "")）").font(.callout)
+
+                Divider().padding(.vertical, 4)
+                Text("模型").font(.headline)
+                Text("只需要两个：读论文的和对话的，对话可以不填。速读、筛选这类轻量任务自动用读论文模型的最低思考强度；最大输出按模型的上限自动设置。").font(.caption).foregroundStyle(.secondary)
+                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 12) {
+                    GridRow { Text("用途"); Text("服务商"); Text("模型"); Text("思考强度"); Text("能力"); Text("") }.font(.caption).foregroundStyle(.secondary)
+                    ForEach(Self.roles, id: \.0) { id, name, hint in roleRow(id, name, hint) }
                 }
-                DisclosureGroup("高级：多个服务商、各用途分别指定模型、思考强度、最大输出", isExpanded: $advanced) {
+                if !state.config.visionNote.isEmpty { Text(state.config.visionNote).font(.caption).foregroundStyle(.secondary) }
+
+                DisclosureGroup("服务商与 Key（\(state.config.providers.count)）", isExpanded: $advanced) {
                     VStack(alignment: .leading, spacing: 14) {
                         ForEach($state.config.providers) { $p in providerCard($p) }
                         HStack {
                             Picker("", selection: $preset) { ForEach(Presets.all) { Text($0.name).tag($0.id) } }.labelsHidden().frame(width: 260)
                             Button("添加服务商") { add() }
-                        }
-                        Text("思考过程也占输出额度。输出被截断时会自动续写；经常续写的话把最大输出调大，或者把思考强度调低。").font(.caption).foregroundStyle(.secondary)
-                        Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 8) {
-                            GridRow { Text("用途"); Text("服务商"); Text("模型"); Text("思考强度"); Text("最大输出"); Text("") }.font(.caption).foregroundStyle(.secondary)
-                            ForEach(Self.roles, id: \.0) { id, name, hint in roleRow(id, name, hint) }
                         }
                     }.padding(.top, 8)
                 }
@@ -163,7 +161,7 @@ struct ModelSettings: View {
         return GridRow {
             VStack(alignment: .leading, spacing: 1) { Text(name); Text(hint).font(.caption2).foregroundStyle(.secondary).frame(width: 150, alignment: .leading) }
             Picker("", selection: rc.provider) {
-                Text(id == "strong" ? "请选择" : "不单独指定").tag("")
+                Text(id == "strong" ? "请选择" : "同读论文").tag("")
                 ForEach(state.config.providers) { Text($0.name).tag($0.id) }
             }.labelsHidden().frame(width: 150)
             HStack(spacing: 2) {
@@ -173,8 +171,7 @@ struct ModelSettings: View {
                 }
             }
             EffortPicker(rc: rc)
-            TextField("", value: Binding(get: { rc.wrappedValue.maxTokens ?? 8000 }, set: { rc.wrappedValue.maxTokens = $0 }), format: .number.grouping(.never))
-                .textFieldStyle(.roundedBorder).frame(width: 70)
+            CapsBadges(rc: rc.wrappedValue)
             Button("测试") { Task { await test(id) } }
         }
         .help(status["role:\(id)"] ?? hint)
@@ -235,7 +232,17 @@ struct ReadingSettings: View {
             }
             Section("偏好") {
                 TextField("我的研究方向（可以写多个方向）", text: $state.config.focus, axis: .vertical).lineLimit(2...4)
-                Picker("默认的阅读目的", selection: $state.config.purpose) { ForEach(Purpose.all) { Text($0.name).tag($0.id) } }
+                Picker("默认的阅读目的", selection: $state.config.purpose) {
+                    ForEach(Purpose.all) { Text($0.name).tag($0.id) }
+                    ForEach(state.config.customPurposes, id: \.self) { Text($0).tag($0) }
+                }
+                ForEach(state.config.customPurposes, id: \.self) { t in
+                    HStack {
+                        Text(t).font(.caption).lineLimit(1)
+                        Spacer()
+                        Button { state.config.customPurposes.removeAll { $0 == t }; if state.config.purpose == t { state.config.purpose = "triage" } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).help("删除这个自定义目的")
+                    }
+                }
                 Text("研究方向和阅读目的会告诉模型：你熟悉什么、这次想从论文里得到什么，分析会据此取舍，而不是面面俱到。每篇论文可以在标题下方单独改目的。").font(.caption).foregroundStyle(.secondary)
                 Toggle("引文自检：没有在原文里找到的引句，自动对照原文修正一次", isOn: $state.config.repairCitations)
                 TextField("每次送入的全文字符上限", value: $state.config.maxChars, format: .number.grouping(.never))
@@ -430,5 +437,32 @@ struct EffortPicker: View {
         guard let caps else { return "无法确认 \(rc.model) 支持哪些思考强度，所以不发送这个参数，由服务商按默认处理。点服务商卡片上的「获取模型列表」可以再查一次" }
         if caps.efforts.isEmpty { return "\(rc.model) 不接受思考强度参数（来源：\(caps.source)）" }
         return "\(rc.model) 支持：" + ((caps.canDisable ? [ModelCaps.off] : []) + caps.efforts).map { caps.label($0) }.joined(separator: "、") + (caps.defaultEffort.map { "；不指定时为 \($0)" } ?? "") + "（来源：\(caps.source)）。档位越高想得越久、越慢，也越占输出额度"
+    }
+}
+
+
+/// 模型的能力：能不能看图、思考强度的依据
+struct CapsBadges: View {
+    @EnvironmentObject var state: AppState
+    var rc: RoleConfig
+
+    var body: some View {
+        let caps = state.config.caps(provider: rc.provider, model: rc.model)
+        HStack(spacing: 4) {
+            if rc.model.isEmpty {
+                Text("—").foregroundStyle(.tertiary)
+            } else if let caps {
+                badge(caps.vision == true ? "图像 ✓" : caps.vision == false ? "仅文字" : "图像 ?", caps.vision == true ? .green : .secondary)
+                badge(caps.efforts.isEmpty ? "无思考强度" : "\(caps.efforts.count + (caps.canDisable ? 1 : 0)) 档思考", .secondary)
+            } else {
+                badge("能力未知", .orange)
+            }
+        }
+        .frame(width: 140, alignment: .leading)
+        .help(caps.map { "来源：\($0.source)" + ($0.maxOutput.map { "；最大输出 \($0)" } ?? "") } ?? "没有找到这个模型的能力信息：不发送思考强度；框选图表时如果模型不接受图像，会自动改为只发文字")
+    }
+
+    func badge(_ t: String, _ c: Color) -> some View {
+        Text(t).font(.caption2).padding(.horizontal, 5).padding(.vertical, 2).background(c.opacity(0.12), in: Capsule()).foregroundStyle(c)
     }
 }

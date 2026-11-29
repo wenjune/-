@@ -49,7 +49,7 @@ extension Checks {
             check("身份设定存在论文文件夹里", eng.persona(m.id).hasPrefix("**身份**：你是序列建模方向的审稿人") && fm.fileExists(atPath: store.paperDir(m.id).appendingPathComponent("persona.md").path), eng.persona(m.id))
             let req = MockLLM.seen.first { MockLLM.userText($0).contains("<任务：方法与研究设计>") }
             let sys = sysOf(req)
-            check("之后的调用以这份身份开头，再接通用规则和读者", sys.hasPrefix("<身份>\n**身份**：你是序列建模方向的审稿人") && sys.contains("- 消融是否覆盖每个核心设计") && sys.contains("全面视角") && sys.contains("<读者>") && sys.contains("这次读这篇论文的目的：判断值不值得读") && !sys.contains("学科："), String(sys.prefix(120)))
+            check("之后的调用以这份身份开头，再接通用规则和读者", sys.hasPrefix("<身份>\n**身份**：你是序列建模方向的审稿人") && sys.contains("- 消融是否覆盖每个核心设计") && sys.contains("全面视角") && sys.contains("<读者>") && sys.contains("这次读这篇论文的目的：快速阅读") && !sys.contains("学科："), String(sys.prefix(120)))
             store.updateMeta(m.id) { $0.purpose = "use" }
             cfg.focus = "平台治理与数字劳动"
             eng.config = cfg
@@ -57,8 +57,8 @@ extension Checks {
             await eng.runModule(m.id, "brief").wait()
             let bsys = sysOf(MockLLM.seen.first)
             check("已经有身份时不再重新生成", personaCalls().isEmpty && bsys.hasPrefix("<身份>\n**身份**：你是序列建模方向的审稿人"))
-            check("每篇论文可以单独设阅读目的，带上研究方向", bsys.contains("目的：为我的研究所用") && bsys.contains("研究方向：平台治理与数字劳动"))
-            check("速读一次调用写完，带学术脉络和按目的的用法", MockLLM.seen.filter { MockLLM.userText($0).contains("<任务：速读>") }.count == 1 && MockLLM.userText(MockLLM.seen.first).contains("## 学术脉络") && MockLLM.userText(MockLLM.seen.first).contains("## 对你有什么用") && MockLLM.userText(MockLLM.seen.first).contains("可以引用的论点或数据") && !MockLLM.userText(MockLLM.seen.first).contains("最该追问作者") && !MockLLM.userText(MockLLM.seen.first).contains("{{purpose}}"))
+            check("每篇论文可以单独设阅读目的，带上研究方向", bsys.contains("目的：学习论文") && bsys.contains("研究方向：平台治理与数字劳动"))
+            check("速读一次调用写完，带学术脉络和按目的的用法", MockLLM.seen.filter { MockLLM.userText($0).contains("<任务：速读>") }.count == 1 && MockLLM.userText(MockLLM.seen.first).contains("## 学术脉络") && MockLLM.userText(MockLLM.seen.first).contains("## 对你有什么用") && MockLLM.userText(MockLLM.seen.first).contains("最关键的一张图或表怎么看") && !MockLLM.userText(MockLLM.seen.first).contains("最该追问作者") && !MockLLM.userText(MockLLM.seen.first).contains("{{purpose}}"))
             eng.savePersona(m.id, "**身份**：你是一位只关心可复现性的工程师。")
             MockLLM.reset()
             await eng.chat(m.id, message: "怎么复现？").wait()
@@ -103,7 +103,7 @@ extension Checks {
         let old = Store(root: dir.appendingPathComponent("old"))
         try? fm.createDirectory(at: old.root, withIntermediateDirectories: true)
         try? #"{"configVersion": 4, "focus": "3D 生成", "focusComm": "平台研究", "defaultField": "comm"}"#.write(to: old.root.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
-        check("旧配置升级：两个学科的研究方向合并", old.loadConfig().focus == "3D 生成；平台研究" && old.loadConfig().configVersion == 6, old.loadConfig().focus)
+        check("旧配置升级：两个学科的研究方向合并", old.loadConfig().focus == "3D 生成；平台研究" && old.loadConfig().configVersion == 7, old.loadConfig().focus)
 
         section("思考强度：只用模型支持的档位")
         let mm = ModelCaps.builtin("MiniMax-M3.1-Flash"), ds = ModelCaps.builtin("deepseek-flash")
@@ -123,16 +123,41 @@ extension Checks {
             let cstore = Store(root: dir.appendingPathComponent("caps"))
             let ceng = Engine(store: cstore, secrets: MemorySecrets(), client: LLMClient(session: MockLLM.session()))
             ccfg.roles["strong"] = rcfg("mock-strong", "medium")
-            ccfg.roles["fast"] = rcfg("mock-fast", "xhigh")
+            ccfg.roles["chat"] = rcfg("mock-fast", "xhigh")
             ceng.config = ccfg
             cstore.upsert([PaperMeta(id: "p_caps", title: "Caps")])
             if let pdf = try? Data(contentsOf: fixtures.appendingPathComponent("1706.03762.pdf")) { _ = try? await ceng.ingest("p_caps", data: pdf, source: "测试") }
             MockLLM.reset()
             await ceng.chat("p_caps", message: "hi").wait()
+            await ceng.runModule("p_caps", "method").wait()
             let bodies = MockLLM.seen.map(\.body)
-            check("请求里只发模型支持的档位：确认支持的换成支持的档位，确认不了的不发", bodies.count == 2 && bodies[0]["model"] as? String == "mock-fast" && bodies[0]["reasoning_effort"] == nil
-                  && bodies[1]["model"] as? String == "mock-strong" && bodies[1]["reasoning_effort"] as? String == "high", "\(bodies.map { "\($0["model"] ?? "") \($0["reasoning_effort"] ?? "无")" })")
+            check("请求里只发模型支持的档位：轻量任务用最低档，确认不了的模型不发", bodies.count >= 3 && bodies[0]["model"] as? String == "mock-strong" && bodies[0]["reasoning_effort"] as? String == "low"
+                  && bodies[1]["model"] as? String == "mock-fast" && bodies[1]["reasoning_effort"] == nil
+                  && bodies[2]["model"] as? String == "mock-strong" && bodies[2]["reasoning_effort"] as? String == "high", "\(bodies.map { "\($0["model"] ?? "") \($0["reasoning_effort"] ?? "无")" })")
         }
+
+        section("模型只配两个：读论文和对话")
+        var two = AppConfig()
+        two.providers = [provider("openai")]
+        two.roles["strong"] = rcfg("deepseek-flash", "max")
+        two.roles["fast"] = rcfg("old-fast-model", "high")
+        two.roles["vision"] = rcfg("old-vision-model", "high")
+        check("对话不填时用读论文的模型；旧的快速、多模态设置不再使用", two.role("chat").model == "deepseek-flash" && two.role("fast").model == "deepseek-flash" && two.role("vision").model == "deepseek-flash")
+        check("轻量任务用读论文模型支持的最低思考强度", two.role("fast").effort == "low" && two.role("strong").effort == "max")
+        check("最大输出按模型上限自动设置，不超过 64000", two.role("strong").maxTokens == 64000 && two.role("chat").maxTokens == 64000)
+        two.roles["chat"] = rcfg("some-unknown-model", "high")
+        check("框选图表：对话模型能力未知、读论文模型支持图像时用读论文的", two.role("vision").model == "deepseek-flash" && two.visionNote.contains("支持图像"))
+        two.roles["chat"] = rcfg("MiniMax-M3.1-Flash", "xhigh")
+        check("两个都支持图像时优先对话模型", two.role("vision").model == "MiniMax-M3.1-Flash")
+        two.roles["strong"] = rcfg("text-only", "high")
+        two.roles["chat"] = rcfg("text-only-2", "high")
+        check("都不确认支持图像时提示只发文字", two.role("vision").model == "text-only-2" && two.visionNote.contains("只发那一页的文字"))
+
+        section("阅读目的")
+        check("自带三种：快速阅读、学习论文、评审论文", Purpose.all.map(\.name) == ["快速阅读", "学习论文", "评审论文"])
+        let cp = Purpose.get("找可以借鉴的问卷量表")
+        check("自定义目的：原样作为目的，写进提示词", cp.isCustom && cp.name == "找可以借鉴的问卷量表" && cp.guide.contains("找可以借鉴的问卷量表") && cp.ask.contains("找可以借鉴的问卷量表"))
+        check("旧版本的目的换成新的", Purpose.get("use").id == "learn" && Purpose.get(nil).id == "triage" && Purpose.get("learn").name == "学习论文")
 
         section("知网适配")
         let endnote = "%0 Journal Article\n%A 张三\n%A 李四\n%T 平台社会中的算法可见性研究\n%J 新闻与传播研究\n%D 2024\n%K 算法;可见性;平台\n%X 本文基于深度访谈……\n\n%0 Journal Article\n%T 短视频与乡村传播\n%J 国际新闻界\n%D 2023\n"

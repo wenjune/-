@@ -520,7 +520,13 @@ final class AppState: ObservableObject {
     }
 
     func setPurpose(_ pid: String, _ purpose: String) {
-        store.updateMeta(pid) { $0.purpose = purpose }
+        let text = purpose.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        // 自己写的目的存下来，下次直接选
+        if !Purpose.all.contains(where: { $0.id == text }), !config.customPurposes.contains(text) {
+            config.customPurposes = Array(([text] + config.customPurposes).prefix(10))
+        }
+        store.updateMeta(pid) { $0.purpose = text }
         paperChanged(pid)
         if detail?.results["brief"] != nil { show("阅读目的已改为「\(Purpose.get(purpose).name)」，重新生成速读后生效") }
     }
@@ -576,16 +582,15 @@ final class AppState: ObservableObject {
         // 同一个地址只留一个服务商
         cfg.providers.removeAll { $0.baseURL == ps.baseURL && $0.id != p.id }
         if let i = cfg.providers.firstIndex(where: { $0.id == p.id }) { cfg.providers[i] = p } else { cfg.providers.append(p) }
-        var strong = RoleConfig(provider: p.id, model: pick.strong, maxTokens: 64000), fast = RoleConfig(provider: p.id, model: pick.fast, maxTokens: 32000)
+        var strong = RoleConfig(provider: p.id, model: pick.strong, maxTokens: 64000)
         for (m, c) in info?.caps ?? [:] { cfg.modelCaps[AppConfig.capsKey(p.id, m)] = c }
-        // 深度分析用 high，速读用最低档；模型不支持的档位不设
         strong.effort = cfg.caps(provider: p.id, model: pick.strong)?.normalize("high")
-        fast.effort = cfg.caps(provider: p.id, model: pick.fast)?.efforts.first
         cfg.roles["strong"] = strong
-        cfg.roles["fast"] = fast
-        for r in ["chat", "vision"] { cfg.roles[r]?.provider = ""; cfg.roles[r]?.model = "" }
+        // 对话默认跟读论文用同一个模型
+        cfg.roles["chat"] = RoleConfig()
         config = cfg
-        return "连接成功。深度分析用 \(pick.strong)（思考强度 \(strong.effort ?? "默认")），速读用 \(pick.fast)（思考强度 \(fast.effort ?? "默认")），可以在下面调整"
+        let caps = cfg.caps(provider: p.id, model: pick.strong)
+        return "连接成功。读论文和对话都用 \(pick.strong)（思考强度 \(strong.effort ?? "默认")，" + (caps?.vision == true ? "支持图像" : caps?.vision == false ? "只支持文字" : "图像支持未知") + "），可以在下面调整"
     }
 
     // MARK: 内存

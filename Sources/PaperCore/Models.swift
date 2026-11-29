@@ -203,6 +203,8 @@ public struct AppConfig: Codable, Equatable {
     public var focus: String = "3D 生成、城市场景、建筑、CAD，以及 LLM Agent 与这些方向的结合"
     /// 默认的阅读目的
     public var purpose: String = "triage"
+    /// 研究者自己写过的阅读目的，下次直接选
+    public var customPurposes: [String] = []
     /// 模块生成后，把没有核对到的引句交给模型对照原文修正一次
     public var repairCitations: Bool = true
     public var maxChars: Int = 160_000
@@ -213,7 +215,7 @@ public struct AppConfig: Codable, Equatable {
     public var modes: [ReadingMode] = AppConfig.defaultModes
     public var defaultMode: String = "quick"
     /// 配置格式的版本，用于升级旧配置
-    public var configVersion: Int = 6
+    public var configVersion: Int = 7
     /// 从服务商的模型列表接口取到的模型能力（键是 服务商 id|模型名）
     public var modelCaps: [String: ModelCaps] = [:]
     /// 实验审查时附带实验章节的页面截图（需要多模态模型）
@@ -238,13 +240,42 @@ public struct AppConfig: Codable, Equatable {
         ReadingMode(id: "review", name: "审稿", modules: ["brief", "method", "experiments", "review", "realreview"]),
     ]
 
+    /// 研究者只配置两个模型：读论文（roles["strong"]）和对话（roles["chat"]，不填就用读论文的）。其余用途由它们推出来：
+    /// - fast：速读、阅读身份、筛选论文、引文修正这类轻量任务，用读论文的模型、取它支持的最低思考强度
+    /// - vision：框选图表讲解，在两个模型里选确认支持图像的（优先对话模型）；都不支持时用对话模型，只发文字
+    /// - backup：旧配置里设过的备用模型，界面上不再出现
     public func role(_ name: String) -> RoleConfig {
-        let strong = roles["strong"] ?? RoleConfig()
-        guard let r = roles[name], !r.provider.isEmpty, !r.model.isEmpty else {
-            if name == "vision", let c = roles["chat"], !c.provider.isEmpty, !c.model.isEmpty { return c }
-            return strong
+        let reading = withAutoOutput(roles["strong"] ?? RoleConfig())
+        let set = { (r: RoleConfig?) -> RoleConfig? in r.flatMap { !$0.provider.isEmpty && !$0.model.isEmpty ? self.withAutoOutput($0) : nil } }
+        let chat = set(roles["chat"]) ?? reading
+        switch name {
+        case "chat": return chat
+        case "fast":
+            var r = reading
+            if let low = caps(provider: r.provider, model: r.model)?.efforts.first { r.effort = low }
+            return r
+        case "vision":
+            if caps(provider: chat.provider, model: chat.model)?.vision == true { return chat }
+            if caps(provider: reading.provider, model: reading.model)?.vision == true { return reading }
+            return chat
+        case "backup": return set(roles["backup"]) ?? reading
+        default: return reading
         }
+    }
+
+    /// 最大输出不用研究者填：取模型允许的上限，但不超过 64000（思考过程也占这个额度）
+    func withAutoOutput(_ r: RoleConfig) -> RoleConfig {
+        var r = r
+        let cap = caps(provider: r.provider, model: r.model)?.maxOutput ?? 64000
+        r.maxTokens = min(cap, 64000)
         return r
+    }
+
+    /// 框选图表讲解时用哪个模型、能不能看图
+    public var visionNote: String {
+        let v = role("vision")
+        guard !v.model.isEmpty else { return "" }
+        return caps(provider: v.provider, model: v.model)?.vision == true ? "框选图表讲解用 \(v.model)（支持图像）" : "两个模型都没有确认支持图像，框选图表时只发那一页的文字"
     }
 
     public func provider(_ id: String) -> Provider? { providers.first { $0.id == id } }
@@ -255,20 +286,39 @@ public struct AppConfig: Codable, Equatable {
     public func mode(_ id: String) -> ReadingMode { modes.first { $0.id == id } ?? modes.first ?? AppConfig.defaultModes[1] }
 }
 
-/// 阅读目的。同一篇论文，为了不同的目的去读，要看的东西不一样。
+/// 阅读目的。同一篇论文，为了不同的目的去读，要看的东西不一样（Carey 等，"Ten simple rules for reading a scientific paper" 的第一条）。
+/// 自带三种；研究者也可以写自己的目的，存在 AppConfig.customPurposes 里，下次直接选。
 public struct Purpose: Identifiable, Hashable {
     public var id: String
     public var name: String
     public var guide: String
     /// 速读最后一节"对你有什么用"里要写的内容
     public var ask: String = ""
+    public var isCustom = false
     public static let all = [
-        Purpose(id: "triage", name: "判断值不值得读", guide: "研究者想尽快判断这篇论文值不值得花时间。先给结论，再给支撑结论的最少信息。", ask: "最该细看的章节和页码；哪些部分可以跳过。"),
-        Purpose(id: "use", name: "为我的研究所用", guide: "研究者要把这篇论文用到自己的研究里（文献综述、立论、借鉴方法）。重点写：它和研究者方向的关系、可以引用的论点和证据（带页码）、可以借鉴的方法或材料、它没有解决而研究者可以接着做的问题。", ask: "它和读者研究方向的关系；可以引用的论点或数据（带页码）；可以借鉴的做法。读者没有填研究方向时，写这篇论文最适合被用在什么样的研究里。"),
-        Purpose(id: "review", name: "审稿或评议", guide: "研究者要对这篇论文写评审或评议。重点写：证据撑不住的论断、缺失的实验或材料、需要作者回答的问题；优点简要带过。", ask: "最该追问作者的 2–3 个问题，每个问题指向具体的页码或论断。"),
-        Purpose(id: "learn", name: "学方法、复现", guide: "研究者想学会或复现这篇论文的做法。重点写：具体步骤、数据与材料的来源、关键参数或操作细节，以及论文没有交代而复现时必须补上的信息。", ask: "关键步骤在哪几页；论文没有交代、复现时必须自己补上的信息。"),
+        Purpose(id: "triage", name: "快速阅读", guide: "研究者想用最少的时间知道这篇论文讲了什么、值不值得细读。先给结论，再给支撑结论的最少信息，细节一律从简。",
+                ask: "值不值得细读的理由；如果值得，最该看的两三处（章节或图表，带页码）；哪些部分可以跳过。"),
+        Purpose(id: "learn", name: "学习论文", guide: "研究者想真正学会这篇论文：读懂核心概念、方法的每一步和关键图表，能用自己的话讲给同行听，能借鉴到自己的研究里或者复现。超出研究者方向的概念要解释清楚；关键的图和表要讲明白怎么看。",
+                ask: "读懂这篇需要先掌握的 1–2 个概念（研究者方向里的常识不算）；最关键的一张图或表怎么看（看什么、比较的是什么、要得出什么结论）；借鉴或复现时论文没有交代、必须自己补上的信息。"),
+        Purpose(id: "review", name: "评审论文", guide: "研究者要对这篇论文写评审或评议。重点写：论断和证据是否匹配、缺失的实验或材料、需要作者回答的问题；优点简要带过。小的笔误和格式问题不算主要问题。",
+                ask: "最该追问作者的 2–3 个问题，每个问题指向具体的页码或论断，并说明作者怎样回答会改变你的判断。"),
     ]
-    public static func get(_ id: String?) -> Purpose { all.first { $0.id == id } ?? all[0] }
+
+    /// 研究者自己写的目的
+    public static func custom(_ text: String) -> Purpose {
+        Purpose(id: text, name: text, guide: "研究者这次读这篇论文的目的：\(text)。所有内容都围绕这个目的取舍，和它无关的一笔带过。",
+                ask: "围绕读者的目的（\(text)），最有用的 2–3 条信息，具体到页码或章节。", isCustom: true)
+    }
+
+    public static func get(_ id: String?) -> Purpose {
+        guard let id, !id.isEmpty else { return all[0] }
+        if let p = all.first(where: { $0.id == id }) { return p }
+        // 旧版本的目的
+        switch id {
+        case "use": return all[1]
+        default: return custom(id)
+        }
+    }
 }
 
 // MARK: - 工具

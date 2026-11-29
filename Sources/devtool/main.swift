@@ -37,6 +37,10 @@ if args.first == "--probe", args.count >= 2 {
     await Checks.liveProbe(args[1])
     exit(0)
 }
+if args.first == "--vision" {
+    await Checks.liveVision()
+    exit(0)
+}
 if args.first == "--quota" {
     await Checks.liveQuota()
     exit(0)

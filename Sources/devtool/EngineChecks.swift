@@ -86,7 +86,6 @@ extension Checks {
         var cfg = AppConfig()
         cfg.providers = [provider("openai"), provider("anthropic"), Provider(id: "mm", name: "MiniMax", kind: "anthropic", baseURL: "https://minimax.mock.test/anthropic")]
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "mock-strong")
-        cfg.roles["fast"] = RoleConfig(provider: "pa", model: "mock-fast")
         cfg.concurrency = 3
         eng.config = cfg
 
@@ -112,7 +111,7 @@ extension Checks {
         let done = store.doneModules(m.id)
         check("精读模式：速读、方法、证据三步", done.sorted() == ["brief", "experiments", "method"], "\(done.sorted())")
         let prof = store.moduleResult(m.id, "brief"), meth = store.moduleResult(m.id, "method")
-        check("速读用快速模型、方法用主力模型", prof?.meta.model == "mock-fast" && meth?.meta.model == "mock-strong", "\(prof?.meta.model ?? "") \(meth?.meta.model ?? "")")
+        check("速读和方法都用读论文的模型", prof?.meta.model == "mock-strong" && meth?.meta.model == "mock-strong", "\(prof?.meta.model ?? "") \(meth?.meta.model ?? "")")
         check("思考过程单独保存，不混进正文", meth?.meta.think.contains("推理") == true && meth?.text.contains("<think>") == false)
         MockLLM.reset()
         await eng.runModule(m.id, "review").wait()
@@ -147,7 +146,7 @@ extension Checks {
         let c1 = eng.chat(m.id, message: "核心方法是什么？", quote: "self-attention")
         await c1.wait()
         check("问答保存到记录", c1.status == .done && store.chat(m.id).count == 2 && store.chat(m.id)[0].content.contains("> self-attention"))
-        cfg.roles["vision"] = RoleConfig(provider: "po", model: "no-vision")
+        cfg.roles["chat"] = RoleConfig(provider: "po", model: "no-vision")
         eng.config = cfg
         var region: Data?
         if let doc = PDFDocument(url: store.pdfURL(m.id)), let page = doc.page(at: 2) {
@@ -161,6 +160,8 @@ extension Checks {
         let fig = store.chat(m.id)
         check("图表提问：截图存档并附在问题上", c2.status == .done && fig.count == 4 && fig[2].image?.hasPrefix("figures/") == true && fig[2].page == 3, c2.error)
         check("模型不支持图像时退回纯文字", MockLLM.seen.count == 2 && c2.log.contains { $0.contains("不接受图像") })
+        cfg.roles["chat"] = nil
+        eng.config = cfg
         check("图表提问带上了该页文字", MockLLM.userText(MockLLM.seen.last).contains("<第 3 页的文字>"))
         // 问答和分析的分工：提问时带上正在看的部分，但不写进记录；按要求改写会带上上一版
         MockLLM.reset()

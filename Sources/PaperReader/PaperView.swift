@@ -62,9 +62,7 @@ struct HeaderView: View {
                         Chip(text: "全文 \(d.nPages) 页", color: .green)
                         if d.isPDF, d.pdfState != "local" { Chip(text: d.pdfState == "archived" ? "PDF 在云端" : d.pdfState == "released" ? "PDF 已释放" : "无 PDF", color: .blue) }
                     } else { Chip(text: "缺全文", color: .orange) }
-                    Menu("目的：" + Purpose.get(d.meta.purpose ?? state.config.purpose).name) {
-                        ForEach(Purpose.all) { p in Button(p.name) { state.setPurpose(pid, p.id) } }
-                    }.menuStyle(.borderlessButton).fixedSize().font(.caption).help("这次为什么读这篇论文。之后生成的分析和问答会按这个目的取舍内容；已经生成的不会变，需要的话重新生成")
+                    PurposeMenu(pid: pid, current: d.meta.purpose ?? state.config.purpose).help("这次为什么读这篇论文。之后生成的分析和问答会按这个目的取舍内容；已经生成的不会变，需要的话重新生成")
                     if !d.meta.score.isEmpty { Chip(text: "评分 \(d.meta.score)") }
                     if !d.meta.venue.isEmpty { Chip(text: d.meta.venue) }
                     ForEach(d.meta.tags, id: \.self) { Chip(text: $0) }
@@ -83,6 +81,37 @@ struct HeaderView: View {
     }
 
     func kilo(_ n: Int) -> String { n >= 10000 ? String(format: "%.1fk", Double(n) / 1000) : "\(n)" }
+}
+
+/// 阅读目的：快速阅读、学习论文、评审论文，或者自己写一个（写过的会保存，下次直接选）
+struct PurposeMenu: View {
+    @EnvironmentObject var state: AppState
+    var pid: String
+    var current: String
+    @State private var editing = false
+    @State private var draft = ""
+
+    var body: some View {
+        Menu("目的：" + Purpose.get(current).name) {
+            ForEach(Purpose.all) { p in Button(p.name) { state.setPurpose(pid, p.id) } }
+            if !state.config.customPurposes.isEmpty {
+                Divider()
+                ForEach(state.config.customPurposes, id: \.self) { t in Button(t) { state.setPurpose(pid, t) } }
+            }
+            Divider()
+            Button("自定义…") { draft = Purpose.get(current).isCustom ? current : ""; editing = true }
+        }
+        .menuStyle(.borderlessButton).fixedSize().font(.caption)
+        .help("这次为什么读这篇论文。之后生成的分析和问答按这个目的取舍内容；已经生成的不会变，需要的话重新生成")
+        .popover(isPresented: $editing, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("这次读这篇论文是为了什么？").font(.headline)
+                TextField("例如：找可以借鉴的问卷量表；看它的数据集能不能用在我的研究里", text: $draft, axis: .vertical).lineLimit(2...4).textFieldStyle(.roundedBorder)
+                Text("写过的目的会保存在目的菜单里，下次直接选；在设置里可以删除。").font(.caption).foregroundStyle(.secondary)
+                HStack { Spacer(); Button("取消") { editing = false }; Button("使用") { state.setPurpose(pid, draft); editing = false }.keyboardShortcut(.defaultAction).disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty) }
+            }.padding(14).frame(width: 420)
+        }
+    }
 }
 
 /// 标题下方的一行：AI 用什么身份读这篇论文。点开可以看完整的设定、修改或重新生成

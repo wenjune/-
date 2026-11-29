@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import PaperCore
 
@@ -114,9 +115,10 @@ extension Checks {
             }
         }
         for k in ["strong", "fast", "chat", "vision"] {
-            guard let r = cfg.roles[k], !r.model.isEmpty else { print("\(k)：未单独指定"); continue }
+            let r = cfg.role(k)
+            guard !r.model.isEmpty else { print("\(k)：未配置"); continue }
             let c = cfg.caps(provider: r.provider, model: r.model)
-            print("\(k)：\(cfg.provider(r.provider)?.name ?? "?") / \(r.model)　设置的 \(r.effort ?? "默认") → 实际发送 \(cfg.effectiveEffort(r) ?? "不发送")　可选：\(c.map { (($0.canDisable ? ["none"] : []) + $0.efforts).joined(separator: "、") + "（默认 \($0.defaultEffort ?? "-")，来源 \($0.source)）" } ?? "无法确认")")
+            print("\(["strong": "读论文", "fast": "轻量任务", "chat": "对话", "vision": "框选图表"][k] ?? k)：\(cfg.provider(r.provider)?.name ?? "?") / \(r.model)　图像 \(cfg.caps(provider: r.provider, model: r.model)?.vision.map { $0 ? "✓" : "✗" } ?? "?")　设置的 \(r.effort ?? "默认") → 实际发送 \(cfg.effectiveEffort(r) ?? "不发送")　可选：\(c.map { (($0.canDisable ? ["none"] : []) + $0.efforts).joined(separator: "、") + "（默认 \($0.defaultEffort ?? "-")，来源 \($0.source)）" } ?? "无法确认")")
         }
     }
 
@@ -136,6 +138,31 @@ extension Checks {
                 let res = try await client.stream(req)
                 print(String(format: "%@ / %@ effort=%@：接受，%.1f 秒，思考 %d 字，回答 %@", p.name, r.model, e, Date().timeIntervalSince(t0), res.thinking.count, String(res.text.prefix(10))))
             } catch { print("\(p.name) / \(r.model) effort=\(e)：拒绝 \(error.localizedDescription.prefix(120))") }
+        }
+    }
+
+    /// 用真实的 Key 给读论文和对话的模型各发一张写着数字的小图，看它们能不能读图
+    @MainActor
+    static func liveVision() async {
+        let cfg = Store().loadConfig()
+        let img = NSImage(size: NSSize(width: 240, height: 120))
+        img.lockFocus()
+        NSColor.white.setFill(); NSRect(x: 0, y: 0, width: 240, height: 120).fill()
+        ("4817" as NSString).draw(at: NSPoint(x: 40, y: 30), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 56), .foregroundColor: NSColor.black])
+        img.unlockFocus()
+        guard let tiff = img.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return }
+        let secrets = KeychainSecrets(), client = LLMClient()
+        var seen = Set<String>()
+        for k in ["strong", "chat"] {
+            let r = cfg.role(k)
+            guard let p = cfg.provider(r.provider), seen.insert(p.id + r.model).inserted else { continue }
+            var req = LLMRequest(provider: p, apiKey: secrets.key(for: p.id), model: r.model, messages: [LLMMessage(role: "user", text: "图里写的数字是多少？只回答数字", images: [png])], temperature: nil, maxTokens: 4096, effort: cfg.caps(provider: p.id, model: r.model)?.efforts.first)
+            req.maxRetries = 0
+            req.autoAdjust = false
+            do {
+                let res = try await client.stream(req)
+                print("\(p.name) / \(r.model)：接受图像，回答 \(res.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20))（正确答案 4817）")
+            } catch { print("\(p.name) / \(r.model)：拒绝图像 \(error.localizedDescription.prefix(160))") }
         }
     }
 }
