@@ -284,7 +284,7 @@ struct PromptSettings: View {
     @State private var text = ""
     @State private var dirty = false
 
-    static let names = ["_persona.md": "阅读身份：读之前先定身份", "_system.md": "总原则（所有模块共用）", "_chat.md": "追问", "_compare.md": "多篇对比", "_figure.md": "图表讲解", "_dig.md": "逐点深挖", "_repair.md": "引文修正", "_notes.md": "深读第 1 步：通读记笔记", "_check.md": "深读第 3 步：复核", "_fix.md": "深读第 3 步：复核补充", "_annot.md": "批注：AI 总结", "_annot_all.md": "批注：整理全部", "_find_more.md": "找论文：补搜", "_find_report.md": "找论文：检索报告", "_find_plan.md": "找论文：拟定检索式", "_screen.md": "发现：筛选与总结",
+    static let names = ["_persona.md": "阅读身份：读之前先定身份", "_system.md": "总原则（所有模块共用）", "_chat.md": "追问", "_compare.md": "多篇对比", "_figure.md": "图表讲解", "_dig.md": "逐点深挖", "_repair.md": "引文修正", "_notes.md": "深读第 1 步：通读记笔记", "_check.md": "深读第 3 步：复核", "_fix.md": "深读第 3 步：复核补充", "_annot.md": "批注：AI 总结", "_annot_all.md": "批注：整理全部", "_find_more.md": "找论文：补搜", "_find_report.md": "找论文：检索报告", "_venue.md": "识别来源和等级", "_suggest.md": "追问建议", "_paper_q.md": "快捷问题", "_find_plan.md": "找论文：拟定检索式", "_screen.md": "发现：筛选与总结",
                         "_panel_r1.md": "审稿人 A（问题与贡献）", "_panel_r2.md": "审稿人 B（方法与设计）", "_panel_r3.md": "审稿人 C（证据与结论）", "_panel_ac.md": "主审汇总"]
 
     var body: some View {

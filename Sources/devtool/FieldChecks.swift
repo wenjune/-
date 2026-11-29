@@ -259,6 +259,9 @@ extension Checks {
 
         check("追问建议：去掉编号和引号，只留合适长度的，最多 4 条", Engine.parseSuggestions("1. 这里的“规训”具体指什么？\n- 样本只有 10 位博主，结论能推广吗？\n好\n3）如果换到小红书，这个机制还成立吗？\n4. 第四个问题是什么呢？\n5. 第五个问题是什么呢？") == ["这里的“规训”具体指什么？", "样本只有 10 位博主，结论能推广吗？", "如果换到小红书，这个机制还成立吗？", "第四个问题是什么呢？"])
 
+        let pv = Engine.parseVenues(#"好的 {"papers": [{"id": "p1", "short": "CVPR", "name": "IEEE/CVF Conference on Computer Vision and Pattern Recognition", "kind": "会议", "year": 2024, "badges": ["CCF-A", " CSRankings "], "note": ""}, {"id": "p2", "short": "新闻与传播研究", "kind": "期刊", "year": "2023", "badges": ["CSSCI", "北大核心", "AMI 权威"]}, {"short": "无 id"}]}"#)
+        check("来源识别：解析简称、年份（数字或字符串）、等级标签，缺 id 的丢掉", pv.count == 2 && pv[0].1.short == "CVPR" && pv[0].1.year == "2024" && pv[0].1.badges == ["CCF-A", "CSRankings"] && pv[1].1.badges.contains("AMI 权威"))
+
         section("API Key 存在本机配置文件")
         do {
             let su = dir.appendingPathComponent("cfg/secrets.json")

@@ -117,6 +117,11 @@ final class AppState: ObservableObject {
         watchMemory()
         Task { await refreshCaps() }
         startUpdateChecks()
+        // 启动后给还没有来源信息的论文识别来源和等级
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self, self.config.isConfigured, ProcessInfo.processInfo.environment["PAPER_SNAPSHOT"] == nil else { return }
+            self.engine.identifyVenues()
+        }
         // 标签页里只留还在资料库里的论文
         let lib = store.library()
         if openTabs.contains(where: { lib.papers[$0] == nil }) { openTabs = openTabs.filter { lib.papers[$0] != nil } }
@@ -277,7 +282,10 @@ final class AppState: ObservableObject {
             notify(run.status == .done ? "\(run.title)完成" : "\(run.title)没有全部完成",
                    run.paperID.flatMap { store.meta($0)?.title } ?? run.error)
         }
-        if ["pipeline", "batch", "fetch"].contains(run.kind) { Task { await refreshStorage(enforce: true) } }
+        if ["pipeline", "batch", "fetch"].contains(run.kind) {
+            Task { await refreshStorage(enforce: true) }
+            if config.isConfigured { engine.identifyVenues() }
+        }
     }
 
     func setTab(_ t: String) {

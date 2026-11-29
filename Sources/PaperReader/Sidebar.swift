@@ -115,6 +115,7 @@ struct SidebarView: View {
     @ViewBuilder func menu(for r: PaperRow) -> some View {
         let ids = state.selection.contains(r.id) ? Array(state.selection) : [r.id]
         if ids.count > 1 { Button("在标签页中打开这 \(ids.count) 篇") { state.openMany(ids) } } else { Button("在新标签页中打开") { state.open(r.id) } }
+        Button("重新识别来源和等级") { state.engine.identifyVenues(ids, force: true) }
         Menu("重要程度") {
             ForEach((1...5).reversed(), id: \.self) { i in Button(String(repeating: "●", count: i) + String(repeating: "○", count: 5 - i) + "  \(i)") { state.setImportance(ids, i) } }
             Button("清除") { for id in ids { state.store.updateMeta(id) { $0.importance = nil }; state.refreshRow(id) } }
@@ -248,6 +249,7 @@ struct RowView: View {
                 if row.hasText, row.pdfState == "archived" || row.pdfState == "released" { Image(systemName: "icloud").font(.system(size: 9)).foregroundStyle(.secondary).help("PDF 不在本地，需要时自动取回") }
                 ForEach(row.meta.tags.prefix(2), id: \.self) { Text($0).font(.caption2).padding(.horizontal, 4).background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 3)) }
             }
+            VenueLine(meta: row.meta)
         }
         .padding(.vertical, 2)
         .onHover { hover = $0 }
@@ -397,6 +399,37 @@ struct FlowLayout: Layout {
             v.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(s))
             x += s.width + spacing
             rowH = max(rowH, s.height)
+        }
+    }
+}
+
+
+/// 来源一行：简称和年份，后面是等级和收录的小标签；悬停看全称和说明
+struct VenueLine: View {
+    var meta: PaperMeta
+
+    static func color(_ b: String) -> Color {
+        let u = b.uppercased()
+        if u.contains("CCF-A") || u.contains("Q1") || u.contains("1区") || u.contains("顶级") || u.contains("A*") || u.contains("TOP") || u.hasPrefix("UTD") || u.contains("FT50") { return .red }
+        if u.contains("CCF-B") || u.contains("Q2") || u.contains("2区") || u == "CSSCI" || u.contains("权威") || u.contains("CSRANKINGS") { return .orange }
+        if u.contains("CCF-C") || u.contains("Q3") || u.contains("3区") || u.contains("扩") || u.contains("核心") { return .blue }
+        if u.contains("预印本") { return .gray }
+        return .teal
+    }
+
+    var body: some View {
+        if let v = meta.venueInfo, !v.short.isEmpty {
+            HStack(spacing: 4) {
+                Image(systemName: v.kind.contains("会议") ? "person.3" : v.kind.contains("预印") ? "doc.badge.clock" : "books.vertical").font(.system(size: 8)).foregroundStyle(.secondary)
+                Text(v.short + (v.year.isEmpty ? "" : " " + v.year)).font(.caption2.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+                ForEach(v.badges.prefix(5), id: \.self) { b in
+                    Text(b).font(.system(size: 9, weight: .semibold)).padding(.horizontal, 4).padding(.vertical, 1)
+                        .foregroundStyle(Self.color(b)).background(Self.color(b).opacity(0.13), in: RoundedRectangle(cornerRadius: 3))
+                }
+            }
+            .help([v.name, v.kind, v.badges.joined(separator: " · "), v.note].filter { !$0.isEmpty }.joined(separator: "\n"))
+        } else if !meta.venue.isEmpty {
+            Text(meta.venue).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
         }
     }
 }

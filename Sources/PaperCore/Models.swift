@@ -28,6 +28,8 @@ public struct PaperMeta: Codable, Identifiable, Hashable, Sendable {
     public var starred: Bool?
     /// 导入清单里给出的本地 PDF 路径（例如 Zotero 导出的附件路径）
     public var localFile: String?
+    /// 来源和等级（见 Venue.swift）
+    public var venueInfo: VenueInfo?
     /// 重要程度 1–5（0 或 nil 表示没标）
     public var importance: Int?
     /// 所在的文件夹（PaperCollection 的 id）
