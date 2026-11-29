@@ -115,7 +115,7 @@ extension Checks {
         check("速读用快速模型、方法用主力模型", prof?.meta.model == "mock-fast" && meth?.meta.model == "mock-strong", "\(prof?.meta.model ?? "") \(meth?.meta.model ?? "")")
         check("思考过程单独保存，不混进正文", meth?.meta.think.contains("推理") == true && meth?.text.contains("<think>") == false)
         let weakReq = MockLLM.seen.first { MockLLM.userText($0).contains("任务：不足与风险") }
-        check("汇总类模块带上了前面的分析", MockLLM.userText(weakReq).contains("前序带读结果") && MockLLM.userText(weakReq).contains("【方法深读】"))
+        check("汇总类模块带上了前面的分析", MockLLM.userText(weakReq).contains("前序带读结果") && MockLLM.userText(weakReq).contains("【方法与研究设计】"))
         check("一句话总结写入列表摘要", store.readString(m.id, "summary.txt") == "只用注意力机制做序列转换。", store.readString(m.id, "summary.txt"))
         check("再次一键带读不重复生成", eng.pendingModules(m.id, modeID: "deep").isEmpty)
 
@@ -131,9 +131,9 @@ extension Checks {
         let pr = eng.runModule(m.id, "review")
         await pr.wait()
         let panel = store.moduleResult(m.id, "review")
-        check("多审稿人：3 位审稿人 + AC 共 4 次调用", pr.status == .done && MockLLM.seen.count == 4, "\(pr.error) \(MockLLM.seen.count)")
-        check("多审稿人：结果包含三份意见和 AC 汇总", panel?.text.contains("审稿人 A（方法与技术正确性）") == true && panel?.text.contains("审稿人 C") == true && panel?.text.contains("# AC 汇总") == true && panel?.meta.style == "panel")
-        check("AC 能看到三位审稿人的意见", MockLLM.userText(MockLLM.seen.last).contains("<三位审稿人的意见>") && MockLLM.userText(MockLLM.seen.last).contains("审稿人 B（实验设计与证据强度）"))
+        check("多审稿人：3 位审稿人 + 主审共 4 次调用", pr.status == .done && MockLLM.seen.count == 4, "\(pr.error) \(MockLLM.seen.count)")
+        check("多审稿人：结果包含三份意见和主审汇总", panel?.text.contains("审稿人 A（问题、理论与贡献）") == true && panel?.text.contains("审稿人 C") == true && panel?.text.contains("# 主审汇总") == true && panel?.meta.style == "panel")
+        check("主审能看到三位审稿人的意见", MockLLM.userText(MockLLM.seen.last).contains("<三位审稿人的意见>") && MockLLM.userText(MockLLM.seen.last).contains("审稿人 B（方法与研究设计）"))
         cfg.reviewStyle = "single"
 
         // 真实审稿对照
@@ -163,8 +163,8 @@ extension Checks {
         // 问答和分析的分工：提问时带上正在看的部分，但不写进记录；按要求改写会带上上一版
         MockLLM.reset()
         let before = store.moduleResult(m.id, "method")?.text ?? ""
-        await eng.chat(m.id, message: "这个为什么有效？", viewing: "方法深读").wait()
-        check("问答带上正在看的部分，记录里只留问题本身", MockLLM.userText(MockLLM.seen.last).contains("正在看带读里的「方法深读」") && store.chat(m.id).suffix(2).first?.content == "这个为什么有效？")
+        await eng.chat(m.id, message: "这个为什么有效？", viewing: "方法与研究设计").wait()
+        check("问答带上正在看的部分，记录里只留问题本身", MockLLM.userText(MockLLM.seen.last).contains("正在看带读里的「方法与研究设计」") && store.chat(m.id).suffix(2).first?.content == "这个为什么有效？")
         check("问答不改动分析", store.moduleResult(m.id, "method")?.text == before && !before.isEmpty)
         MockLLM.reset()
         await eng.runModule(m.id, "method", instruction: "多讲讲位置编码").wait()
@@ -251,7 +251,7 @@ extension Checks {
         await cmp.wait()
         check("多篇对比：自动补档案并保存结果", cmp.status == .done && store.compares().count == 1 && store.moduleResult(m2.id, "profile") != nil, cmp.error)
         let md = eng.exportMarkdown(m.id)
-        check("导出 Markdown 含各模块和问答", md.contains("# 方法深读") && md.contains("# 问答记录") && md.hasPrefix("# Attention Is All You Need"))
+        check("导出 Markdown 含各模块和问答", md.contains("# 方法与研究设计") && md.contains("# 问答记录") && md.hasPrefix("# Attention Is All You Need"))
         store.writeString(m.id, "notes.md", "这里记一下：位置编码很关键")
         let hits = LibrarySearch.search("位置编码", store: store, modules: eng.modules())
         check("全库搜索命中笔记", hits.contains { $0.place == "notes" && $0.paperID == m.id })
@@ -320,10 +320,10 @@ extension Checks {
         let pl = PromptLibrary(store: s2)
         check("自带提示词可读", pl.text("_system.md").contains("证据优先") && pl.modules().count == 12)
         let name = "04_method.md"
-        pl.save(name, pl.raw(name).replacingOccurrences(of: "title: 方法深读", with: "title: 方法精读"))
+        pl.save(name, pl.raw(name).replacingOccurrences(of: "title: 方法与研究设计", with: "title: 方法精读"))
         check("用户修改的提示词覆盖自带版本", pl.modules().first { $0.id == "method" }?.title == "方法精读" && pl.isCustomized(name))
         pl.reset(name)
-        check("恢复默认", pl.modules().first { $0.id == "method" }?.title == "方法深读" && !pl.isCustomized(name))
+        check("恢复默认", pl.modules().first { $0.id == "method" }?.title == "方法与研究设计" && !pl.isCustomized(name))
 
         // 配置向后兼容
         let old = Data(#"{"providers":[],"focus":"x","roles":{"strong":{"provider":"a","model":"b"}}}"#.utf8)

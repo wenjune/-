@@ -30,7 +30,6 @@ struct ImportSheet: View {
     @State private var text = ""
     @State private var fetch = true
     @State private var run = false
-    @State private var field = "cs"
 
     var body: some View {
         SheetFrame(title: "导入论文") {
@@ -40,7 +39,6 @@ struct ImportSheet: View {
                 Text("知网 / 文献库导出").tag("cite")
                 Text("PDF 文件").tag("pdf")
             }.pickerStyle(.segmented).labelsHidden()
-            Picker("学科版本", selection: $field) { ForEach(Field.all) { Text($0.name).tag($0.id) } }.frame(width: 240)
             switch mode {
             case "links":
                 Text("每行一个链接：arXiv、OpenReview 或 PDF 直链。链接后面可以跟标题。").font(.callout).foregroundStyle(.secondary)
@@ -67,15 +65,13 @@ struct ImportSheet: View {
                 HStack {
                     Spacer()
                     Button("导入") {
-                        var rows = mode == "csv" ? CSVImport.parse(text) : mode == "cite" ? CitationImport.parse(text, field: field) : CSVImport.parseLinks(text)
-                        for i in rows.indices where rows[i].field == nil { rows[i].field = field }
+                        let rows = mode == "csv" ? CSVImport.parse(text) : mode == "cite" ? CitationImport.parse(text) : CSVImport.parseLinks(text)
                         state.importRows(rows, fetch: fetch && mode != "cite", run: run)
                         state.sheet = nil
                     }.keyboardShortcut(.defaultAction).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
-        .onAppear { field = state.fieldTab; if field == "comm" { mode = "cite" } }
     }
 
     var editor: some View {
@@ -273,7 +269,6 @@ struct EditMetaSheet: View {
                 TextField("PDF 链接", text: $m.pdfURL, prompt: Text("留空则根据链接自动推断"))
                 TextField("标签", text: $tags, prompt: Text("用分号分隔"))
                 TextField("评分", text: $m.score)
-                Picker("学科版本", selection: Binding(get: { m.field ?? state.config.defaultField }, set: { m.field = $0 })) { ForEach(Field.all) { Text($0.name).tag($0.id) } }
                 TextField("备注", text: $m.note, axis: .vertical).lineLimit(2...4)
             }
             HStack {
@@ -282,11 +277,11 @@ struct EditMetaSheet: View {
                     let tagList = tags.split(whereSeparator: { ";；,，".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
                     let edited = m
                     state.store.updateMeta(m.id) { x in
-                        x.title = edited.title; x.url = edited.url; x.score = edited.score; x.note = edited.note; x.tags = tagList; x.field = edited.field
+                        x.title = edited.title; x.url = edited.url; x.score = edited.score; x.note = edited.note; x.tags = tagList
                         x.pdfURL = edited.pdfURL.isEmpty ? CSVImport.derivePDFURL(edited.url) : edited.pdfURL
                     }
                     if !state.engine.isBusy(m.id) { state.store.syncFolderName(m.id) }
-                    state.setField(m.id, edited.field ?? state.config.defaultField)
+                    state.paperChanged(m.id)
                     state.sheet = nil
                 }.keyboardShortcut(.defaultAction)
             }
@@ -298,7 +293,7 @@ struct EditMetaSheet: View {
 
 struct JobsPopover: View {
     @EnvironmentObject var state: AppState
-    static let kind = ["batch": "批量", "pipeline": "一键带读", "module": "模块", "fetch": "获取全文", "compare": "对比", "chat": "问答", "dig": "逐点深挖", "find": "找论文", "screen": "筛选", "openreview": "OpenReview", "restore": "取回 PDF"]
+    static let kind = ["batch": "批量", "pipeline": "一键带读", "module": "模块", "fetch": "获取全文", "compare": "对比", "chat": "问答", "dig": "逐点深挖", "find": "找论文", "persona": "阅读身份", "screen": "筛选", "openreview": "OpenReview", "restore": "取回 PDF"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -368,7 +363,7 @@ struct DiscoverSheet: View {
     @State private var message = ""
     @State private var run: LiveRun?
 
-    var key: String { source == "find" ? "find-\(state.fieldTab)" : source == "daily" ? "arxiv-\(category)-\(days)d" : "\(source)-\(venue)-\(year)-\(keyword)".replacingOccurrences(of: " ", with: "_") }
+    var key: String { source == "find" ? "find" : source == "daily" ? "arxiv-\(category)-\(days)d" : "\(source)-\(venue)-\(year)-\(keyword)".replacingOccurrences(of: " ", with: "_") }
     var shown: [FeedItem] {
         Discover.filter(items, keywords: filterText).filter { minScore == 0 || ($0.score ?? -1) >= minScore }
             .sorted { ($0.score ?? -1, $0.date) > ($1.score ?? -1, $1.date) }
@@ -384,7 +379,6 @@ struct DiscoverSheet: View {
                     Text("CVF 官方录用列表").tag("cvf")
                 }.labelsHidden().frame(width: 230)
                 if source == "find" {
-                    Text(Field.name(state.fieldTab)).font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("OpenAlex Key…") { oaKey = state.secrets.key(for: "openalex"); showKey = true }.controlSize(.small)
                         .popover(isPresented: $showKey) {
@@ -505,7 +499,7 @@ struct DiscoverSheet: View {
         picked = []
         if given == nil { plan = nil; items = [] }
         let k = key
-        run = state.engine.find(req, field: state.fieldTab, plan: given, onPlan: { plan = $0; state.engine.savePlan(k, $0) }, onItems: { got in
+        run = state.engine.find(req, plan: given, onPlan: { plan = $0; state.engine.savePlan(k, $0) }, onItems: { got in
             items = got
             state.engine.saveFeed(k, got)
         })
@@ -555,7 +549,7 @@ struct DiscoverSheet: View {
     }
 
     func add(_ read: Bool) {
-        state.addFromDiscover(items.filter { picked.contains($0.id) }, read: read, field: source == "find" ? state.fieldTab : "cs")
+        state.addFromDiscover(items.filter { picked.contains($0.id) }, read: read)
         picked = []
     }
 

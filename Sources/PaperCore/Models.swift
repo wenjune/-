@@ -26,8 +26,6 @@ public struct PaperMeta: Codable, Identifiable, Hashable, Sendable {
     public var pdfEdited: Bool?
     public var lastOpened: Double?
     public var starred: Bool?
-    /// 学科版本：cs（计算机科学）或 comm（传播学）。nil 表示用设置里的默认值。
-    public var field: String?
     /// 导入清单里给出的本地 PDF 路径（例如 Zotero 导出的附件路径）
     public var localFile: String?
     /// 读这篇论文的目的（见 Purpose）。nil 表示用设置里的默认值。
@@ -203,8 +201,6 @@ public struct AppConfig: Codable, Equatable {
     ]
     public var moduleRoles: [String: String] = [:]
     public var focus: String = "3D 生成、城市场景、建筑、CAD，以及 LLM Agent 与这些方向的结合"
-    /// 传播学方向的研究方向（计算机方向用上面的 focus）
-    public var focusComm: String = ""
     /// 默认的阅读目的
     public var purpose: String = "triage"
     /// 模块生成后，把没有核对到的引句交给模型对照原文修正一次
@@ -217,15 +213,13 @@ public struct AppConfig: Codable, Equatable {
     public var modes: [ReadingMode] = AppConfig.defaultModes
     public var defaultMode: String = "quick"
     /// 配置格式的版本，用于升级旧配置
-    public var configVersion: Int = 4
+    public var configVersion: Int = 5
     /// 实验审查时附带实验章节的页面截图（需要多模态模型）
     public var attachPageImages: Bool = false
     public var maxPageImages: Int = 8
     /// 订阅额度用尽时自动等待重置后继续
     public var waitForQuota: Bool = true
     public var notify: Bool = true
-    /// 新导入论文默认的学科版本
-    public var defaultField: String = "cs"
     /// PDF 归档位置
     public var archive: ArchiveConfig = ArchiveConfig()
     /// 本地 PDF 的总大小上限（MB），0 表示不限制。超出后把最久没打开的自动归档或释放。
@@ -235,8 +229,6 @@ public struct AppConfig: Codable, Equatable {
                                       "如果要复现，最难的是哪一步？", "和最接近的工作相比，到底新在哪？", "如果用到建筑或城市场景，需要改什么？"]
 
     public init() {}
-
-    public func focus(for field: String) -> String { field == "comm" ? focusComm : focus }
 
     public static let defaultModes: [ReadingMode] = [
         ReadingMode(id: "quick", name: "速读", modules: ["brief"]),
@@ -259,17 +251,6 @@ public struct AppConfig: Codable, Equatable {
         return !s.model.isEmpty && provider(s.provider) != nil
     }
     public func mode(_ id: String) -> ReadingMode { modes.first { $0.id == id } ?? modes.first ?? AppConfig.defaultModes[1] }
-}
-
-public struct Field: Identifiable, Hashable {
-    public var id: String
-    public var name: String
-    public var hint: String
-    public static let all = [
-        Field(id: "cs", name: "计算机科学", hint: "按顶会审稿的标准：技术正确性、实验证据、创新性、可复现性"),
-        Field(id: "comm", name: "传播学", hint: "按期刊匿名评审的标准：理论对话、研究设计、测量与抽样、论证与贡献"),
-    ]
-    public static func name(_ id: String) -> String { all.first { $0.id == id }?.name ?? id }
 }
 
 /// 阅读目的。同一篇论文，为了不同的目的去读，要看的东西不一样。

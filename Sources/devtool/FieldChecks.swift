@@ -7,20 +7,21 @@ extension Checks {
     /// 学科版本、知网适配、扫描件识别、发现
     @MainActor
     static func fields() async {
-        section("学科版本：计算机科学 / 传播学")
+        section("阅读身份：读之前先看题目、摘要和来源")
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent("paperreader-field-\(UUID().uuidString.prefix(8))")
         defer { try? fm.removeItem(at: dir) }
         let store = Store(root: dir)
         let pl = PromptLibrary(store: store)
-        let cs = pl.modules("cs"), comm = pl.modules("comm")
-        check("两个版本各 12 个模块，模块编号一致", cs.count == 12 && cs.map(\.id) == comm.map(\.id), "\(comm.map(\.id))")
-        check("传播学版的模块名称和内容不同", comm.first { $0.id == "method" }?.title == "研究设计与方法" && comm.first { $0.id == "experiments" }?.body.contains("替代解释") == true)
-        check("两个版本的总原则都要求全面视角", pl.text("_system.md", "cs").contains("全面视角") && pl.text("_system.md", "comm").contains("全面视角") && pl.text("_system.md", "comm").contains("传播学"))
-        check("通用提示词两个版本共用", pl.text("_chat.md", "comm") == pl.text("_chat.md", "cs") && !pl.text("_screen.md", "cs").isEmpty)
-        pl.save("04_method.md", pl.raw("04_method.md", "comm").replacingOccurrences(of: "title: 研究设计与方法", with: "title: 方法"), "comm")
-        check("修改传播学版不影响计算机版", pl.modules("comm").first { $0.id == "method" }?.title == "方法" && pl.modules("cs").first { $0.id == "method" }?.title == "方法深读")
-        pl.reset("04_method.md", "comm")
+        let mods = pl.modules()
+        check("一套提示词，12 个模块，不再分学科", mods.count == 12 && mods.first { $0.id == "method" }?.title == "方法与研究设计" && mods.first { $0.id == "experiments" }?.title == "证据审查"
+              && !fm.fileExists(atPath: Resources.prompts.appendingPathComponent("cs").path) && !fm.fileExists(atPath: Resources.prompts.appendingPathComponent("comm").path), "\(mods.map(\.title))")
+        check("总原则不再写死身份，只留通用规则", pl.text("_system.md").contains("全面视角") && pl.text("_system.md").contains("〈身份〉") && !pl.text("_system.md").contains("你是一位资深") && !pl.text("_persona.md").isEmpty)
+        pl.save("04_method.md", pl.raw("04_method.md").replacingOccurrences(of: "title: 方法与研究设计", with: "title: 方法"))
+        check("提示词可以修改和恢复", pl.modules().first { $0.id == "method" }?.title == "方法" && pl.isCustomized("04_method.md"))
+        pl.reset("04_method.md")
+        check("恢复默认", pl.modules().first { $0.id == "method" }?.title == "方法与研究设计" && !pl.isCustomized("04_method.md"))
+        check("从身份设定里取出显示用的一句", Engine.personaLine("**身份**：你是一位平台研究方向的传播学者，熟悉话语分析。\n\n**论文类型**：定性") == "平台研究方向的传播学者" && Engine.personaLine("随便写的") == "")
 
         let client = LLMClient(session: MockLLM.session())
         let eng = Engine(store: store, secrets: MemorySecrets(), client: client, fetcher: Fetcher(session: MockLLM.session()))
@@ -28,39 +29,85 @@ extension Checks {
         cfg.providers = [provider("openai")]
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "mock-strong")
         eng.config = cfg
+        func sysOf(_ r: MockLLM.Seen?) -> String { ((r?.body["messages"] as? [[String: Any]])?.first?["content"] as? String) ?? "" }
+        func personaCalls() -> [MockLLM.Seen] { MockLLM.seen.filter { sysOf($0).contains("身份设定") } }
         if let pdf = try? Data(contentsOf: fixtures.appendingPathComponent("1706.03762.pdf")) {
-            var m = PaperMeta(id: "p_comm", title: "A Communication Paper")
-            m.field = "comm"
+            var m = PaperMeta(id: "p_any", title: "Attention Is All You Need")
+            m.venue = "NeurIPS 2017"
             store.upsert([m])
-            _ = try? await eng.ingest(m.id, data: pdf, source: "测试")
+            _ = try? await eng.ingest(m.id, data: pdf, source: "测试导入")
             MockLLM.reset()
             await eng.runModule(m.id, "method").wait()
-            let req = MockLLM.seen.first { MockLLM.userText($0).contains("研究设计与方法") }
-            let sys = (req?.body["messages"] as? [[String: Any]])?.first?["content"] as? String ?? ""
-            check("传播学论文用传播学的提示词", sys.contains("传播学学者") && req != nil)
-            check("总原则后面带上读者画像：学科和阅读目的", sys.contains("<读者>") && sys.contains("学科：传播学") && sys.contains("这次读这篇论文的目的：判断值不值得读"))
+            let pc = personaCalls(), pu = MockLLM.userText(pc.first)
+            check("第一次生成之前先定身份：只看题目、来源、开头、章节标题和结尾", pc.count == 1 && MockLLM.seen.first.map { sysOf($0).contains("身份设定") } == true && pu.contains("标题：Attention Is All You Need") && pu.contains("来源：NeurIPS 2017")
+                  && pu.contains("正文语言：英文") && pu.contains("<开头>") && pu.contains("<章节标题>") && pu.contains("<结尾>") && pu.count < 9000 && !pu.contains("<论文全文>"), "\(pc.count) \(pu.count)")
+            check("身份设定存在论文文件夹里", eng.persona(m.id).hasPrefix("**身份**：你是序列建模方向的审稿人") && fm.fileExists(atPath: store.paperDir(m.id).appendingPathComponent("persona.md").path), eng.persona(m.id))
+            let req = MockLLM.seen.first { MockLLM.userText($0).contains("<任务：方法与研究设计>") }
+            let sys = sysOf(req)
+            check("之后的调用以这份身份开头，再接通用规则和读者", sys.hasPrefix("<身份>\n**身份**：你是序列建模方向的审稿人") && sys.contains("- 消融是否覆盖每个核心设计") && sys.contains("全面视角") && sys.contains("<读者>") && sys.contains("这次读这篇论文的目的：判断值不值得读") && !sys.contains("学科："), String(sys.prefix(120)))
             store.updateMeta(m.id) { $0.purpose = "use" }
-            cfg.focusComm = "平台治理与数字劳动"
+            cfg.focus = "平台治理与数字劳动"
             eng.config = cfg
             MockLLM.reset()
             await eng.runModule(m.id, "brief").wait()
-            let bsys = (MockLLM.seen.first?.body["messages"] as? [[String: Any]])?.first?["content"] as? String ?? ""
-            check("每篇论文可以单独设阅读目的，研究方向按学科区分", bsys.contains("目的：为我的研究所用") && bsys.contains("研究方向：平台治理与数字劳动") && !bsys.contains("3D 生成"))
+            let bsys = sysOf(MockLLM.seen.first)
+            check("已经有身份时不再重新生成", personaCalls().isEmpty && bsys.hasPrefix("<身份>\n**身份**：你是序列建模方向的审稿人"))
+            check("每篇论文可以单独设阅读目的，带上研究方向", bsys.contains("目的：为我的研究所用") && bsys.contains("研究方向：平台治理与数字劳动"))
             check("速读一次调用写完，带学术脉络和按目的的用法", MockLLM.seen.filter { MockLLM.userText($0).contains("<任务：速读>") }.count == 1 && MockLLM.userText(MockLLM.seen.first).contains("## 学术脉络") && MockLLM.userText(MockLLM.seen.first).contains("## 对你有什么用") && MockLLM.userText(MockLLM.seen.first).contains("可以引用的论点或数据") && !MockLLM.userText(MockLLM.seen.first).contains("最该追问作者") && !MockLLM.userText(MockLLM.seen.first).contains("{{purpose}}"))
+            eng.savePersona(m.id, "**身份**：你是一位只关心可复现性的工程师。")
+            MockLLM.reset()
+            await eng.chat(m.id, message: "怎么复现？").wait()
+            check("研究者改过的身份会被采用，问答也用它", sysOf(MockLLM.seen.last).hasPrefix("<身份>\n**身份**：你是一位只关心可复现性的工程师。") && personaCalls().isEmpty)
+            MockLLM.personaFail = true
+            let re1 = eng.regeneratePersona(m.id)
+            await re1.wait()
+            check("重新生成失败时保留原来的身份", re1.status == .error && eng.persona(m.id).contains("可复现性的工程师"))
+            MockLLM.personaFail = false
+            await eng.regeneratePersona(m.id).wait()
+            check("重新生成身份", eng.persona(m.id).hasPrefix("**身份**：你是序列建模方向的审稿人"))
             cfg.reviewStyle = "panel"
             eng.config = cfg
+            MockLLM.reset()
             await eng.runModule(m.id, "review").wait()
-            check("传播学的三位评审人和责任编辑", store.moduleResult(m.id, "review")?.text.contains("审稿人 A（理论与文献对话）") == true && MockLLM.userText(MockLLM.seen.last).contains("编辑决定"))
+            check("三位审稿人和主审用同一份身份", store.moduleResult(m.id, "review")?.text.contains("审稿人 A（问题、理论与贡献）") == true && store.moduleResult(m.id, "review")?.text.contains("# 主审汇总") == true
+                  && MockLLM.seen.filter { MockLLM.userText($0).contains("<任务：") }.allSatisfy { sysOf($0).hasPrefix("<身份>\n**身份**：你是序列建模方向的审稿人") })
+            cfg.reviewStyle = "single"
+            eng.config = cfg
+
+            // 同一篇论文的几个模块同时开始时，身份只生成一次；生成失败时用通用身份，不影响带读
+            var m2 = PaperMeta(id: "p_two", title: "Second Paper")
+            m2.venue = "arXiv"
+            store.upsert([m2])
+            _ = try? await eng.ingest(m2.id, data: pdf, source: "测试导入")
+            MockLLM.reset()
+            await eng.runPipeline(m2.id, modeID: "deep").wait()
+            check("几个模块并行时身份只生成一次", personaCalls().count == 1 && store.doneModules(m2.id).count == 4 && !eng.persona(m2.id).isEmpty, "\(personaCalls().count) \(store.doneModules(m2.id))")
+            var m3 = PaperMeta(id: "p_three", title: "Third Paper")
+            m3.venue = ""
+            store.upsert([m3])
+            _ = try? await eng.ingest(m3.id, data: pdf, source: "测试导入")
+            MockLLM.reset()
+            MockLLM.personaFail = true
+            let r3 = eng.runModule(m3.id, "brief")
+            await r3.wait()
+            MockLLM.personaFail = false
+            let s3 = sysOf(MockLLM.seen.first { MockLLM.userText($0).contains("<任务：速读>") })
+            check("身份没生成出来时用通用身份，带读照常完成，下次再试", r3.status == .done && eng.persona(m3.id).isEmpty && s3.contains("严谨的学术论文评审人") && r3.log.contains { $0.contains("通用身份") }, "\(r3.error) \(r3.log)")
         }
+        // 旧配置：两个学科的研究方向合并成一条
+        let old = Store(root: dir.appendingPathComponent("old"))
+        try? fm.createDirectory(at: old.root, withIntermediateDirectories: true)
+        try? #"{"configVersion": 4, "focus": "3D 生成", "focusComm": "平台研究", "defaultField": "comm"}"#.write(to: old.root.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+        check("旧配置升级：两个学科的研究方向合并", old.loadConfig().focus == "3D 生成；平台研究" && old.loadConfig().configVersion == 5, old.loadConfig().focus)
 
         section("知网适配")
         let endnote = "%0 Journal Article\n%A 张三\n%A 李四\n%T 平台社会中的算法可见性研究\n%J 新闻与传播研究\n%D 2024\n%K 算法;可见性;平台\n%X 本文基于深度访谈……\n\n%0 Journal Article\n%T 短视频与乡村传播\n%J 国际新闻界\n%D 2023\n"
-        let e = CitationImport.parse(endnote, field: "comm")
-        check("知网 EndNote 导出：两条题录", e.count == 2 && e[0].title == "平台社会中的算法可见性研究" && e[0].venue == "新闻与传播研究 2024" && e[0].tags == ["算法", "可见性", "平台"] && e[0].extra["作者"] == "张三; 李四" && e[0].field == "comm", "\(e)")
+        let e = CitationImport.parse(endnote)
+        check("知网 EndNote 导出：两条题录", e.count == 2 && e[0].title == "平台社会中的算法可见性研究" && e[0].venue == "新闻与传播研究 2024" && e[0].tags == ["算法", "可见性", "平台"] && e[0].extra["作者"] == "张三; 李四", "\(e)")
         let refworks = "RT Journal Article\nA1 王五\nT1 健康传播中的恐惧诉求\nJF 新闻大学\nYR 2022\nK1 健康传播;恐惧诉求\nAB 摘要内容\n"
-        check("知网 RefWorks 导出", CitationImport.parse(refworks, field: nil).first?.title == "健康传播中的恐惧诉求")
+        check("知网 RefWorks 导出", CitationImport.parse(refworks).first?.title == "健康传播中的恐惧诉求")
         let gb = "[1]赵六,钱七.社交媒体使用与政治参与[J].现代传播,2021,43(5):12-20.\n[2]孙八.数字劳动研究述评[J].新闻界,2020(3):5-9."
-        let g = CitationImport.parse(gb, field: "comm")
+        let g = CitationImport.parse(gb)
         check("GB/T 7714 参考文献格式", g.count == 2 && g[0].title == "社交媒体使用与政治参与" && g[0].venue.hasPrefix("现代传播") && g[0].venue.hasSuffix("2021"), "\(g.map { "\($0.title)|\($0.venue)" })")
         check("能识别粘贴的是题录", CitationImport.looksLikeCitations(endnote) && CitationImport.looksLikeCitations(gb) && !CitationImport.looksLikeCitations("标题,链接\na,b"))
         store.upsert(e)
@@ -108,23 +155,23 @@ extension Checks {
         check("被拦截返回网页、额度用完时给出明确的错误，而不是当成没有结果", blocked.contains("不是预期的数据") && quota.contains("额度用完") && MockLLM.seen.filter { $0.path == "/works" }.count >= 2, blocked + " / " + quota)
         let pp1 = Finder.parsePlan("x {\"understanding\": \"u\", \"criteria\": [\"c1\", \" \"], \"queries\": [{\"source\": \"arxiv\", \"q\": \"all:nerf\", \"cat\": \"cs.CV\", \"year_from\": 2023}, {\"q\": \"\"}], \"cnki\": \"\"} y")
         check("解析检索计划（容忍多余文字，丢掉空的和不认识的检索源）", pp1?.queries.count == 1 && pp1?.queries[0].cat == "cs.CV" && pp1?.queries[0].yearFrom == 2023 && pp1?.criteria == ["c1"] && Finder.parsePlan("没有 JSON") == nil)
-        check("没有模型时直接用原话检索", Finder.fallbackPlan("urban gaussian splatting", field: "cs").queries.map(\.source) == ["openalex", "arxiv"] && Finder.fallbackPlan("算法可见性", field: "comm").queries.count == 1)
+        check("没有模型时直接用原话检索", Finder.fallbackPlan("urban gaussian splatting").queries.map(\.source) == ["openalex", "arxiv"] && Finder.fallbackPlan("算法可见性").queries.count == 1)
         var gotPlan: FindPlan?, gotItems: [FeedItem] = []
         MockLLM.reset()
-        let fr = eng.find("近三年研究算法可见性怎样影响创作者的论文", field: "comm", onPlan: { gotPlan = $0 }, onItems: { gotItems = $0 })
+        let fr = eng.find("近三年研究算法可见性怎样影响创作者的论文", onPlan: { gotPlan = $0 }, onItems: { gotItems = $0 })
         await fr.wait()
         check("找论文：模型拟定检索式和入选标准，给出知网检索式", fr.status == .done && gotPlan?.understanding == "找研究算法可见性的论文" && gotPlan?.queries.count == 2 && gotPlan?.queries[0].yearFrom == 2022 && gotPlan?.queries[0].sort == "cited" && gotPlan?.cnki.hasPrefix("SU=(") == true, "\(fr.error) \(String(describing: gotPlan))")
         check("找论文：每条检索式记录命中数，结果合并去重", gotPlan?.queries.map(\.hits) == [2, 2] && gotItems.count == 3 && gotItems.filter { $0.title.lowercased().hasPrefix("algorithmic") }.count == 1, "\(gotItems.map(\.title))")
         check("找论文：按入选标准打分并排序，带上理由", gotItems.map(\.score) == [5, 4, 1] && gotItems.first?.title == "Closed access paper" && gotItems.first?.reason == "理由2" && gotItems.dropFirst().first?.pdfURL == "https://journals.example/a.pdf", "\(gotItems.map { "\($0.score ?? -1) \($0.title)" })")
         let screenReq = MockLLM.seen.last.map { (($0.body["messages"] as? [[String: Any]])?.first?["content"] as? String) ?? ($0.body["system"] as? String) ?? "" } ?? ""
-        check("找论文：筛选时带上这次的要求和入选标准", screenReq.contains("研究者这次要找的论文：近三年研究算法可见性") && screenReq.contains("- 研究对象是创作者") && screenReq.contains("传播学研究者"))
+        check("找论文：筛选时带上这次的要求和入选标准", screenReq.contains("研究者这次要找的论文：近三年研究算法可见性") && screenReq.contains("- 研究对象是创作者"))
         var edited = gotPlan ?? FindPlan()
         edited.queries = [FindQuery(source: "openalex", q: "second only")]
         MockLLM.reset()
-        await eng.find("同上", field: "comm", plan: edited, onPlan: { gotPlan = $0 }, onItems: { gotItems = $0 }).wait()
+        await eng.find("同上", plan: edited, onPlan: { gotPlan = $0 }, onItems: { gotItems = $0 }).wait()
         check("找论文：改了检索式重来时不再让模型重拟", gotItems.count == 2 && !MockLLM.seen.contains { ($0.body["system"] as? String ?? "").contains("检索计划") || ((($0.body["messages"] as? [[String: Any]])?.first?["content"] as? String) ?? "").contains("检索计划") })
-        let added = eng.addFeedItems(Array(gotItems.prefix(1)), field: "comm").first ?? ""
-        check("找到的论文加入资料库：学科、被引", store.meta(added)?.field == "comm" && store.meta(added)?.extra["被引"] != nil, "\(String(describing: store.meta(added)?.extra))")
+        let added = eng.addFeedItems(Array(gotItems.prefix(1))).first ?? ""
+        check("找到的论文加入资料库：带上被引和入选理由", store.meta(added)?.extra["被引"] != nil && store.meta(added)?.extra["入选理由"] != nil, "\(String(describing: store.meta(added)?.extra))")
 
         section("发现：arXiv 与顶会")
         let xml = "<feed><entry><id>http://arxiv.org/abs/2611.01234v2</id><published>2026-11-25T18:59:59Z</published><title>A  Great\n 3D Paper</title><summary>We do &amp; show.</summary><author><name>A One</name></author><author><name>B Two</name></author><arxiv:comment>Accepted to CVPR 2027</arxiv:comment><link title=\"pdf\" href=\"http://arxiv.org/pdf/2611.01234v2\"/></entry><entry><id>http://arxiv.org/abs/2611.00001v1</id><published>2026-11-24T10:00:00Z</published><title>Other</title><summary>Text about language.</summary><author><name>C</name></author></entry></feed>"
@@ -139,7 +186,7 @@ extension Checks {
         var scored = items
         scored[0].score = 5; scored[0].summary = "做了 3D 生成"
         let ids = eng.addFeedItems([scored[0]])
-        check("加入资料库：带上总结、来源和相关度", ids == ["ax_2611.01234"] && store.meta(ids[0])?.note == "做了 3D 生成" && store.meta(ids[0])?.field == "cs" && store.meta(ids[0])?.extra["筛选相关度"] == "5/5" && store.meta(ids[0])?.pdfURL == "https://arxiv.org/pdf/2611.01234")
+        check("加入资料库：带上总结、来源和相关度", ids == ["ax_2611.01234"] && store.meta(ids[0])?.note == "做了 3D 生成" && store.meta(ids[0])?.extra["筛选相关度"] == "5/5" && store.meta(ids[0])?.pdfURL == "https://arxiv.org/pdf/2611.01234")
         check("简报导出", Discover.digest(scored, title: "今日简报").contains("相关度：5/5") && Discover.digest(scored, title: "今日简报").contains("未评"))
         eng.saveFeed("t", scored)
         check("发现结果缓存到资料库", eng.loadFeed("t").first?.score == 5)

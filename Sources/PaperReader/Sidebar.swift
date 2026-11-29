@@ -7,9 +7,6 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("", selection: $state.fieldTab) { ForEach(Field.all) { Text($0.name).tag($0.id) } }
-                .pickerStyle(.segmented).labelsHidden().controlSize(.large).padding(.horizontal, 10).padding(.top, 8)
-                .help("切换学科：列表只显示这个学科的论文，新导入的论文也归到这里，并使用对应的提示词和评审标准")
             HStack(spacing: 6) {
                 TextField("搜索标题或标签", text: $state.search).textFieldStyle(.roundedBorder)
                 Menu {

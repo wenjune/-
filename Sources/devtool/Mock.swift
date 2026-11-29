@@ -8,6 +8,7 @@ final class MockLLM: URLProtocol {
     nonisolated(unsafe) static var files: [String: Data] = [:]
     nonisolated(unsafe) static var failPut = false
     nonisolated(unsafe) static var repairFix = false
+    nonisolated(unsafe) static var personaFail = false
     private static let lock = NSLock()
     private static var _seen: [Seen] = []
     private static var counters: [String: Int] = [:]
@@ -137,10 +138,15 @@ final class MockLLM: URLProtocol {
         }
         var text = "<think>先读全文。</think>## 模拟输出\n\n- 模型：`\(model)`\n- 任务：\(task.isEmpty ? "对比" : task)\n"
         text += "- 证据：并行化更好【P2 \"The Transformer allows for significantly more parallelization\"】，编造的引句【P3 \"this sentence was never written by the authors at all\"】，见【P4·图1】。\n"
-        let sys0 = (msgs.first?["content"] as? String) ?? (body["system"] as? String) ?? ""
+        // 系统提示词：Anthropic 协议放在 system 字段（字符串或内容块），OpenAI 协议是第一条消息
+        let sysBlocks = (body["system"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined()
+        let sys0 = (body["system"] as? String) ?? sysBlocks ?? ((msgs.first?["role"] as? String) == "system" ? (msgs.first?["content"] as? String ?? "") : "")
         if sys0.contains("逐字存在于原文") || user.contains("<需要修正的出处>") {
             let idx = Rx(#"\[(\d+)\] 说法"#).all(user).compactMap { m in Range(m.range(at: 1), in: user).flatMap { Int(user[$0]) } }
             text = MockLLM.repairFix ? "[" + idx.map { "{\"i\": \($0), \"page\": 2, \"quote\": \"The Transformer allows for significantly more parallelization\"}" }.joined(separator: ",") + "]" : "[]"
+        }
+        if sys0.contains("身份设定") {
+            text = MockLLM.personaFail ? "不知道" : "**身份**：你是序列建模方向的审稿人，长期评审机器翻译和神经网络结构的会议论文。\n\n**论文类型**：机器学习，新方法。\n\n**来源**：顶级会议论文，按会议审稿的标准。\n\n**评价标准**：\n- 消融是否覆盖每个核心设计\n- 对比是否公平\n\n**读这篇要特别留意**：\n- 提升来自结构还是算力\n\n**语言**：英文，引句保持原文。"
         }
         if sys0.contains("检索计划") {
             text = "好的：```json\n{\"understanding\": \"找研究算法可见性的论文\", \"criteria\": [\"研究对象是创作者\"], \"queries\": [{\"source\": \"openalex\", \"q\": \"algorithmic visibility\", \"year_from\": \"2022\", \"sort\": \"cited\"}, {\"source\": \"openalex\", \"q\": \"second query\"}, {\"source\": \"scholar\", \"q\": \"x\"}], \"cnki\": \"SU=('算法可见性' + '可见性') * '创作者'\"}\n```"

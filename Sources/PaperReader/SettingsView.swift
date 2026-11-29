@@ -207,10 +207,6 @@ struct ReadingSettings: View {
 
     var body: some View {
         Form {
-            Section("学科版本") {
-                Picker("新导入论文默认使用", selection: $state.config.defaultField) { ForEach(Field.all) { Text($0.name).tag($0.id) } }
-                Text("每个版本有一套独立的提示词和评审标准：计算机科学按顶会审稿，传播学按期刊匿名评审（适配定量、定性、计算和思辨性论文，以及知网的中文期刊）。每篇论文可以在标题下方单独切换。").font(.caption).foregroundStyle(.secondary)
-            }
             Section("阅读模式") {
                 Picker("一键带读默认使用", selection: $state.config.defaultMode) { ForEach(state.config.modes) { Text($0.name).tag($0.id) } }
                 ForEach($state.config.modes) { $mode in
@@ -239,8 +235,7 @@ struct ReadingSettings: View {
                 }
             }
             Section("偏好") {
-                TextField("我的研究方向（计算机科学）", text: $state.config.focus, axis: .vertical).lineLimit(2...3)
-                TextField("我的研究方向（传播学）", text: $state.config.focusComm, axis: .vertical).lineLimit(2...3)
+                TextField("我的研究方向（可以写多个方向）", text: $state.config.focus, axis: .vertical).lineLimit(2...4)
                 Picker("默认的阅读目的", selection: $state.config.purpose) { ForEach(Purpose.all) { Text($0.name).tag($0.id) } }
                 Text("研究方向和阅读目的会告诉模型：你熟悉什么、这次想从论文里得到什么，分析会据此取舍，而不是面面俱到。每篇论文可以在标题下方单独改目的。").font(.caption).foregroundStyle(.secondary)
                 Toggle("引文自检：没有在原文里找到的引句，自动对照原文修正一次", isOn: $state.config.repairCitations)
@@ -270,28 +265,25 @@ struct PromptSettings: View {
     @State private var current = ""
     @State private var text = ""
     @State private var dirty = false
-    @State private var field = "cs"
 
-    static let names = ["_system.md": "总原则（所有模块共用）", "_chat.md": "追问", "_compare.md": "多篇对比", "_figure.md": "图表讲解", "_dig.md": "逐点深挖", "_repair.md": "引文修正", "_find_plan.md": "找论文：拟定检索式", "_screen.md": "发现：筛选与总结",
-                        "_panel_r1.md": "审稿人 A（方法）", "_panel_r2.md": "审稿人 B（实验）", "_panel_r3.md": "审稿人 C（创新与价值）", "_panel_ac.md": "AC 汇总"]
+    static let names = ["_persona.md": "阅读身份：读之前先定身份", "_system.md": "总原则（所有模块共用）", "_chat.md": "追问", "_compare.md": "多篇对比", "_figure.md": "图表讲解", "_dig.md": "逐点深挖", "_repair.md": "引文修正", "_find_plan.md": "找论文：拟定检索式", "_screen.md": "发现：筛选与总结",
+                        "_panel_r1.md": "审稿人 A（问题与贡献）", "_panel_r2.md": "审稿人 B（方法与设计）", "_panel_r3.md": "审稿人 C（证据与结论）", "_panel_ac.md": "主审汇总"]
 
     var body: some View {
         HSplitView {
             List(files, id: \.self, selection: Binding(get: { current }, set: { if let f = $0 { select(f) } })) { f in
                 HStack {
                     Text(label(f)).lineLimit(1)
-                    if state.engine.prompts.isCustomized(f, field) { Spacer(); Image(systemName: "pencil.circle.fill").foregroundStyle(.orange).help("已修改") }
+                    if state.engine.prompts.isCustomized(f) { Spacer(); Image(systemName: "pencil.circle.fill").foregroundStyle(.orange).help("已修改") }
                 }.tag(f)
             }.frame(minWidth: 210, maxWidth: 260)
             VStack(alignment: .leading, spacing: 6) {
-                Picker("学科版本", selection: $field) { ForEach(Field.all) { Text($0.name).tag($0.id) } }.pickerStyle(.segmented).frame(width: 260)
-                    .onChange(of: field) { _, _ in reload(); select(current) }
                 Text("带读模块的文件开头（--- 之前）声明模块的名称、顺序、依赖（deps）、优先送入的章节（focus）和默认模型（role）。").font(.caption).foregroundStyle(.secondary)
                 TextEditor(text: $text).font(.system(size: 12, design: .monospaced)).onChange(of: text) { _, _ in dirty = true }
                 HStack {
-                    Button("恢复默认") { state.engine.prompts.reset(current, field); reload(); select(current) }.disabled(!state.engine.prompts.isCustomized(current, field))
+                    Button("恢复默认") { state.engine.prompts.reset(current); reload(); select(current) }.disabled(!state.engine.prompts.isCustomized(current))
                     Spacer()
-                    Button("保存") { state.engine.prompts.save(current, text, field); dirty = false; reload() }.disabled(!dirty).keyboardShortcut("s")
+                    Button("保存") { state.engine.prompts.save(current, text); dirty = false; reload() }.disabled(!dirty).keyboardShortcut("s")
                 }
             }.padding(10)
         }
@@ -300,18 +292,18 @@ struct PromptSettings: View {
 
     func label(_ f: String) -> String {
         if let n = Self.names[f] { return n }
-        if let m = state.engine.modules(field).first(where: { $0.fileName == f }) { return "\(m.order). \(m.title)" }
+        if let m = state.engine.modules().first(where: { $0.fileName == f }) { return "\(m.order). \(m.title)" }
         return f
     }
 
     func reload() {
-        files = state.engine.prompts.allFiles(field).sorted { ($0.hasPrefix("_") ? 1 : 0, $0) < ($1.hasPrefix("_") ? 1 : 0, $1) }
-        state.modules = state.currentID.map { state.engine.modules(for: $0) } ?? state.engine.modules()
+        files = state.engine.prompts.allFiles().sorted { ($0.hasPrefix("_") ? 1 : 0, $0) < ($1.hasPrefix("_") ? 1 : 0, $1) }
+        state.modules = state.engine.modules()
     }
 
     func select(_ f: String) {
         current = f
-        text = state.engine.prompts.raw(f, field)
+        text = state.engine.prompts.raw(f)
         DispatchQueue.main.async { dirty = false }
     }
 }

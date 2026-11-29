@@ -40,6 +40,8 @@ struct PaperDetail {
     var reviews = ""
     var notes = ""
     var chat: [ChatMsg] = []
+    /// 这篇论文的阅读身份（见 PaperCore/Persona.swift）
+    var persona = ""
     var pdfState = "none"
     var usage = Usage()
 }
@@ -79,8 +81,6 @@ final class AppState: ObservableObject {
     @Published var pendingQuestion = ""
     @Published var regionMode = false
     @Published var storageLine = ""
-    /// 侧边栏顶部的学科切换：决定列表里显示哪个学科的论文，也是新导入论文的默认学科
-    @Published var fieldTab = "cs" { didSet { if fieldTab != oldValue { config.defaultField = fieldTab } } }
     var pages: PaperPages?
     private var bag = Set<AnyCancellable>()
     private var noteTimer: Timer?
@@ -101,9 +101,7 @@ final class AppState: ObservableObject {
         engine.onPaperChanged = { [weak self] pid in self?.paperChanged(pid) }
         engine.onRunFinished = { [weak self] run in self?.runFinished(run) }
         reloadRows()
-        fieldTab = config.defaultField
-        if let last = UserDefaults.standard.string(forKey: "lastPaper"), let r = rows.first(where: { $0.id == last }) {
-            fieldTab = r.meta.field ?? "cs"
+        if let last = UserDefaults.standard.string(forKey: "lastPaper"), rows.contains(where: { $0.id == last }) {
             selection = [last]
             open(last)
         }
@@ -152,7 +150,6 @@ final class AppState: ObservableObject {
     var visibleRows: [PaperRow] {
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
         var out = rows.filter { r in
-            if (r.meta.field ?? "cs") != fieldTab { return false }
             if !statusFilter.isEmpty, r.state != statusFilter, !(statusFilter == "partial" && r.state == "run"),
                !(statusFilter == "starred" && r.meta.starred == true) { return false }
             if !tagFilter.isEmpty, !r.meta.tags.contains(tagFilter) { return false }
@@ -179,7 +176,7 @@ final class AppState: ObservableObject {
             citeTarget = nil
             UserDefaults.standard.set(pid, forKey: "lastPaper")
             engine.touch(pid)
-            let mods = engine.modules(for: pid)
+            let mods = engine.modules()
             if mods != modules { modules = mods }
         }
         reloadDetail()
@@ -210,6 +207,7 @@ final class AppState: ObservableObject {
         d.reviews = store.readString(pid, "reviews.md")
         d.notes = store.readString(pid, "notes.md")
         d.chat = store.chat(pid)
+        d.persona = engine.persona(pid)
         d.pdfState = engine.pdfState(pid)
         d.usage = d.results.values.reduce(Usage()) { Usage(input: $0.input + $1.meta.usage.input, output: $0.output + $1.meta.usage.output) }
         detail = d
@@ -316,8 +314,7 @@ final class AppState: ObservableObject {
             id = store.findWithoutText(matching: [name, stem])
         }
         if id == nil {
-            var m = PaperMeta(id: CSVImport.paperID(title: name, url: ""), title: url.lastPathComponent)
-            m.field = fieldTab
+            let m = PaperMeta(id: CSVImport.paperID(title: name, url: ""), title: url.lastPathComponent)
             store.upsert([m])
             id = m.id
             created = true
@@ -506,10 +503,19 @@ final class AppState: ObservableObject {
         reloadDetail()
     }
 
-    func setField(_ pid: String, _ field: String) {
-        store.updateMeta(pid) { $0.field = field }
-        if pid == currentID { modules = engine.modules(for: pid); fieldTab = field }
-        paperChanged(pid)
+    // MARK: 阅读身份
+
+    func savePersona(_ text: String) {
+        guard let pid = currentID else { return }
+        engine.savePersona(pid, text)
+        show("身份设定已保存。之后生成的分析和问答按新的身份来，已有的内容不变")
+    }
+
+    func regeneratePersona() {
+        guard let pid = currentID, needModel() else { return }
+        guard detail?.hasText == true else { show("请先获取全文"); return }
+        engine.regeneratePersona(pid)
+        syncBusy()
     }
 
     func setPurpose(_ pid: String, _ purpose: String) {
@@ -582,9 +588,8 @@ final class AppState: ObservableObject {
 
     // MARK: 发现
 
-    func addFromDiscover(_ items: [FeedItem], read: Bool, field: String = "cs") {
-        let ids = engine.addFeedItems(items, field: field)
-        if fieldTab != field { fieldTab = field }
+    func addFromDiscover(_ items: [FeedItem], read: Bool) {
+        let ids = engine.addFeedItems(items)
         reloadRows()
         show("已加入 \(ids.count) 篇" + (read ? "，开始在后台速读" : ""))
         if read, needModel() { engine.runBatch(ids, modeID: "quick") } else if config.autoFetch { engine.runBatch(ids.filter { !store.hasText($0) }, fetchOnly: true) }

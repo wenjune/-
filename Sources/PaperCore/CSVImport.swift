@@ -113,8 +113,6 @@ public enum CSVImport {
             m.venue = get("venue")
             // Zotero 的附件列可能有多个路径，用分号隔开，取第一个 PDF
             if let f = get("file").split(separator: ";").map({ $0.trimmingCharacters(in: .whitespaces) }).first(where: { $0.lowercased().hasSuffix(".pdf") }) { m.localFile = f }
-            let fld = get("field").lowercased()
-            if fld.contains("传播") || fld.contains("comm") || fld.contains("新闻") { m.field = "comm" } else if fld.contains("计算机") || fld == "cs" { m.field = "cs" }
             m.score = get("score")
             if let header {
                 for (i, h) in header.enumerated() where !col.values.contains(i) && i < r.count {
@@ -154,7 +152,7 @@ public enum CitationImport {
         Rx(#"(?m)^\s*(%T |T1 |\{Title\}:|TI  - )"#).test(text) || text.split(whereSeparator: \.isNewline).contains { gbRx.test(String($0)) }
     }
 
-    public static func parse(_ text: String, field: String?) -> [PaperMeta] {
+    public static func parse(_ text: String) -> [PaperMeta] {
         var out: [PaperMeta] = []
         var cur: [String: [String]] = [:]
         func flush() {
@@ -169,7 +167,6 @@ public enum CitationImport {
                 .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(6))
             m.note = cur["abstract"]?.first ?? ""
             if let a = cur["author"], !a.isEmpty { m.extra["作者"] = a.joined(separator: "; ") }
-            m.field = field
             out.append(m)
         }
         // 各格式的标签 → 统一字段

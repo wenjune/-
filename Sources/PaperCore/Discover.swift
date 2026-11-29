@@ -141,17 +141,17 @@ extension Engine {
     public func screen(_ items: [FeedItem], onUpdate: @escaping @MainActor ([FeedItem]) -> Void) -> LiveRun {
         start(kind: "screen", pid: nil, title: "AI 筛选与总结（\(items.count) 篇）", key: nil) { [unowned self] run in
             run.total = (items.count + 19) / 20
-            _ = try await self.screenBatches(run, items, field: "cs", target: "研究者的研究方向：\(self.config.focus)", countProgress: true, onUpdate: onUpdate)
+            _ = try await self.screenBatches(run, items, target: "研究者的研究方向：\(self.config.focus)", countProgress: true, onUpdate: onUpdate)
         }
     }
 
     /// 每 20 篇一次调用，按 target（研究方向，或者这次要找的论文和入选标准）打相关度
-    func screenBatches(_ run: LiveRun, _ items: [FeedItem], field: String, target: String, countProgress: Bool = false,
+    func screenBatches(_ run: LiveRun, _ items: [FeedItem], target: String, countProgress: Bool = false,
                        onUpdate: @escaping @MainActor ([FeedItem]) -> Void) async throws -> [FeedItem] {
         do {
             var result = items
             let batches = stride(from: 0, to: items.count, by: 20).map { Array(items[$0..<min($0 + 20, items.count)]) }
-            let system = self.prompts.text("_screen.md", field).replacingOccurrences(of: "{{focus}}", with: target).replacingOccurrences(of: "{{field}}", with: Field.name(field))
+            let system = self.prompts.text("_screen.md").replacingOccurrences(of: "{{focus}}", with: target)
             // 各批互不依赖，同时发出去（同时进行的调用数由设置里的并发数限制）
             try await withThrowingTaskGroup(of: String.self) { group in
                 for (b, batch) in batches.enumerated() {
@@ -191,14 +191,13 @@ extension Engine {
 
     /// 把选中的论文加入资料库。摘要和筛选结论写进备注，方便之后带读时参考。
     @discardableResult
-    public func addFeedItems(_ items: [FeedItem], field: String = "cs") -> [String] {
+    public func addFeedItems(_ items: [FeedItem]) -> [String] {
         let rows = items.map { it -> PaperMeta in
             var m = PaperMeta(id: it.id.hasPrefix("ax_") ? it.id : CSVImport.paperID(title: it.title, url: it.url), title: it.title)
             m.url = it.url
             m.pdfURL = it.pdfURL
             m.venue = it.venue
             m.note = it.summary ?? String(it.abstract.prefix(300))
-            m.field = field
             if let r = it.reason, !r.isEmpty, r != "无关" { m.extra["入选理由"] = r }
             if let c = it.cited { m.extra["被引"] = "\(c)" }
             if !it.authors.isEmpty { m.extra["作者"] = it.authors }

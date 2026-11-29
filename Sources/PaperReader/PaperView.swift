@@ -62,9 +62,6 @@ struct HeaderView: View {
                         Chip(text: "全文 \(d.nPages) 页", color: .green)
                         if d.isPDF, d.pdfState != "local" { Chip(text: d.pdfState == "archived" ? "PDF 在云端" : d.pdfState == "released" ? "PDF 已释放" : "无 PDF", color: .blue) }
                     } else { Chip(text: "缺全文", color: .orange) }
-                    Menu(Field.name(d.meta.field ?? state.config.defaultField)) {
-                        ForEach(Field.all) { f in Button(f.name + "：" + f.hint) { state.setField(pid, f.id) } }
-                    }.menuStyle(.borderlessButton).fixedSize().font(.caption).help("学科版本：决定带读用哪一套提示词和评审标准")
                     Menu("目的：" + Purpose.get(d.meta.purpose ?? state.config.purpose).name) {
                         ForEach(Purpose.all) { p in Button(p.name) { state.setPurpose(pid, p.id) } }
                     }.menuStyle(.borderlessButton).fixedSize().font(.caption).help("这次为什么读这篇论文。之后生成的分析和问答会按这个目的取舍内容；已经生成的不会变，需要的话重新生成")
@@ -75,6 +72,7 @@ struct HeaderView: View {
                     if !d.meta.url.isEmpty, let u = URL(string: d.meta.url) { Link("原始链接", destination: u).font(.caption) }
                     Spacer()
                 }
+                if d.hasText { PersonaLine(pid: pid, persona: d.persona) }
                 if let run = state.engine.activeRun(pid, "pipeline") { PipelineLine(run: run) }
                 else if let run = state.engine.activeRun(pid, "fetch") ?? state.engine.activeRun(pid, "openreview") { FetchLine(run: run) }
                 if !d.meta.note.isEmpty { Text(d.meta.note).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
@@ -85,6 +83,49 @@ struct HeaderView: View {
     }
 
     func kilo(_ n: Int) -> String { n >= 10000 ? String(format: "%.1fk", Double(n) / 1000) : "\(n)" }
+}
+
+/// 标题下方的一行：AI 用什么身份读这篇论文。点开可以看完整的设定、修改或重新生成
+struct PersonaLine: View {
+    @EnvironmentObject var state: AppState
+    var pid: String
+    var persona: String
+    @State private var open = false
+    @State private var draft = ""
+
+    var body: some View {
+        let busy = state.engine.activeRun(pid, "persona") != nil
+        let line = Engine.personaLine(persona)
+        Button {
+            draft = persona
+            open = true
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "person.text.rectangle").foregroundStyle(Color.accentColor)
+                Text(busy ? "正在根据题目、摘要和来源确定阅读身份…" : persona.isEmpty ? "阅读身份：第一次生成分析时，会先根据题目、摘要和来源确定" : "以「\(line.isEmpty ? "自定义身份" : line)」的身份读这篇论文")
+                    .lineLimit(1).truncationMode(.tail)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
+            }.font(.caption).foregroundStyle(.secondary).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("AI 读这篇论文时的身份和评价标准。它是看了题目、摘要、章节结构和来源之后定的，可以修改")
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("阅读身份").font(.headline)
+                Text("读之前，AI 先看题目、来源、摘要和章节结构，确定该以哪一类专家的身份、按什么标准读这篇论文。之后的速读、深读、问答和深挖都以它开头。你可以直接改，比如换一个评审角度，或者补充你关心的标准。").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                TextEditor(text: $draft).font(.system(size: 12)).frame(height: 250)
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.12)))
+                HStack {
+                    Button("重新生成") { open = false; state.regeneratePersona() }.disabled(busy)
+                    Spacer()
+                    Button("取消") { open = false }
+                    Button("保存") { state.savePersona(draft); open = false }.keyboardShortcut(.defaultAction)
+                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines) == persona)
+                }
+                Text("修改或重新生成后，已有的分析不会变；需要的话重新生成对应的步骤。").font(.caption2).foregroundStyle(.tertiary)
+            }.padding(14).frame(width: 520)
+        }
+    }
 }
 
 struct PipelineLine: View {

@@ -25,8 +25,8 @@ if args.first == "--dig", args.count >= 3 {
     await Checks.liveDig(args[1], args[2])
     exit(0)
 }
-if args.first == "--find", args.count >= 3 {
-    await Checks.liveFind(args[1], args[2])
+if args.first == "--find", args.count >= 2 {
+    await Checks.liveFind(args[1])
     exit(0)
 }
 if args.first == "--quota" {
@@ -38,7 +38,7 @@ if args.first == "--ask" {
     exit(0)
 }
 if args.first == "--live" {
-    await Checks.live(args.count > 1 ? args[1] : "brief")
+    await Checks.live(args.count > 1 ? args[1] : "brief", paper: args.count > 2 ? args[2] : "")
     exit(0)
 }
 await Checks.runAll()

@@ -120,9 +120,9 @@ public final class Engine: ObservableObject {
 
     // MARK: 全文
 
-    public func field(_ pid: String) -> String { store.meta(pid)?.field ?? config.defaultField }
-    public func modules(_ field: String? = nil) -> [ModuleDef] { prompts.modules(field ?? config.defaultField) }
-    public func modules(for pid: String) -> [ModuleDef] { prompts.modules(field(pid)) }
+    public func modules() -> [ModuleDef] { prompts.modules() }
+    /// 正在生成身份设定的论文（见 Persona.swift）
+    var personaTasks: [String: Task<Void, Never>] = [:]
 
     /// 导入 PDF 或文本文件作为论文全文
     @discardableResult
@@ -327,7 +327,7 @@ public final class Engine: ObservableObject {
         var parts = ["<论文信息>\n\(Engine.metaBlock(meta))\n</论文信息>", "<论文全文>\n\(paper)\n</论文全文>"]
         if focused { parts.append("（为了聚焦，上面只给出了和这一步相关的章节的全文，其余章节只保留了开头。全文的概况见下面的速读。）") }
         if withDeps {
-            let all = Dictionary(uniqueKeysWithValues: modules(for: pid).map { ($0.id, $0) })
+            let all = Dictionary(uniqueKeysWithValues: modules().map { ($0.id, $0) })
             let depIDs = (m.id == "brief" || m.deps.contains("brief") ? [] : ["brief"]) + m.deps
             let deps = depIDs.compactMap { d -> String? in
                 guard let r = store.moduleResult(pid, d) else { return nil }
@@ -360,18 +360,23 @@ public final class Engine: ObservableObject {
         }
     }
 
-    /// 总原则加上读者画像。模型看不到研究者是谁、为什么读这篇论文，这些必须明说，否则只能写成面面俱到的通用稿。
+    /// 每次调用的系统提示词由三层组成：
+    /// 1. 身份：按这篇论文的题目、摘要和来源生成的（见 Persona.swift），决定站在谁的位置上读、按什么标准评价
+    /// 2. 总原则：读任何论文都要遵守的规则
+    /// 3. 读者：研究者的方向和这次的阅读目的。模型看不到这些，必须明说，否则只能写成面面俱到的通用稿
     func system(_ pid: String) -> String {
-        let f = field(pid), focus = config.focus(for: f).trimmingCharacters(in: .whitespacesAndNewlines)
+        let persona = store.readString(pid, "persona.md").trimmingCharacters(in: .whitespacesAndNewlines)
+        let focus = config.focus.trimmingCharacters(in: .whitespacesAndNewlines)
         let p = Purpose.get(store.meta(pid)?.purpose ?? config.purpose)
-        var reader = ["学科：\(Field.name(f))"]
+        var reader: [String] = []
         if !focus.isEmpty { reader.append("研究方向：\(focus)") }
         reader.append("这次读这篇论文的目的：\(p.name)。\(p.guide)")
-        return prompts.text("_system.md", f) + "\n\n<读者>\n" + reader.joined(separator: "\n") + "\n</读者>\n按读者的目的取舍：和目的无关的内容一笔带过。读者熟悉自己的研究方向，这个方向里的常识不用解释；超出这个方向的概念才需要解释。"
+        return "<身份>\n\(persona.isEmpty ? Engine.fallbackPersona : persona)\n</身份>\n\n" + prompts.text("_system.md") + "\n\n<读者>\n" + reader.joined(separator: "\n")
+            + "\n</读者>\n按读者的目的取舍：和目的无关的内容一笔带过。读者熟悉自己的研究方向，这个方向里的常识不用解释；超出这个方向的概念才需要解释。"
     }
 
-    func taskPrompt(_ m: ModuleDef, body: String? = nil, title: String, field: String? = nil, purpose: String? = nil) -> String {
-        let b = (body ?? m.body).replacingOccurrences(of: "{{focus}}", with: config.focus(for: field ?? config.defaultField))
+    func taskPrompt(_ m: ModuleDef, body: String? = nil, title: String, purpose: String? = nil) -> String {
+        let b = (body ?? m.body).replacingOccurrences(of: "{{focus}}", with: config.focus)
             .replacingOccurrences(of: "{{purpose}}", with: Purpose.get(purpose ?? config.purpose).ask).replacingOccurrences(of: "{{title}}", with: title)
         return "<任务：\(m.title)>\n\(b)\n</任务>"
     }
@@ -415,7 +420,12 @@ public final class Engine: ObservableObject {
         // 订阅套餐遇到限流时，先查额度再决定怎么等，不在客户端里盲目重试
         let planAware = allowWait && config.waitForQuota && prov.isMiniMax
         if planAware { req.maxRetries = 1 }
-        let cb: @Sendable (LLMEvent) -> Void = onEvent ?? { [weak run] ev in run?.feed(ev) }
+        // 调用方自己处理输出时，重试之类的提示仍然记到任务日志里，否则卡住了也看不出原因
+        let cb: @Sendable (LLMEvent) -> Void = { [weak run] ev in
+            guard let onEvent else { run?.feed(ev); return }
+            if case .note = ev { run?.feed(ev) }
+            onEvent(ev)
+        }
         var rateRetries = 0
         while true {
             await limiter.acquire()
@@ -481,6 +491,8 @@ public final class Engine: ObservableObject {
     func execModule(_ run: LiveRun, _ pid: String, _ m: ModuleDef, roleOverride: String?, instruction: String = "") async throws {
         let title = store.meta(pid)?.title ?? ""
         let role = roleOverride ?? config.moduleRoles[m.id] ?? m.role
+        await ensurePersona(run, pid)
+        try Task.checkCancellation()
         let t0 = Date()
         if m.id == "review", config.reviewStyle == "panel" {
             try await execPanel(run, pid, m, role: role, t0: t0)
@@ -499,7 +511,7 @@ public final class Engine: ObservableObject {
         let rule = extra + (m.id == "brief" ? "" : "\n\n写作要求：精炼，只写有信息量的判断，不要复述速读里已经说过的内容，不要铺垫和总结套话。每一节控制在 5 条或 200 字以内，表格不超过 6 行。")
         // 速读本身就短，一次写完；深读各步按小节分几次写
         let groups = m.id == "brief" ? [(intro: m.body, body: "")] : Engine.sectionGroups(m.body, per: 2)
-        var user = base + "\n\n" + taskPrompt(m, title: title, field: field(pid), purpose: store.meta(pid)?.purpose) + rule
+        var user = base + "\n\n" + taskPrompt(m, title: title, purpose: store.meta(pid)?.purpose) + rule
         var c: Call
         if groups.count <= 1 {
             c = try await callStrippingImages(run, role: role, messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user, images: ctx.images)])
@@ -509,7 +521,7 @@ public final class Engine: ObservableObject {
             run.total = groups.count
             for (i, g) in groups.enumerated() {
                 try Task.checkCancellation()
-                user = base + "\n\n" + taskPrompt(m, body: g.intro + "\n\n本次只写下面这几节，标题保持原样，写完就停，不要写其他节：\n\n" + g.body, title: title, field: field(pid), purpose: store.meta(pid)?.purpose) + rule
+                user = base + "\n\n" + taskPrompt(m, body: g.intro + "\n\n本次只写下面这几节，标题保持原样，写完就停，不要写其他节：\n\n" + g.body, title: title, purpose: store.meta(pid)?.purpose) + rule
                 var msgs = [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user, images: i == 0 ? ctx.images : [])]
                 if !done.isEmpty { msgs[1].text += "\n\n<已经写好的部分（不要重复）>\n\(done.suffix(6000))\n</已经写好的部分>" }
                 let part = try await callStrippingImages(run, role: role, messages: msgs)
@@ -589,13 +601,12 @@ public final class Engine: ObservableObject {
         if !clean.isEmpty { store.writeString(pid, "summary.txt", clean) }
     }
 
-    static func panel(_ field: String) -> [(file: String, name: String, focus: String)] {
-        let focus = field == "comm" ? ["理论与文献对话", "研究设计与方法", "贡献与现实意义"] : ["方法与技术正确性", "实验设计与证据强度", "创新性与应用价值"]
-        return zip(["_panel_r1.md", "_panel_r2.md", "_panel_r3.md"], zip(["审稿人 A", "审稿人 B", "审稿人 C"], focus)).map { ($0, $1.0, $1.1) }
-    }
+    static let panel: [(file: String, name: String, focus: String)] = [
+        ("_panel_r1.md", "审稿人 A", "问题、理论与贡献"), ("_panel_r2.md", "审稿人 B", "方法与研究设计"), ("_panel_r3.md", "审稿人 C", "证据与结论"),
+    ]
 
-    func panelReviewer(_ i: Int, _ run: LiveRun, role: String, system: String, base: String, board: PanelBoard, field: String) async throws -> Call {
-        let user = base + "\n\n<任务：独立审稿>\n" + prompts.text(Engine.panel(field)[i].file, field) + "\n</任务>"
+    func panelReviewer(_ i: Int, _ run: LiveRun, role: String, system: String, base: String, board: PanelBoard) async throws -> Call {
+        let user = base + "\n\n<任务：独立审稿>\n" + prompts.text(Engine.panel[i].file) + "\n</任务>"
         let msgs = [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user)]
         return try await call(run, role: role, messages: msgs) { [weak run] ev in
             if case let .text(t) = ev { run?.replaceLive(board.append(i, t)) }
@@ -605,15 +616,15 @@ public final class Engine: ObservableObject {
     /// 三位侧重点不同的审稿人并行审稿，再由 AC 对照原文汇总裁决
     func execPanel(_ run: LiveRun, _ pid: String, _ m: ModuleDef, role: String, t0: Date) async throws {
         let ctx = try context(pid, m)
-        let f = field(pid), panel = Engine.panel(f)
-        let system = prompts.text("_system.md", f)
+        let panel = Engine.panel
+        let system = self.system(pid)
         let base = ctx.parts.joined(separator: "\n\n")
         let board = PanelBoard(panel.map { "## \($0.name)（\($0.focus)）" })
         run.addLog("三位审稿人并行审稿中…")
 
-        async let a = panelReviewer(0, run, role: role, system: system, base: base, board: board, field: f)
-        async let b = panelReviewer(1, run, role: role, system: system, base: base, board: board, field: f)
-        async let c = panelReviewer(2, run, role: role, system: system, base: base, board: board, field: f)
+        async let a = panelReviewer(0, run, role: role, system: system, base: base, board: board)
+        async let b = panelReviewer(1, run, role: role, system: system, base: base, board: board)
+        async let c = panelReviewer(2, run, role: role, system: system, base: base, board: board)
         let calls = try await [a, b, c]
         try Task.checkCancellation()
         let reviews = calls.enumerated().map { i, c in
@@ -621,11 +632,11 @@ public final class Engine: ObservableObject {
         }.joined(separator: "\n\n")
         guard calls.allSatisfy({ !$0.result.text.trimmingCharacters(in: .whitespaces).isEmpty }) else { throw LLMError.empty }
 
-        run.addLog("AC 汇总中…")
-        let head = "# 三位审稿人的意见\n\n\(reviews)\n\n---\n\n# AC 汇总\n\n"
+        run.addLog("主审汇总中…")
+        let head = "# 三位审稿人的意见\n\n\(reviews)\n\n---\n\n# 主审汇总\n\n"
         run.resetLive()
         run.replaceLive(head)
-        let acUser = base + "\n\n<三位审稿人的意见>\n\(reviews)\n</三位审稿人的意见>\n\n<任务：AC 汇总>\n" + prompts.text("_panel_ac.md", f) + "\n</任务>"
+        let acUser = base + "\n\n<三位审稿人的意见>\n\(reviews)\n</三位审稿人的意见>\n\n<任务：主审汇总>\n" + prompts.text("_panel_ac.md") + "\n</任务>"
         let ac = try await call(run, role: role, messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: acUser)])
         try Task.checkCancellation()
         var text = head + ac.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -647,7 +658,7 @@ public final class Engine: ObservableObject {
     @discardableResult
     /// instruction：研究者对这一节的要求。非空时在上一版的基础上按要求改写
     public func runModule(_ pid: String, _ mid: String, roleOverride: String? = nil, instruction: String = "") -> LiveRun {
-        guard let m = modules(for: pid).first(where: { $0.id == mid }) else {
+        guard let m = modules().first(where: { $0.id == mid }) else {
             return start(kind: "module", pid: pid, module: mid, title: mid, key: nil) { _ in throw FetchError.failed("未知模块 \(mid)") }
         }
         return start(kind: "module", pid: pid, module: mid, title: m.title, key: "\(pid):\(mid)") { [unowned self] run in
@@ -676,7 +687,7 @@ public final class Engine: ObservableObject {
 
     /// 某种阅读模式下，这篇论文还需要生成哪些模块
     public func pendingModules(_ pid: String, modeID: String?, force: Bool = false, only: [String]? = nil) -> [String] {
-        let mods = modules(for: pid)
+        let mods = modules()
         let hasReviews = !store.readString(pid, "reviews.md").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let wanted = Set(only ?? config.mode(modeID ?? config.defaultMode).modules)
         let done = force ? [] : store.doneModules(pid)
@@ -687,7 +698,8 @@ public final class Engine: ObservableObject {
     public func runPipeline(_ pid: String, modeID: String? = nil, force: Bool = false, only: [String]? = nil) -> LiveRun {
         start(kind: "pipeline", pid: pid, title: "一键带读", key: "\(pid):pipeline") { [unowned self] run in
             try await self.ensureText(pid, run)
-            let mods = self.modules(for: pid)
+            await self.ensurePersona(run, pid)
+            let mods = self.modules()
             let sel = self.pendingModules(pid, modeID: modeID, force: force, only: only)
             run.total = sel.count
             var failed = Set<String>()
@@ -757,10 +769,10 @@ public final class Engine: ObservableObject {
     public func chat(_ pid: String, message: String, quote: String = "", image: Data? = nil, page: Int? = nil, viewing: String = "") -> LiveRun {
         start(kind: "chat", pid: pid, title: image == nil ? "问答" : "图表讲解", key: "\(pid):chat") { [unowned self] run in
             guard let meta = self.store.meta(pid), let info = self.store.textInfo(pid) else { throw FetchError.failed("还没有全文") }
+            await self.ensurePersona(run, pid)
             let (paper, _) = Engine.paperContext(info, focus: ["all"], budget: self.config.maxChars)
             var ctx = ["<论文信息>\n\(Engine.metaBlock(meta))\n</论文信息>", "<论文全文>\n\(paper)\n</论文全文>"]
-            let f = self.field(pid)
-            let notes = self.modules(f).compactMap { m -> String? in
+            let notes = self.modules().compactMap { m -> String? in
                 self.store.moduleResult(pid, m.id).map { "### 【\(m.title)】\n\($0.text.prefix(6000))" }
             }
             if !notes.isEmpty { ctx.append("<已有带读分析>\n" + notes.joined(separator: "\n\n") + "\n</已有带读分析>") }
@@ -774,7 +786,7 @@ public final class Engine: ObservableObject {
                 ctx.append("<更早的问答>\n研究者在这之前还问过 \(older.count) 个问题，依次是：\n" + older.map { "- " + $0.content.replacingOccurrences(of: "\n", with: " ").prefix(60) }.joined(separator: "\n")
                     + "\n这些问题的回答没有带上。研究者提到它们时，按论文原文重新回答，不要假装记得当时的回答。\n</更早的问答>")
             }
-            var msgs = [LLMMessage(role: "system", text: self.system(pid) + "\n\n" + self.prompts.text("_chat.md", f)),
+            var msgs = [LLMMessage(role: "system", text: self.system(pid) + "\n\n" + self.prompts.text("_chat.md")),
                         LLMMessage(role: "user", text: ctx.joined(separator: "\n\n") + "\n\n以上是本次答疑的背景材料。"),
                         LLMMessage(role: "assistant", text: "好的，我已读完全文和已有分析，请提问。")]
             for h in recent { msgs.append(LLMMessage(role: h.role, text: h.content)) }
@@ -788,7 +800,7 @@ public final class Engine: ObservableObject {
                 self.store.write(image, to: self.store.paperDir(pid).appendingPathComponent(name))
                 imagePath = name
                 let pageText = self.pages(for: pid)?.raw[safe: page - 1] ?? ""
-                sent = self.prompts.text("_figure.md", f).replacingOccurrences(of: "{{page}}", with: "\(page)")
+                sent = self.prompts.text("_figure.md").replacingOccurrences(of: "{{page}}", with: "\(page)")
                     + "\n\n<第 \(page) 页的文字>\n[[P\(page)]]\n\(pageText.prefix(12000))\n</第 \(page) 页的文字>\n\n研究者的问题：\(message.isEmpty ? "请讲解这块区域。" : message)"
                 if q.isEmpty { q = "请讲解第 \(page) 页框选的这块区域。" }
             }
@@ -824,7 +836,7 @@ public final class Engine: ObservableObject {
         let paper = want.map { "[[P\($0)]]\n\(pp.raw[$0 - 1].prefix(7000))" }.joined(separator: "\n\n")
         run.addLog("引文自检：\(bad.count) 条引句没有在原文里找到，对照原文修正…")
         let c = try await call(run, role: "fast", messages: [
-            LLMMessage(role: "system", text: prompts.text("_repair.md", field(pid))),
+            LLMMessage(role: "system", text: prompts.text("_repair.md")),
             LLMMessage(role: "user", text: "<页面原文>\n\(paper)\n</页面原文>\n\n<需要修正的出处>\n\(items.joined(separator: "\n\n"))\n</需要修正的出处>")]) { _ in }
         var fixes: [Int: (page: Int, quote: String)] = [:]
         if let a = c.result.text.firstIndex(of: "["), let b = c.result.text.lastIndex(of: "]"), a < b,
@@ -848,8 +860,8 @@ public final class Engine: ObservableObject {
     public func dig(_ pid: String, _ mid: String, shown: String) -> LiveRun {
         start(kind: "dig", pid: pid, module: mid, title: "逐点深挖", key: "\(pid):dig") { [unowned self] run in
             guard let meta = self.store.meta(pid), let info = self.store.textInfo(pid), let r = self.store.moduleResult(pid, mid) else { throw FetchError.failed("还没有可以深挖的分析") }
-            let f = self.field(pid)
-            let m = self.modules(f).first { $0.id == mid }
+            await self.ensurePersona(run, pid)
+            let m = self.modules().first { $0.id == mid }
             let point = Dig.find(r.text, shown: shown)?.text ?? shown
             // 只带相关的原文：这一条标注的页和前后各一页；没有标页码时带这一步关注的章节
             let cited = Set(CiteParser.extract(point).cites.map(\.page))
@@ -862,7 +874,7 @@ public final class Engine: ObservableObject {
             let user = ["<论文信息>\n\(Engine.metaBlock(meta))\n</论文信息>", "<相关原文（只是全文的一部分）>\n\(paper)\n</相关原文>",
                         "<带读稿：\(m?.title ?? mid)>\n\(r.text.prefix(9000))\n</带读稿>", "研究者点的这一条：\n> \(point)"].joined(separator: "\n\n")
             let c = try await self.callStrippingImages(run, role: "chat", messages: [
-                LLMMessage(role: "system", text: self.system(pid) + "\n\n" + self.prompts.text("_dig.md", f)), LLMMessage(role: "user", text: user)])
+                LLMMessage(role: "system", text: self.system(pid) + "\n\n" + self.prompts.text("_dig.md")), LLMMessage(role: "user", text: user)])
             try Task.checkCancellation()
             let answer = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !answer.isEmpty else { throw LLMError.empty }
@@ -893,10 +905,9 @@ public final class Engine: ObservableObject {
                 }
                 blocks.append(b.joined(separator: "\n\n"))
             }
-            let f = self.field(pids[0])
-            let body = self.prompts.text("_compare.md", f).replacingOccurrences(of: "{{focus}}", with: self.config.focus)
+            let body = self.prompts.text("_compare.md").replacingOccurrences(of: "{{focus}}", with: self.config.focus)
                 .replacingOccurrences(of: "{{question}}", with: question.trimmingCharacters(in: .whitespaces).isEmpty ? "" : "研究者的额外问题：\(question)")
-            let msgs = [LLMMessage(role: "system", text: self.prompts.text("_system.md", f)),
+            let msgs = [LLMMessage(role: "system", text: "<身份>\n\(Engine.fallbackPersona)\n</身份>\n\n" + self.prompts.text("_system.md")),
                         LLMMessage(role: "user", text: blocks.joined(separator: "\n\n") + "\n\n<任务>\n\(body)\n</任务>")]
             let c = try await self.call(run, role: "strong", messages: msgs)
             try Task.checkCancellation()
@@ -934,7 +945,7 @@ public final class Engine: ObservableObject {
         var out = ["# \(meta.title)\n"]
         if !meta.url.isEmpty { out.append("链接：\(meta.url)\n") }
         out.append("```\n\(Engine.metaBlock(meta))\n```\n")
-        for m in modules(for: pid) {
+        for m in modules() {
             if let r = store.moduleResult(pid, m.id) { out.append("\n---\n\n# \(m.title)\n\n> 模型：\(r.meta.model)\n\n\(r.text)\n") }
         }
         let notes = store.readString(pid, "notes.md").trimmingCharacters(in: .whitespacesAndNewlines)

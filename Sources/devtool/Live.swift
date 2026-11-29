@@ -4,19 +4,20 @@ import PaperCore
 extension Checks {
     /// 用你真实的资料库、配置和钥匙串里的 Key 跑一个模块，看实际的耗时、用量和是否被截断
     @MainActor
-    static func live(_ mid: String) async {
+    static func live(_ mid: String, paper: String = "") async {
         let store = Store()
         let eng = Engine(store: store, secrets: KeychainSecrets())
         let lib = store.library()
-        guard let pid = lib.order.first(where: { store.hasText($0) }), let m = lib.papers[pid] else { print("资料库里没有带全文的论文"); return }
-        let rc = eng.config.role(eng.modules(for: pid).first { $0.id == mid }?.role ?? "strong")
-        print("论文：\(m.title)（\(Field.name(eng.field(pid)))）\n模块：\(mid)　模型：\(rc.model)　思考强度：\(rc.effort ?? "默认")　最大输出：\(rc.maxTokens ?? 0)")
+        guard let pid = lib.order.first(where: { store.hasText($0) && (paper.isEmpty || $0.contains(paper)) }), let m = lib.papers[pid] else { print("资料库里没有带全文的论文"); return }
+        let rc = eng.config.role(eng.modules().first { $0.id == mid }?.role ?? "strong")
+        print("论文：\(m.title)\n模块：\(mid)　模型：\(rc.model)　思考强度：\(rc.effort ?? "默认")　最大输出：\(rc.maxTokens ?? 0)")
         let t0 = Date()
         let run = eng.runModule(pid, mid)
         await run.wait()
         guard run.status == .done, let r = store.moduleResult(pid, mid) else { print("失败：\(run.error)\n\(run.log.joined(separator: "\n"))"); return }
         let st = eng.pages(for: pid)?.stats(CiteParser.extract(r.text).cites)
         print(String(format: "完成：%.0f 秒，输入 %d / 输出 %d token，正文 %d 字，截断：%@，日志：%@", Date().timeIntervalSince(t0), r.meta.usage.input, r.meta.usage.output, r.text.count, r.meta.outputCut == true ? "是" : "否", run.log.joined(separator: " | ")))
+        print("—— 阅读身份 ——\n\(eng.persona(pid))")
         if let st { print("引文 \(st.total) 条：核对到 \(st.exact)，相近 \(st.approx)，未找到 \(st.missing)，仅页码 \(st.pageOnly)") }
         print("—— 开头 ——\n\(r.text.prefix(420))\n—— 结尾 ——\n\(r.text.suffix(160))")
     }
@@ -78,14 +79,14 @@ extension Checks {
         print("—— 插在第 \(i + 1) 行（这一条在第 \(t.line + 1) 行）——\n\(block)")
     }
 
-    /// 用真实配置和真实的检索接口按要求找论文（用法：--find cs|comm 要求）。不改动资料库
+    /// 用真实配置和真实的检索接口按要求找论文（用法：--find 要求）。不改动资料库
     @MainActor
-    static func liveFind(_ field: String, _ requirement: String) async {
+    static func liveFind(_ requirement: String) async {
         let store = Store()
         let eng = Engine(store: store, secrets: KeychainSecrets())
         var plan = FindPlan(), items: [FeedItem] = []
         let t0 = Date()
-        let run = eng.find(requirement, field: field, onPlan: { plan = $0 }, onItems: { items = $0 })
+        let run = eng.find(requirement, onPlan: { plan = $0 }, onItems: { items = $0 })
         await run.wait()
         print(String(format: "状态：%@　耗时 %.0f 秒　%@", run.status == .done ? "完成" : "失败 " + run.error, Date().timeIntervalSince(t0), run.log.joined(separator: " | ")))
         print("理解：\(plan.understanding)\n入选标准：\(plan.criteria.joined(separator: "；"))")

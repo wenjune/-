@@ -5,5 +5,6 @@
 - 界面自检：`PAPER_DATA_DIR=<演示库> PAPER_NO_KEYCHAIN=1 PAPER_SNAPSHOT=<目录>` 启动 App，会把窗口渲染成图片后退出；`swift run devtool --demo <目录>` 生成演示库。
 - 逻辑放 `PaperCore`（不依赖 SwiftUI），界面放 `PaperReader`。不引入第三方依赖，不使用 WebView 渲染内容。
 - 自测里不要访问真实钥匙串和真实网络：用 `MemorySecrets` 和 `MockLLM.session()`。
-- 提示词在 `Resources/prompts/`：`cs/`、`comm/` 是学科版本，模块 id 在两个版本里必须一致。
+- 提示词在 `Resources/prompts/`，只有一套，不分学科。每篇论文的评审身份由 `_persona.md` 那一步生成（`Sources/PaperCore/Persona.swift`），模块提示词里不要写死学科。
+- `devtool --live / --ask / --dig / --find / --quota` 会读真实的钥匙串。devtool 每次重新编译后，系统会弹出钥匙串授权窗口并一直等到用户点击；命令长时间没有输出时先检查是不是卡在这里（`sample <pid>` 里能看到 `SecItemCopyMatching`），不要当成网络问题。
 - 代码注释和界面文案用中文。

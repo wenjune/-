@@ -191,7 +191,7 @@ struct RootView: View {
 struct WelcomeView: View {
     @EnvironmentObject var state: AppState
     static let steps: [(String, String)] = [
-        ("配置模型", "分计算机科学和传播学两个版本，各有一套评审标准。支持 MiniMax 订阅 Plan、OpenAI、Claude、Gemini、DeepSeek、Kimi、通义、智谱、豆包、硅基流动、OpenRouter、Ollama，以及任何兼容 OpenAI 或 Anthropic 协议的服务。"),
+        ("配置模型", "支持 MiniMax 订阅 Plan、OpenAI、Claude、Gemini、DeepSeek、Kimi、通义、智谱、豆包、硅基流动、OpenRouter、Ollama，以及任何兼容 OpenAI 或 Anthropic 协议的服务。"),
         ("导入论文", "把 PDF 拖进窗口（知网下载的 PDF 会自动对上题录，扫描件自动识别文字），粘贴链接，导入 CSV 或知网、Zotero 的导出；也可以在「发现」里筛选 arXiv 每日新论文和顶会论文。"),
         ("一键带读", "先建立论文档案，再并行分析动机、方法、实验、创新性，最后汇总不足、模拟审稿和研究启发。"),
         ("对照原文", "每个判断都附原文引句并自动核对：绿色表示核对到了，红色表示可能是模型编的。点击跳到原文并高亮那句话。"),

@@ -59,13 +59,13 @@ public enum Finder {
     }
 
     /// 没有配置模型、或者模型没给出可用的计划时：直接拿原话当检索词
-    public static func fallbackPlan(_ requirement: String, field: String) -> FindPlan {
+    public static func fallbackPlan(_ requirement: String) -> FindPlan {
         var p = FindPlan()
         let q = requirement.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
         p.understanding = "直接用你输入的文字检索（没有经过模型拟定检索式）"
         p.queries = [FindQuery(source: "openalex", q: String(q.prefix(200)))]
         let ascii = q.unicodeScalars.allSatisfy { $0.isASCII }
-        if field == "cs", ascii { p.queries.append(FindQuery(source: "arxiv", q: "all:" + q.split(separator: " ").prefix(6).joined(separator: " AND all:"))) }
+        if ascii { p.queries.append(FindQuery(source: "arxiv", q: "all:" + q.split(separator: " ").prefix(6).joined(separator: " AND all:"))) }
         return p
     }
 
@@ -181,17 +181,17 @@ extension Engine {
     /// 按要求找论文：理解要求并拟定检索式 → 执行检索 → 合并去重 → 按入选标准逐篇打分。
     /// 每一步的结果都通过回调交给界面：研究者能看到模型怎么理解的、用了哪些检索式、各命中多少篇，并可以改了检索式重来（传入 plan）。
     @discardableResult
-    public func find(_ requirement: String, field: String, plan given: FindPlan? = nil,
+    public func find(_ requirement: String, plan given: FindPlan? = nil,
                      onPlan: @escaping @MainActor (FindPlan) -> Void, onItems: @escaping @MainActor ([FeedItem]) -> Void) -> LiveRun {
         start(kind: "find", pid: nil, title: "找论文", key: "find") { [unowned self] run in
             run.total = 3
-            var plan = given ?? Finder.fallbackPlan(requirement, field: field)
+            var plan = given ?? Finder.fallbackPlan(requirement)
             if given == nil, self.config.isConfigured {
                 run.addLog("理解要求，拟定检索式…")
                 let f = DateFormatter()
                 f.dateFormat = "yyyy-MM-dd"
-                let focus = self.config.focus(for: field).trimmingCharacters(in: .whitespacesAndNewlines)
-                let system = self.prompts.text("_find_plan.md", field).replacingOccurrences(of: "{{field}}", with: Field.name(field))
+                let focus = self.config.focus.trimmingCharacters(in: .whitespacesAndNewlines)
+                let system = self.prompts.text("_find_plan.md")
                     .replacingOccurrences(of: "{{today}}", with: f.string(from: Date())).replacingOccurrences(of: "{{focus}}", with: focus.isEmpty ? "未填写" : focus)
                 if let c = try? await self.call(run, role: "fast", messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: requirement)], onEvent: { _ in }),
                    let p = Finder.parsePlan(c.result.text) { plan = p } else { run.addLog("模型没有给出可用的检索计划，改用原话直接检索") }
@@ -226,7 +226,7 @@ extension Engine {
             let n = min(items.count, 60)
             run.addLog("按入选标准筛选 \(n) 篇…")
             let target = "研究者这次要找的论文：\(requirement)" + (plan.criteria.isEmpty ? "" : "\n入选标准：\n" + plan.criteria.map { "- " + $0 }.joined(separator: "\n"))
-            let head = try await self.screenBatches(run, Array(items.prefix(n)), field: field, target: target) { scored in
+            let head = try await self.screenBatches(run, Array(items.prefix(n)), target: target) { scored in
                 onItems(scored + items.dropFirst(n))
             }
             items = head.sorted { ($0.score ?? -1, $0.cited ?? 0) > ($1.score ?? -1, $1.cited ?? 0) } + items.dropFirst(n)
