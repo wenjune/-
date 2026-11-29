@@ -61,7 +61,28 @@ final class ReaderPDFView: PDFView {
             }
         }
         super.mouseDown(with: event)
-        if let t = tool, let s = selectionInfo { onAction?(t, s.text, s.page) }
+        if let t = tool, let s = selectionInfo { onAction?(t, s.text, s.page); return }
+        // 没选工具时：选中文字后在旁边弹出常用操作（像 Zotero 那样）
+        if tool == nil { showSelectionBar() }
+    }
+
+    private var bar: NSPopover?
+
+    func showSelectionBar() {
+        bar?.close()
+        // 不在窗口里（例如界面自检的离屏渲染）时不能弹出，否则会抛异常
+        guard window != nil, let s = selectionInfo, let sel = currentSelection, let page = sel.pages.first else { return }
+        var r = convert(sel.bounds(for: page), from: page).intersection(visibleRect)
+        if r.isNull || r.isEmpty { r = CGRect(x: visibleRect.midX, y: visibleRect.maxY - 40, width: 1, height: 1) }
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.animates = false
+        pop.contentViewController = NSHostingController(rootView: SelectionBar { [weak self, weak pop] key in
+            pop?.close()
+            self?.onAction?(key, s.text, s.page)
+        })
+        pop.show(relativeTo: r.insetBy(dx: 0, dy: -2), of: self, preferredEdge: .maxY)
+        bar = pop
     }
 
     override func resetCursorRects() {
@@ -149,7 +170,7 @@ struct PDFKitView: NSViewRepresentable {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak v] in
                     guard let v, let page = v.document?.page(at: 0), let sel = page.selection(for: NSRange(location: 0, length: 60)) else { return }
                     v.setCurrentSelection(sel, animate: false)
-                    if let s = v.selectionInfo { v.onAction?(t, s.text, s.page) }
+                    if t == "bar" { v.go(to: sel); v.showSelectionBar() } else if let s = v.selectionInfo { v.onAction?(t, s.text, s.page) }
                 }
             }
             c.lastTarget = nil
@@ -265,6 +286,7 @@ struct PDFKitView: NSViewRepresentable {
                 parent?.onMark(n, parts.count > 3)
                 return
             }
+            if key == "copy" { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string); return }
             parent?.onAction(key, text, page)
         }
 
@@ -524,5 +546,38 @@ struct AnnotTools: View {
                 .foregroundStyle(tool == key ? Color.white : Color.primary)
                 .background(tool == key ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 4))
         }.buttonStyle(.plain).help(help + "：选中后在原文上选文字")
+    }
+}
+
+
+/// 选中文字后弹出的操作条：高亮颜色、下划线、删除线、写批注，以及追问、解释、翻译、摘录、复制
+struct SelectionBar: View {
+    var act: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                ForEach(AnnotTools.colors, id: \.0) { name, c in
+                    Button { act("mark:highlight:\(name)") } label: { Circle().fill(c.opacity(0.85)).frame(width: 16, height: 16).padding(2) }
+                        .buttonStyle(.plain).help("高亮")
+                }
+                Divider().frame(height: 16)
+                icon("underline", "下划线", "mark:underline:blue")
+                icon("strikethrough", "删除线", "mark:strike:red")
+                icon("text.bubble", "高亮并写批注", "mark:highlight:yellow:edit")
+            }
+            HStack(spacing: 4) {
+                text("追问", "ask"); text("解释", "explain"); text("翻译", "translate"); text("摘录", "excerpt"); text("复制", "copy")
+            }
+        }
+        .padding(8)
+    }
+
+    func icon(_ name: String, _ help: String, _ key: String) -> some View {
+        Button { act(key) } label: { Image(systemName: name).frame(width: 22, height: 20) }.buttonStyle(.borderless).help(help)
+    }
+
+    func text(_ title: String, _ key: String) -> some View {
+        Button(title) { act(key) }.controlSize(.small)
     }
 }

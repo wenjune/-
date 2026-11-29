@@ -115,6 +115,9 @@ final class AppState: ObservableObject {
         watchMemory()
         Task { await refreshCaps() }
         startUpdateChecks()
+        // 标签页里只留还在资料库里的论文
+        let lib = store.library()
+        if openTabs.contains(where: { lib.papers[$0] == nil }) { openTabs = openTabs.filter { lib.papers[$0] != nil } }
         // 每 15 分钟同步一次，并检查本地缓存是否超过上限
         syncTimer = Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in Task { @MainActor in await self?.refreshStorage(enforce: true) } }
         engine.objectWillChange.sink { [weak self] _ in
