@@ -266,7 +266,7 @@ struct PDFPane: View {
                     .border(Color.secondary.opacity(0.3))
             }
             TextField("想问什么？留空则完整讲解这张图、表或公式", text: $question, axis: .vertical).lineLimit(2...4).textFieldStyle(.roundedBorder)
-            Text("需要支持图像输入的模型。可以在设置的「多模态模型」里单独指定。").font(.caption).foregroundStyle(.secondary)
+            Text(state.config.visionNote.isEmpty ? "需要支持图像输入的模型" : state.config.visionNote).font(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()
                 Button("取消") { region = nil }.keyboardShortcut(.cancelAction)

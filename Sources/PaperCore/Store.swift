@@ -325,8 +325,10 @@ public final class Store: @unchecked Sendable {
             cfg.moduleRoles = cfg.moduleRoles.filter { ["brief", "method", "experiments", "review", "realreview"].contains($0.key) }
             cfg.configVersion = 6
         }
-        if cfg.configVersion < 8 {
-            cfg.configVersion = 8
+        if cfg.configVersion < 9 {
+            // 不再按模块指定模型：速读用轻量档，其余用读论文的模型
+            cfg.moduleRoles = [:]
+            cfg.configVersion = 9
             saveConfig(cfg)
         }
         for (k, v) in AppConfig().roles where cfg.roles[k] == nil { cfg.roles[k] = v }

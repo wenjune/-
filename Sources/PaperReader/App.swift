@@ -68,6 +68,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if env["PAPER_SHEET"] == "discover" { state?.sheet = .discover }
+        if env["PAPER_SHOW_SETTINGS"] != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                // 设置窗口的菜单项在应用菜单里，直接触发它
+                if let item = NSApp.mainMenu?.items.first?.submenu?.items.first(where: { $0.keyEquivalent == "," }), let action = item.action {
+                    NSApp.sendAction(action, to: item.target, from: item)
+                } else {
+                    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+                }
+            }
+        }
         if let dir = env["PAPER_SNAPSHOT"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + (Double(env["PAPER_SNAPSHOT_DELAY"] ?? "") ?? 2.5)) {
                 for (i, w) in NSApp.windows.enumerated() where w.isVisible {
@@ -145,7 +155,6 @@ struct RootView: View {
                     } label: { Label("更多", systemImage: "ellipsis.circle") }
                 }
                 Button { state.sheet = .compare } label: { Label("对比", systemImage: "square.split.2x1") }.help("多篇对比")
-                Button { state.sheet = .search } label: { Label("搜索", systemImage: "magnifyingglass") }.help("全库搜索（⇧⌘F）")
                 Button { showJobs.toggle() } label: {
                     Label("任务", systemImage: state.engine.activeCount > 0 ? "arrow.triangle.2.circlepath.circle.fill" : "list.bullet.circle")
                 }

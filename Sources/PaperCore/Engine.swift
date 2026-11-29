@@ -475,7 +475,7 @@ public final class Engine: ObservableObject {
 
     func callOnce(_ run: LiveRun, _ rc: RoleConfig, _ messages: [LLMMessage], onEvent: (@Sendable (LLMEvent) -> Void)?, allowWait: Bool) async throws -> Call {
         guard let prov = config.provider(rc.provider), !rc.model.isEmpty else {
-            throw LLMError.config("还没有配置模型：请在设置里添加服务商并选择主力模型")
+            throw LLMError.config("还没有配置模型：请在设置里配置读论文的模型")
         }
         run.model = "\(prov.name) / \(rc.model)"
         let key = secrets.key(for: prov.id)
@@ -660,7 +660,7 @@ public final class Engine: ObservableObject {
         return stride(from: 0, to: secs.count, by: per).map { (intro, secs[$0..<min($0 + per, secs.count)].joined(separator: "\n\n")) }
     }
 
-    /// 从"速览"里摘出一句话总结，显示在论文列表里
+    /// 从速读的第一节摘出总结，显示在论文列表里
     func saveSummary(_ pid: String, _ overview: String) {
         guard let g = Rx(#"##\s*(?:一句话看懂|这篇论文到底做了什么)\s*\n+([^\n#][^\n]*)"#).groups(overview), let line = g[1] else { return }
         let clean = CiteParser.citeRx.replace(line, "").replacingOccurrences(of: "**", with: "").trimmingCharacters(in: .whitespaces)

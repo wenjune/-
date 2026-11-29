@@ -5,12 +5,14 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject var state: AppState
 
+    @State private var tab = ProcessInfo.processInfo.environment["PAPER_SETTINGS_TAB"] ?? "model"
+
     var body: some View {
-        TabView {
-            ModelSettings().tabItem { Label("模型", systemImage: "cpu") }
-            ReadingSettings().tabItem { Label("带读", systemImage: "book") }
-            PromptSettings().tabItem { Label("提示词", systemImage: "text.quote") }
-            StorageSettings().tabItem { Label("存储", systemImage: "externaldrive") }
+        TabView(selection: $tab) {
+            ModelSettings().tabItem { Label("模型", systemImage: "cpu") }.tag("model")
+            ReadingSettings().tabItem { Label("带读", systemImage: "book") }.tag("reading")
+            PromptSettings().tabItem { Label("提示词", systemImage: "text.quote") }.tag("prompts")
+            StorageSettings().tabItem { Label("存储", systemImage: "externaldrive") }.tag("storage")
         }
         .frame(width: 760, height: 620)
     }
@@ -224,15 +226,7 @@ struct ReadingSettings: View {
                     Text("单审稿人").tag("single")
                     Text("三位审稿人 + 主审汇总").tag("panel")
                 }
-                Text("三位审稿人分别侧重方法、实验、创新与价值，独立审稿后由 AC 对照原文裁决分歧。更接近真实审稿，这一步的消耗约为单审稿人的 4 倍。").font(.caption).foregroundStyle(.secondary)
-            }
-            Section("各模块使用的模型") {
-                ForEach(state.modules) { m in
-                    Picker("\(m.order). \(m.title)", selection: Binding(get: { state.config.moduleRoles[m.id] ?? m.role }, set: { state.config.moduleRoles[m.id] = $0 == m.role ? nil : $0 })) {
-                        Text("主力").tag("strong")
-                        Text("快速").tag("fast")
-                    }
-                }
+                Text("三位审稿人分别侧重问题与贡献、方法与设计、证据与结论，独立审稿后由主审对照原文裁决分歧。更接近真实审稿，这一步的消耗约为单审稿人的 4 倍。").font(.caption).foregroundStyle(.secondary)
             }
             Section("偏好") {
                 TextField("我的研究方向（可以写多个方向）", text: $state.config.focus, axis: .vertical).lineLimit(2...4)

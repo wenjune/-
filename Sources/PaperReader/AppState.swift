@@ -269,19 +269,18 @@ final class AppState: ObservableObject {
 
     func notify(_ title: String, _ body: String) {
         guard config.notify, !NSApp.isActive, Bundle.main.bundleIdentifier != nil else { return }
-        let center = UNUserNotificationCenter.current()
-        center.requestAuthorization(options: [.alert, .sound]) { ok, _ in
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { ok, _ in
             guard ok else { return }
             let c = UNMutableNotificationContent()
             c.title = title
             c.body = body
-            center.add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
         }
     }
 
     func needModel() -> Bool {
         if config.isConfigured { return true }
-        show("请先在设置里添加模型服务商，并选择主力模型")
+        show("请先在设置里配置读论文的模型（粘贴 API Key 即可）")
         NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
         return false
     }
@@ -572,7 +571,7 @@ final class AppState: ObservableObject {
 
     // MARK: 快速配置模型
 
-    /// 只需要一个 API Key：识别服务商、取模型列表、分配主力和快速模型、测试连接
+    /// 只需要一个 API Key：识别服务商、取模型列表、选好读论文的模型和思考强度、测试连接
     func quickSetup(key: String, presetID: String) async -> String {
         guard let ps = Presets.preset(presetID), !ps.baseURL.isEmpty else { return "失败：这个服务商需要先填接口地址，请在下面手动添加" }
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines)

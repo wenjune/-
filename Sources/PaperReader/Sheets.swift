@@ -434,7 +434,7 @@ struct DiscoverSheet: View {
                 } else if source == "find" {
                     EmptyView()
                 } else {
-                    Button("AI 筛选与总结（\(shown.count) 篇）") { screen() }.disabled(shown.isEmpty).help("用快速模型按「我的研究方向」给每篇打相关度并写一句话总结，每 20 篇调用一次")
+                    Button("AI 筛选与总结（\(shown.count) 篇）") { screen() }.disabled(shown.isEmpty).help("用读论文的模型（低思考强度）按「我的研究方向」给每篇打相关度并写一句话总结，每 20 篇调用一次")
                 }
                 if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                 Spacer()

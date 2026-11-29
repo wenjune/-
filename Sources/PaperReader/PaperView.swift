@@ -266,8 +266,7 @@ struct ModuleTab: View {
                 Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(r.text, forType: .string); state.show("已复制 Markdown") }
                 Menu("重新生成") {
                     Button("按默认设置") { state.runModule(m.id) }
-                    Button("用主力模型") { state.runModule(m.id, role: "strong") }
-                    Button("用快速模型") { state.runModule(m.id, role: "fast") }
+                    Button("用低思考强度（更快）") { state.runModule(m.id, role: "fast") }
                     if (state.config.roles["backup"]?.model ?? "").isEmpty == false { Button("用备用模型") { state.runModule(m.id, role: "backup") } }
                 }.fixedSize()
             }

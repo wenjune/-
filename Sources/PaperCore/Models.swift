@@ -215,7 +215,7 @@ public struct AppConfig: Codable, Equatable {
     public var modes: [ReadingMode] = AppConfig.defaultModes
     public var defaultMode: String = "quick"
     /// 配置格式的版本，用于升级旧配置
-    public var configVersion: Int = 8
+    public var configVersion: Int = 9
     /// 从服务商的模型列表接口取到的模型能力（键是 服务商 id|模型名）
     public var modelCaps: [String: ModelCaps] = [:]
     /// 实验审查时附带实验章节的页面截图（需要多模态模型）
@@ -230,7 +230,7 @@ public struct AppConfig: Codable, Equatable {
     public var pdfCapMB: Int = 2048
     /// 追问时的快捷问题
     public var quickAsks: [String] = ["用最通俗的话解释核心方法", "最关键的公式里每一项是什么意思？", "这篇论文最大的漏洞是什么？",
-                                      "如果要复现，最难的是哪一步？", "和最接近的工作相比，到底新在哪？", "如果用到建筑或城市场景，需要改什么？"]
+                                      "如果要复现，最难的是哪一步？", "和最接近的工作相比，到底新在哪？", "这个结论在什么条件下不成立？"]
 
     public init() {}
 

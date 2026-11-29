@@ -136,7 +136,7 @@ public enum Discover {
 }
 
 extension Engine {
-    /// 让快速模型按研究方向给一批论文打相关度并写一句话总结。每 20 篇一次调用，边出结果边回调。
+    /// 让读论文的模型（低思考强度）按研究方向给一批论文打相关度并写一句话总结。每 20 篇一次调用，边出结果边回调。
     @discardableResult
     public func screen(_ items: [FeedItem], onUpdate: @escaping @MainActor ([FeedItem]) -> Void) -> LiveRun {
         start(kind: "screen", pid: nil, title: "AI 筛选与总结（\(items.count) 篇）", key: nil) { [unowned self] run in
