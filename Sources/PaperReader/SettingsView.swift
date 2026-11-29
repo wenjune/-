@@ -410,12 +410,12 @@ struct StorageSettings: View {
                         Spacer()
                         Text(StorageReport.size(it.bytes)).foregroundStyle(.secondary).monospacedDigit()
                         if it.name.hasPrefix("旧位置") {
-                            Button("删除…") { deleteOldLibrary(it.path) }.controlSize(.small)
+                            Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: it.path)]) }.controlSize(.small)
                         }
                     }.help(it.path)
                 }
                 HStack {
-                    Text("论文、分析和 PDF 都在上面的资料库位置，不占系统盘。网络缓存只放在内存里，临时文件和更新包用完即删，启动时也会清理一次。").font(.caption).foregroundStyle(.secondary)
+                    Text("论文、分析和 PDF 都在上面的资料库位置，不占系统盘。"清理缓存"只清网络缓存和临时文件，不会动资料库和设置；每次更新后第一次启动会先把设置、论文列表和 API Key 各备份一份（资料库的 .backups 文件夹）。").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("清理缓存") { Housekeeping.cleanCaches(tempAge: 0); Task { await loadFootprint() } }.controlSize(.small)
                 }

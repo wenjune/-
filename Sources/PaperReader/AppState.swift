@@ -110,6 +110,8 @@ final class AppState: ObservableObject {
     static let extraTabs = [("reviews", "真实审稿"), ("notes", "笔记")]
 
     init(store: Store = .shared, secrets: SecretStore = FileSecrets()) {
+        // 更新后第一次启动：先备份设置、论文列表和 API Key，再做任何配置升级
+        if ProcessInfo.processInfo.environment["PAPER_SNAPSHOT"] == nil { Housekeeping.backupOnVersionChange(store: store, current: Updater.currentVersion) }
         self.store = store
         self.secrets = secrets
         engine = Engine(store: store, secrets: secrets)

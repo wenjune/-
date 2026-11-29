@@ -398,6 +398,11 @@ public final class Store: @unchecked Sendable {
             cfg.moduleRoles = cfg.moduleRoles.filter { ["brief", "method", "experiments", "review", "realreview"].contains($0.key) }
             cfg.configVersion = 6
         }
+        if cfg.configVersion < 11 {
+            // 四步改为：速读 · 核心思想 · 方法与论证 · 评价与启发（证据审查并入方法与论证）
+            cfg.modes = AppConfig().modes
+            cfg.configVersion = 11
+        }
         if cfg.configVersion < 10 {
             // 本地缓存上限默认 1 GB（以前默认 2 GB，只管 PDF）
             if cfg.pdfCapMB == 2048 { cfg.pdfCapMB = 1024 }
@@ -405,7 +410,7 @@ public final class Store: @unchecked Sendable {
         if cfg.configVersion < 9 {
             // 不再按模块指定模型：速读用轻量档，其余用读论文的模型
             cfg.moduleRoles = [:]
-            cfg.configVersion = 10
+            cfg.configVersion = max(cfg.configVersion, 10)
             saveConfig(cfg)
         }
         for (k, v) in AppConfig().roles where cfg.roles[k] == nil { cfg.roles[k] = v }

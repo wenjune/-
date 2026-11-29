@@ -251,7 +251,7 @@ public struct AppConfig: Codable, Equatable {
     public var modes: [ReadingMode] = AppConfig.defaultModes
     public var defaultMode: String = "quick"
     /// 配置格式的版本，用于升级旧配置
-    public var configVersion: Int = 10
+    public var configVersion: Int = 11
     /// 从服务商的模型列表接口取到的模型能力（键是 服务商 id|模型名）
     public var modelCaps: [String: ModelCaps] = [:]
     /// 实验审查时附带实验章节的页面截图（需要多模态模型）
@@ -281,8 +281,8 @@ public struct AppConfig: Codable, Equatable {
 
     public static let defaultModes: [ReadingMode] = [
         ReadingMode(id: "quick", name: "速读", modules: ["brief"]),
-        ReadingMode(id: "deep", name: "精读", modules: ["brief", "method", "experiments"]),
-        ReadingMode(id: "review", name: "审稿", modules: ["brief", "method", "experiments", "review", "realreview"]),
+        ReadingMode(id: "deep", name: "精读", modules: ["brief", "core", "method"]),
+        ReadingMode(id: "review", name: "审稿", modules: ["brief", "core", "method", "review", "realreview"]),
     ]
 
     /// 研究者只配置两个模型：读论文（roles["strong"]）和对话（roles["chat"]，不填就用读论文的）。其余用途由它们推出来：

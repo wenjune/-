@@ -14,13 +14,13 @@ extension Checks {
         let store = Store(root: dir)
         let pl = PromptLibrary(store: store)
         let mods = pl.modules()
-        check("一套提示词，5 个模块，不再分学科", mods.map(\.id) == ["brief", "method", "experiments", "review", "realreview"] && mods.first { $0.id == "method" }?.title == "方法与研究设计" && mods.first { $0.id == "experiments" }?.title == "证据审查"
+        check("一套提示词，5 个模块，不再分学科", mods.map(\.id) == ["brief", "core", "method", "review", "realreview"] && mods.first { $0.id == "method" }?.title == "方法与论证" && mods.first { $0.id == "core" }?.title == "核心思想"
               && !fm.fileExists(atPath: Resources.prompts.appendingPathComponent("cs").path) && !fm.fileExists(atPath: Resources.prompts.appendingPathComponent("comm").path), "\(mods.map(\.title))")
         check("总原则不再写死身份，只留通用规则", pl.text("_system.md").contains("全面视角") && pl.text("_system.md").contains("〈身份〉") && !pl.text("_system.md").contains("你是一位资深") && !pl.text("_persona.md").isEmpty)
-        pl.save("04_method.md", pl.raw("04_method.md").replacingOccurrences(of: "title: 方法与研究设计", with: "title: 方法"))
+        pl.save("04_method.md", pl.raw("04_method.md").replacingOccurrences(of: "title: 方法与论证", with: "title: 方法"))
         check("提示词可以修改和恢复", pl.modules().first { $0.id == "method" }?.title == "方法" && pl.isCustomized("04_method.md"))
         pl.reset("04_method.md")
-        check("恢复默认", pl.modules().first { $0.id == "method" }?.title == "方法与研究设计" && !pl.isCustomized("04_method.md"))
+        check("恢复默认", pl.modules().first { $0.id == "method" }?.title == "方法与论证" && !pl.isCustomized("04_method.md"))
         let user = Store(root: dir.appendingPathComponent("u"))
         let ul = PromptLibrary(store: user)
         try? fm.createDirectory(at: user.userPromptsDir, withIntermediateDirectories: true)
@@ -47,7 +47,7 @@ extension Checks {
             check("第一次生成之前先定身份：只看题目、来源、开头、章节标题和结尾", pc.count == 1 && MockLLM.seen.first.map { sysOf($0).contains("身份设定") } == true && pu.contains("标题：Attention Is All You Need") && pu.contains("来源：NeurIPS 2017")
                   && pu.contains("正文语言：英文") && pu.contains("<开头>") && pu.contains("<章节标题>") && pu.contains("<结尾>") && pu.count < 9000 && !pu.contains("<论文全文>"), "\(pc.count) \(pu.count)")
             check("身份设定存在论文文件夹里", eng.persona(m.id).hasPrefix("**身份**：你是序列建模方向的审稿人") && fm.fileExists(atPath: store.paperDir(m.id).appendingPathComponent("persona.md").path), eng.persona(m.id))
-            let req = MockLLM.seen.first { MockLLM.userText($0).contains("<任务：方法与研究设计>") }
+            let req = MockLLM.seen.first { MockLLM.userText($0).contains("<任务：方法与论证>") }
             let sys = sysOf(req)
             check("之后的调用以这份身份开头，再接通用规则和读者", sys.hasPrefix("<身份>\n**身份**：你是序列建模方向的审稿人") && sys.contains("- 消融是否覆盖每个核心设计") && sys.contains("全面视角") && sys.contains("<读者>") && sys.contains("这次读这篇论文的目的：快速阅读") && !sys.contains("学科："), String(sys.prefix(120)))
             store.updateMeta(m.id) { $0.purpose = "use" }
@@ -106,8 +106,8 @@ extension Checks {
         let old2 = Store(root: dir.appendingPathComponent("old2"))
         try? fm.createDirectory(at: old2.root, withIntermediateDirectories: true)
         try? #"{"configVersion": 7, "providers": [{"id": "d1", "name": "DeepSeek", "kind": "openai", "baseURL": "https://api.deepseek.com/v1", "preset": "deepseek"}]}"#.write(to: old2.root.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
-        check("旧配置升级：有 DeepSeek 时备用模型默认用 deepseek-flash", old2.loadConfig().roles["backup"]?.provider == "d1" && old2.loadConfig().roles["backup"]?.model == "deepseek-flash" && old2.loadConfig().configVersion == 10)
-        check("旧配置升级：两个学科的研究方向合并", old.loadConfig().focus == "3D 生成；平台研究" && old.loadConfig().configVersion == 10, old.loadConfig().focus)
+        check("旧配置升级：有 DeepSeek 时备用模型默认用 deepseek-flash", old2.loadConfig().roles["backup"]?.provider == "d1" && old2.loadConfig().roles["backup"]?.model == "deepseek-flash" && old2.loadConfig().configVersion == 11)
+        check("旧配置升级：两个学科的研究方向合并", old.loadConfig().focus == "3D 生成；平台研究" && old.loadConfig().configVersion == 11, old.loadConfig().focus)
 
         check("出处右括号写错时改回来", CiteParser.repairBrackets("甲【P4 \"人工标注视频\"] 乙【P7 “编码”）丙【P2】丁 [1]") == "甲【P4 \"人工标注视频\"】 乙【P7 “编码”】丙【P2】丁 [1]")
 
@@ -211,9 +211,9 @@ extension Checks {
             let out = wstore.moduleResult("p_wf", "method")?.text ?? ""
             check("复核发现问题时补一节复核补充，引文照常核验", out.contains("## 复核补充") && out.contains("稿子漏了局限") && wr1.log.contains { $0.contains("第 3 步") }, String(out.suffix(200)))
             MockLLM.noIssues = true
-            await weng.runModule("p_wf", "experiments").wait()
+            await weng.runModule("p_wf", "core").wait()
             MockLLM.noIssues = false
-            check("复核没有问题时不加复核补充", !(wstore.moduleResult("p_wf", "experiments")?.text ?? "").contains("复核补充"))
+            check("复核没有问题时不加复核补充", !(wstore.moduleResult("p_wf", "core")?.text ?? "").contains("复核补充"))
             check("解析复核结果（容忍多余文字，最多 5 条）", Engine.parseIssues("好的 {\"issues\": [\"a\", {\"problem\": \"b\", \"fix\": \"c\"}, \"\"]}") == ["a", "b　建议：c"] && Engine.parseIssues("没有 JSON").isEmpty)
             wcfg.deepWorkflow = false
             weng.config = wcfg

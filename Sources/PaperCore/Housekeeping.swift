@@ -51,6 +51,35 @@ public enum Housekeeping {
         return out.filter { $0.bytes > 0 || !$0.cache }
     }
 
+    /// 版本变化时（更新后第一次启动）先把设置、论文列表和 API Key 各备份一份，最多留最近 8 份。
+    /// 设置和论文列表备份在资料库的 .backups 里（隐藏文件夹，不同步到云端）；API Key 备份在本机配置目录里。
+    public static func backupOnVersionChange(store: Store, current: String) {
+        let key = "lastRunVersion"
+        let last = UserDefaults.standard.string(forKey: key) ?? ""
+        guard last != current else { return }
+        let fm = FileManager.default
+        let stamp = { () -> String in let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"; return f.string(from: Date()) }()
+        let name = "\(last.isEmpty ? "旧版本" : last)-\(stamp)"
+        let dir = store.root.appendingPathComponent(".backups/\(name)")
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        for f in ["config.json", "library.json"] {
+            let src = store.root.appendingPathComponent(f)
+            if fm.fileExists(atPath: src.path) { try? fm.copyItem(at: src, to: dir.appendingPathComponent(f)) }
+        }
+        let sec = FileSecrets.defaultURL
+        if fm.fileExists(atPath: sec.path) {
+            let sdir = sec.deletingLastPathComponent().appendingPathComponent("backups/\(name)")
+            try? fm.createDirectory(at: sdir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try? fm.copyItem(at: sec, to: sdir.appendingPathComponent("secrets.json"))
+        }
+        for base in [store.root.appendingPathComponent(".backups"), sec.deletingLastPathComponent().appendingPathComponent("backups")] {
+            let all = ((try? fm.contentsOfDirectory(at: base, includingPropertiesForKeys: [.creationDateKey])) ?? [])
+                .sorted { ((try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast) > ((try? $1.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast) }
+            for old in all.dropFirst(8) { try? fm.removeItem(at: old) }
+        }
+        UserDefaults.standard.set(current, forKey: key)
+    }
+
     /// 清掉缓存和临时文件。OpenReview 的登录状态（cookie）保留
     public static func cleanCaches(tempAge: TimeInterval = 600) {
         URLCache.shared.removeAllCachedResponses()
