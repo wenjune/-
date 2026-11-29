@@ -298,7 +298,7 @@ struct EditMetaSheet: View {
 
 struct JobsPopover: View {
     @EnvironmentObject var state: AppState
-    static let kind = ["batch": "批量", "pipeline": "一键带读", "module": "模块", "fetch": "获取全文", "compare": "对比", "chat": "问答", "dig": "逐点深挖", "openreview": "OpenReview", "restore": "取回 PDF"]
+    static let kind = ["batch": "批量", "pipeline": "一键带读", "module": "模块", "fetch": "获取全文", "compare": "对比", "chat": "问答", "dig": "逐点深挖", "find": "找论文", "screen": "筛选", "openreview": "OpenReview", "restore": "取回 PDF"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -349,7 +349,12 @@ struct JobRow: View {
 
 struct DiscoverSheet: View {
     @EnvironmentObject var state: AppState
-    @State private var source = "daily"
+    @State private var source = "find"
+    @AppStorage("findRequirement") private var requirement = ""
+    @State private var plan: FindPlan?
+    @State private var showPlan = true
+    @State private var showKey = false
+    @State private var oaKey = ""
     @State private var category = "cs.CV"
     @State private var days = 1
     @State private var venue = "CVPR"
@@ -363,21 +368,33 @@ struct DiscoverSheet: View {
     @State private var message = ""
     @State private var run: LiveRun?
 
-    var key: String { source == "daily" ? "arxiv-\(category)-\(days)d" : "\(source)-\(venue)-\(year)-\(keyword)".replacingOccurrences(of: " ", with: "_") }
+    var key: String { source == "find" ? "find-\(state.fieldTab)" : source == "daily" ? "arxiv-\(category)-\(days)d" : "\(source)-\(venue)-\(year)-\(keyword)".replacingOccurrences(of: " ", with: "_") }
     var shown: [FeedItem] {
         Discover.filter(items, keywords: filterText).filter { minScore == 0 || ($0.score ?? -1) >= minScore }
             .sorted { ($0.score ?? -1, $0.date) > ($1.score ?? -1, $1.date) }
     }
 
     var body: some View {
-        SheetFrame(title: "发现新论文", width: 940, height: 680) {
+        SheetFrame(title: "找论文", width: 940, height: 700) {
             HStack {
                 Picker("", selection: $source) {
+                    Text("按要求找论文").tag("find")
                     Text("arXiv 每日新论文").tag("daily")
                     Text("顶会顶刊（arXiv 开放获取）").tag("venue")
                     Text("CVF 官方录用列表").tag("cvf")
                 }.labelsHidden().frame(width: 230)
-                if source == "daily" {
+                if source == "find" {
+                    Text(Field.name(state.fieldTab)).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("OpenAlex Key…") { oaKey = state.secrets.key(for: "openalex"); showKey = true }.controlSize(.small)
+                        .popover(isPresented: $showKey) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("不填也能用：没有 Key 时和同一网络的人共用每天约 100 次检索。在 openalex.org 注册可以拿到免费的 Key，每天约 1000 次。").font(.caption).frame(width: 300, alignment: .leading)
+                                SecureField("OpenAlex Key（可选）", text: $oaKey).textFieldStyle(.roundedBorder)
+                                Button("保存") { state.secrets.setKey(oaKey.trimmingCharacters(in: .whitespacesAndNewlines), for: "openalex"); showKey = false }
+                            }.padding(12)
+                        }
+                } else if source == "daily" {
                     Picker("", selection: $category) { ForEach(Discover.categories, id: \.id) { Text("\($0.id) \($0.name)").tag($0.id) } }.labelsHidden().frame(width: 170)
                     Picker("", selection: $days) { Text("最新一天").tag(1); Text("最近 3 天").tag(3); Text("最近 7 天").tag(7) }.labelsHidden().frame(width: 110)
                 } else {
@@ -385,10 +402,14 @@ struct DiscoverSheet: View {
                     TextField("年份", value: $year, format: .number.grouping(.never)).frame(width: 64)
                     if source == "venue" { TextField("关键词（可选，英文）", text: $keyword).frame(width: 170) }
                 }
-                Button(loading ? "获取中…" : "获取") { load() }.disabled(loading).keyboardShortcut(.defaultAction)
-                Spacer()
+                if source != "find" {
+                    Button(loading ? "获取中…" : "获取") { load() }.disabled(loading).keyboardShortcut(.defaultAction)
+                    Spacer()
+                }
             }.textFieldStyle(.roundedBorder)
-            Text(source == "daily" ? "按提交时间列出这个分类的新论文（带摘要）。数量多时先用关键词筛一遍，再让模型按你的研究方向打分和总结。"
+            if source == "find" { finder }
+            Text(source == "find" ? "论文都来自 OpenAlex（各学科的期刊和会议）和 arXiv 的检索结果，模型只负责拟检索式和按摘要筛选，不会凭记忆列论文。这不是系统性检索，可能漏掉相关论文；中文期刊收录很少，中文文献请用检索计划里给出的知网检索式。"
+                 : source == "daily" ? "按提交时间列出这个分类的新论文（带摘要）。数量多时先用关键词筛一遍，再让模型按你的研究方向打分和总结。"
                  : source == "venue" ? "检索 arXiv 上作者注明被该会议或期刊录用的论文：带摘要和开放获取的 PDF，但不是完整的录用名单。"
                  : "CVF 开放获取站上的完整录用名单（CVPR、ICCV、WACV），有 PDF 直链，没有摘要，模型只能根据标题筛选。")
                 .font(.caption).foregroundStyle(.secondary)
@@ -407,14 +428,17 @@ struct DiscoverSheet: View {
                     }
                     if let s = it.summary, !s.isEmpty { Text(s + (it.reason.map { "　〔\($0)〕" } ?? "")).font(.callout).foregroundStyle(.primary.opacity(0.85)) }
                     else if !it.abstract.isEmpty { Text(it.abstract).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-                    Text(it.authors + (it.venue == "arXiv" ? "" : " · " + it.venue)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    Text(it.authors + (it.venue == "arXiv" ? "" : " · " + it.venue) + (it.cited.map { " · 被引 \($0)" } ?? "") + (source == "find" ? (it.pdfURL.isEmpty ? " · 没有开放获取的全文" : " · 可下载全文") : ""))
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }.padding(.vertical, 2).tag(it.id)
             }
             HStack {
                 if let run, run.isActive {
                     ProgressView(value: Double(run.done), total: Double(max(run.total, 1))).frame(width: 120)
-                    Text("AI 筛选中 \(run.done)/\(run.total)").font(.caption).foregroundStyle(.secondary)
+                    Text(run.kind == "find" ? (run.log.last ?? "准备中…") : "AI 筛选中 \(run.done)/\(run.total)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     Button("停止") { run.cancel() }
+                } else if source == "find" {
+                    EmptyView()
                 } else {
                     Button("AI 筛选与总结（\(shown.count) 篇）") { screen() }.disabled(shown.isEmpty).help("用快速模型按「我的研究方向」给每篇打相关度并写一句话总结，每 20 篇调用一次")
                 }
@@ -425,8 +449,67 @@ struct DiscoverSheet: View {
                 Button("加入并速读") { add(true) }.disabled(picked.isEmpty)
             }
         }
-        .onAppear { items = state.engine.loadFeed(key) }
-        .onChange(of: key) { _, k in items = state.engine.loadFeed(k); picked = [] }
+        .onAppear { items = state.engine.loadFeed(key); plan = state.engine.loadPlan(key) }
+        .onChange(of: key) { _, k in items = state.engine.loadFeed(k); plan = state.engine.loadPlan(k); picked = [] }
+    }
+
+    /// 按要求找论文：输入要求，下面显示模型的理解、入选标准和每条检索式的命中数，都可以改了重来
+    @ViewBuilder var finder: some View {
+        let running = run?.isActive == true && run?.kind == "find"
+        HStack(alignment: .top) {
+            TextField("用一段话描述要找的论文。例如：近三年研究短视频平台的算法可见性怎样影响内容创作者的实证论文，最好用了访谈或问卷", text: $requirement, axis: .vertical)
+                .lineLimit(2...4).textFieldStyle(.roundedBorder)
+            Button(running ? "查找中…" : "找论文") { find(nil) }.keyboardShortcut(.defaultAction)
+                .disabled(running || requirement.trimmingCharacters(in: .whitespacesAndNewlines).count < 4)
+        }
+        if let p = plan {
+            DisclosureGroup(isExpanded: $showPlan) {
+                VStack(alignment: .leading, spacing: 5) {
+                    if !p.criteria.isEmpty {
+                        Text("入选标准：" + p.criteria.enumerated().map { "\($0 + 1). \($1)" }.joined(separator: "　")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(Array(p.queries.enumerated()), id: \.element.id) { i, q in
+                        HStack(spacing: 8) {
+                            Text(q.source == "arxiv" ? "arXiv" : "OpenAlex").font(.caption2).foregroundStyle(.secondary).frame(width: 58, alignment: .leading)
+                            TextField("检索式", text: Binding(get: { q.q }, set: { v in if plan?.queries.indices.contains(i) == true { plan?.queries[i].q = v } }))
+                                .font(.system(.caption, design: .monospaced)).textFieldStyle(.roundedBorder)
+                            Text((q.sort == "cited" ? "按被引　" : q.sort == "recent" ? "按时间　" : "") + (q.yearFrom.map { "\($0) 年起　" } ?? "") + (q.error != nil ? "失败" : q.hits.map { "\($0) 篇" } ?? "…"))
+                                .font(.caption2).foregroundStyle(q.error == nil ? Color.secondary : Color.red).frame(width: 150, alignment: .trailing).lineLimit(1).help(q.error ?? "")
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        Button("按修改后的检索式重新检索") { find(plan) }.controlSize(.small).disabled(running)
+                        if !p.cnki.isEmpty {
+                            Text("知网专业检索式：").font(.caption2).foregroundStyle(.secondary)
+                            Text(p.cnki).font(.system(.caption, design: .monospaced)).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+                            Button("复制并打开知网") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(p.cnki, forType: .string)
+                                if let u = URL(string: "https://kns.cnki.net/kns8s/AdvSearch") { NSWorkspace.shared.open(u) }
+                                state.show("检索式已复制。在知网的「专业检索」里粘贴；勾选结果后导出题录，再用「导入」粘贴进来")
+                            }.controlSize(.small)
+                        }
+                    }
+                }.padding(.top, 4)
+            } label: {
+                Text("我的理解：" + p.understanding).font(.callout).lineLimit(2)
+            }
+            .padding(8).background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    func find(_ given: FindPlan?) {
+        let req = requirement.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard req.count >= 4 else { return }
+        message = ""
+        picked = []
+        if given == nil { plan = nil; items = [] }
+        let k = key
+        run = state.engine.find(req, field: state.fieldTab, plan: given, onPlan: { plan = $0; state.engine.savePlan(k, $0) }, onItems: { got in
+            items = got
+            state.engine.saveFeed(k, got)
+        })
+        state.syncBusy()
     }
 
     func load() {
@@ -472,7 +555,7 @@ struct DiscoverSheet: View {
     }
 
     func add(_ read: Bool) {
-        state.addFromDiscover(items.filter { picked.contains($0.id) }, read: read)
+        state.addFromDiscover(items.filter { picked.contains($0.id) }, read: read, field: source == "find" ? state.fieldTab : "cs")
         picked = []
     }
 

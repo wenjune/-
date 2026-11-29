@@ -24,7 +24,7 @@ struct PaperReaderApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("导入论文…") { state.sheet = .importer }.keyboardShortcut("i")
                 Button("全库搜索…") { state.sheet = .search }.keyboardShortcut("f", modifiers: [.command, .shift])
-                Button("发现新论文…") { state.sheet = .discover }.keyboardShortcut("d", modifiers: [.command, .shift])
+                Button("找论文…") { state.sheet = .discover }.keyboardShortcut("d", modifiers: [.command, .shift])
             }
             CommandMenu("带读") {
                 Button("一键带读") { state.runPipeline() }.keyboardShortcut("r")
@@ -67,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { state.jump(CiteTarget(page: c.page, range: c.range, found: c.range != nil)) }
             }
         }
+        if env["PAPER_SHEET"] == "discover" { state?.sheet = .discover }
         if let dir = env["PAPER_SNAPSHOT"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + (Double(env["PAPER_SNAPSHOT_DELAY"] ?? "") ?? 2.5)) {
                 for (i, w) in NSApp.windows.enumerated() where w.isVisible {
@@ -90,6 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let hl = pv.highlightedSelections?.first?.string ?? ""
                     try? "pdf_pages=\(doc.pageCount) current_page=\(page) highlight=\(hl.prefix(60))\n".write(to: URL(fileURLWithPath: dir).appendingPathComponent("pdf.txt"), atomically: true, encoding: .utf8)
                 }
+                if self.state?.sheet != nil { exit(0) }   // 开着弹窗时正常退出会被拦住
                 NSApp.terminate(nil)
             }
         }
@@ -142,7 +144,7 @@ struct RootView: View {
                         Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([state.store.paperDir(pid)]) }
                     } label: { Label("更多", systemImage: "ellipsis.circle") }
                 }
-                Button { state.sheet = .discover } label: { Label("发现", systemImage: "sparkle.magnifyingglass") }.help("发现新论文：arXiv 每日更新、顶会顶刊")
+                Button { state.sheet = .discover } label: { Label("找论文", systemImage: "sparkle.magnifyingglass") }.help("按你的要求找论文；也可以看 arXiv 每日更新和顶会论文")
                 Button { state.sheet = .compare } label: { Label("对比", systemImage: "square.split.2x1") }.help("多篇对比")
                 Button { state.sheet = .search } label: { Label("搜索", systemImage: "magnifyingglass") }.help("全库搜索（⇧⌘F）")
                 Button { showJobs.toggle() } label: {

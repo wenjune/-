@@ -86,6 +86,23 @@ final class MockLLM: URLProtocol {
             return data(200, method == "HEAD" ? Data() : f, "application/pdf")
         }
 
+        if path == "/works" {
+            // 模拟 OpenAlex：三条结果，其中一条是 arXiv 预印本，一条和另一条检索式的结果重复
+            let q = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "search" }?.value ?? ""
+            if q.contains("blocked") { return data(200, Data("<html>Just a moment...</html>".utf8), "text/html") }
+            if q.contains("quota") { return json(429, ["error": "rate"]) }
+            func work(_ id: String, _ title: String, _ doi: String, landing: String, pdf: String?, cited: Int) -> [String: Any] {
+                ["id": "https://openalex.org/\(id)", "title": title, "publication_year": 2024, "publication_date": "2024-05-01", "cited_by_count": cited, "doi": doi,
+                 "primary_location": ["landing_page_url": landing, "source": ["display_name": "New Media & Society"]], "best_oa_location": pdf.map { ["pdf_url": $0, "landing_page_url": landing] } ?? NSNull(),
+                 "abstract_inverted_index": ["creators": [1], "Platform": [0], "visibility.": [3], "negotiate": [2]],
+                 "authorships": (1...7).map { ["author": ["display_name": "Author \($0)"]] }]
+            }
+            var results = [work("W1", "Algorithmic visibility and creators", "https://doi.org/10.1/a", landing: "https://journals.example/a", pdf: "https://journals.example/a.pdf", cited: 120),
+                           work("W2", "A  Preprint on Urban Gaussians", "https://doi.org/10.48550/arxiv.2401.01234", landing: "https://arxiv.org/abs/2401.01234", pdf: nil, cited: 3)]
+            if q.contains("second") { results = [work("W9", "Algorithmic Visibility and Creators", "https://doi.org/10.1/a", landing: "https://journals.example/a", pdf: nil, cited: 120),
+                                                 work("W3", "Closed access paper", "https://doi.org/10.1/c", landing: "https://journals.example/c", pdf: nil, cited: 9)] }
+            return json(200, ["meta": ["count": results.count], "results": results])
+        }
         if path.hasSuffix("/models") { return json(200, ["data": [["id": "mock-strong"], ["id": "mock-fast"]]]) }
         if path.hasSuffix("/token_plan/remains") {
             // 查询额度时模拟"额度刚好重置"
@@ -124,6 +141,13 @@ final class MockLLM: URLProtocol {
         if sys0.contains("逐字存在于原文") || user.contains("<需要修正的出处>") {
             let idx = Rx(#"\[(\d+)\] 说法"#).all(user).compactMap { m in Range(m.range(at: 1), in: user).flatMap { Int(user[$0]) } }
             text = MockLLM.repairFix ? "[" + idx.map { "{\"i\": \($0), \"page\": 2, \"quote\": \"The Transformer allows for significantly more parallelization\"}" }.joined(separator: ",") + "]" : "[]"
+        }
+        if sys0.contains("检索计划") {
+            text = "好的：```json\n{\"understanding\": \"找研究算法可见性的论文\", \"criteria\": [\"研究对象是创作者\"], \"queries\": [{\"source\": \"openalex\", \"q\": \"algorithmic visibility\", \"year_from\": \"2022\", \"sort\": \"cited\"}, {\"source\": \"openalex\", \"q\": \"second query\"}, {\"source\": \"scholar\", \"q\": \"x\"}], \"cnki\": \"SU=('算法可见性' + '可见性') * '创作者'\"}\n```"
+        }
+        if sys0.contains("打分标准") {
+            let idx = Rx(#"(?m)^\[(\d+)\] "#).all(user).compactMap { m in Range(m.range(at: 1), in: user).flatMap { Int(user[$0]) } }
+            text = "[" + idx.map { "{\"i\": \($0), \"score\": \($0 == 2 ? 5 : $0 == 0 ? 4 : 1), \"summary\": \"总结\($0)\", \"reason\": \"理由\($0)\"}" }.joined(separator: ",") + "]"
         }
         if task.contains("速览") || task.contains("速读") { text += "\n## 一句话看懂\n\n只用注意力机制做序列转换【P1】。\n" }
         if task.contains("独立审稿") { text += "\n### 评分\n- Rating：3\n" }

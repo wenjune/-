@@ -14,6 +14,10 @@ public struct FeedItem: Codable, Identifiable, Hashable, Sendable {
     public var score: Int?
     public var summary: String?
     public var reason: String?
+    /// 被引次数（OpenAlex 提供）
+    public var cited: Int?
+    /// 这一条来自哪个检索源
+    public var source: String?
 }
 
 public enum Discover {
@@ -45,12 +49,12 @@ public enum Discover {
     }
 
     /// arXiv 接口要求请求之间留出间隔，这里每页 200 条、间隔 3 秒
-    public static func arxivQuery(_ query: String, max: Int, session: URLSession, stopBefore: String? = nil) async throws -> [FeedItem] {
+    public static func arxivQuery(_ query: String, max: Int, session: URLSession, stopBefore: String? = nil, sortBy: String = "submittedDate") async throws -> [FeedItem] {
         var out: [FeedItem] = []
         var start = 0
         while start < max {
             var c = URLComponents(string: "https://export.arxiv.org/api/query")!
-            c.queryItems = [URLQueryItem(name: "search_query", value: query), URLQueryItem(name: "sortBy", value: "submittedDate"),
+            c.queryItems = [URLQueryItem(name: "search_query", value: query), URLQueryItem(name: "sortBy", value: sortBy),
                             URLQueryItem(name: "sortOrder", value: "descending"), URLQueryItem(name: "start", value: "\(start)"),
                             URLQueryItem(name: "max_results", value: "\(min(200, max - start))")]
             let (data, resp) = try await session.data(from: c.url!)
@@ -136,24 +140,41 @@ extension Engine {
     @discardableResult
     public func screen(_ items: [FeedItem], onUpdate: @escaping @MainActor ([FeedItem]) -> Void) -> LiveRun {
         start(kind: "screen", pid: nil, title: "AI 筛选与总结（\(items.count) 篇）", key: nil) { [unowned self] run in
+            run.total = (items.count + 19) / 20
+            _ = try await self.screenBatches(run, items, field: "cs", target: "研究者的研究方向：\(self.config.focus)", countProgress: true, onUpdate: onUpdate)
+        }
+    }
+
+    /// 每 20 篇一次调用，按 target（研究方向，或者这次要找的论文和入选标准）打相关度
+    func screenBatches(_ run: LiveRun, _ items: [FeedItem], field: String, target: String, countProgress: Bool = false,
+                       onUpdate: @escaping @MainActor ([FeedItem]) -> Void) async throws -> [FeedItem] {
+        do {
             var result = items
             let batches = stride(from: 0, to: items.count, by: 20).map { Array(items[$0..<min($0 + 20, items.count)]) }
-            run.total = batches.count
-            let system = self.prompts.text("_screen.md", "cs").replacingOccurrences(of: "{{focus}}", with: self.config.focus)
-            for (b, batch) in batches.enumerated() {
-                try Task.checkCancellation()
-                let list = batch.enumerated().map { i, it in
-                    "[\(b * 20 + i)] \(it.title)\n\(it.abstract.isEmpty ? "（没有摘要，只根据标题判断）" : String(it.abstract.prefix(1500)))"
-                }.joined(separator: "\n\n")
-                let c = try await self.call(run, role: "fast", messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: list)]) { _ in }
-                for (i, score, summary, reason) in Engine.parseScreen(c.result.text) where result.indices.contains(i) {
-                    result[i].score = score
-                    result[i].summary = summary
-                    result[i].reason = reason
+            let system = self.prompts.text("_screen.md", field).replacingOccurrences(of: "{{focus}}", with: target).replacingOccurrences(of: "{{field}}", with: Field.name(field))
+            // 各批互不依赖，同时发出去（同时进行的调用数由设置里的并发数限制）
+            try await withThrowingTaskGroup(of: String.self) { group in
+                for (b, batch) in batches.enumerated() {
+                    let list = batch.enumerated().map { i, it in
+                        "[\(b * 20 + i)] \(it.title)\n\(it.abstract.isEmpty ? "（没有摘要，只根据标题判断）" : String(it.abstract.prefix(1500)))"
+                    }.joined(separator: "\n\n")
+                    group.addTask { @MainActor in
+                        try await self.call(run, role: "fast", messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: list)]) { _ in }.result.text
+                    }
                 }
-                run.done = b + 1
-                onUpdate(result)
+                var finished = 0
+                for try await text in group {
+                    for (i, score, summary, reason) in Engine.parseScreen(text) where result.indices.contains(i) {
+                        result[i].score = score
+                        result[i].summary = summary
+                        result[i].reason = reason
+                    }
+                    finished += 1
+                    if countProgress { run.done = finished }
+                    onUpdate(result)
+                }
             }
+            return result
         }
     }
 
@@ -170,14 +191,16 @@ extension Engine {
 
     /// 把选中的论文加入资料库。摘要和筛选结论写进备注，方便之后带读时参考。
     @discardableResult
-    public func addFeedItems(_ items: [FeedItem]) -> [String] {
+    public func addFeedItems(_ items: [FeedItem], field: String = "cs") -> [String] {
         let rows = items.map { it -> PaperMeta in
             var m = PaperMeta(id: it.id.hasPrefix("ax_") ? it.id : CSVImport.paperID(title: it.title, url: it.url), title: it.title)
             m.url = it.url
             m.pdfURL = it.pdfURL
             m.venue = it.venue
             m.note = it.summary ?? String(it.abstract.prefix(300))
-            m.field = "cs"
+            m.field = field
+            if let r = it.reason, !r.isEmpty, r != "无关" { m.extra["入选理由"] = r }
+            if let c = it.cited { m.extra["被引"] = "\(c)" }
             if !it.authors.isEmpty { m.extra["作者"] = it.authors }
             if let s = it.score { m.extra["筛选相关度"] = "\(s)/5" }
             return m
@@ -187,6 +210,15 @@ extension Engine {
 
     public func saveFeed(_ key: String, _ items: [FeedItem]) {
         store.writeJSON(items, to: store.root.appendingPathComponent("feeds/\(key).json"))
+    }
+
+    /// 上一次找论文的计划（要求的理解、入选标准、检索式），重新打开时还能看到是怎么找的
+    public func savePlan(_ key: String, _ plan: FindPlan) {
+        store.writeJSON(plan, to: store.root.appendingPathComponent("feeds/\(key)-plan.json"))
+    }
+
+    public func loadPlan(_ key: String) -> FindPlan? {
+        store.readJSON(FindPlan.self, from: store.root.appendingPathComponent("feeds/\(key)-plan.json"))
     }
 
     public func loadFeed(_ key: String) -> [FeedItem] {

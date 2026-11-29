@@ -23,7 +23,7 @@ extension Checks {
         pl.reset("04_method.md", "comm")
 
         let client = LLMClient(session: MockLLM.session())
-        let eng = Engine(store: store, secrets: MemorySecrets(), client: client)
+        let eng = Engine(store: store, secrets: MemorySecrets(), client: client, fetcher: Fetcher(session: MockLLM.session()))
         var cfg = AppConfig()
         cfg.providers = [provider("openai")]
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "mock-strong")
@@ -46,7 +46,7 @@ extension Checks {
             await eng.runModule(m.id, "brief").wait()
             let bsys = (MockLLM.seen.first?.body["messages"] as? [[String: Any]])?.first?["content"] as? String ?? ""
             check("每篇论文可以单独设阅读目的，研究方向按学科区分", bsys.contains("目的：为我的研究所用") && bsys.contains("研究方向：平台治理与数字劳动") && !bsys.contains("3D 生成"))
-            check("速读一次调用写完，带学术脉络和按目的的用法", MockLLM.seen.filter { MockLLM.userText($0).contains("<任务：速读>") }.count == 1 && MockLLM.userText(MockLLM.seen.first).contains("## 学术脉络") && MockLLM.userText(MockLLM.seen.first).contains("## 对你有什么用"))
+            check("速读一次调用写完，带学术脉络和按目的的用法", MockLLM.seen.filter { MockLLM.userText($0).contains("<任务：速读>") }.count == 1 && MockLLM.userText(MockLLM.seen.first).contains("## 学术脉络") && MockLLM.userText(MockLLM.seen.first).contains("## 对你有什么用") && MockLLM.userText(MockLLM.seen.first).contains("可以引用的论点或数据") && !MockLLM.userText(MockLLM.seen.first).contains("最该追问作者") && !MockLLM.userText(MockLLM.seen.first).contains("{{purpose}}"))
             cfg.reviewStyle = "panel"
             eng.config = cfg
             await eng.runModule(m.id, "review").wait()
@@ -94,6 +94,37 @@ extension Checks {
         let ocr = PDFText.ocr(doc: doc).first ?? ""
         check("扫描件文字识别（中英文）", ocr.contains("问卷调查法") && ocr.contains("1024") && ocr.lowercased().contains("political participation"), ocr)
         check("扫描件没有文字层", (doc.page(at: 0)?.string ?? "").count < 5)
+
+        section("按要求找论文")
+        Finder.openAlexBase = "https://oa.mock.test"
+        Finder.retryScale = 0.01
+        defer { Finder.openAlexBase = "https://api.openalex.org" }
+        let fq = try? await Finder.run(FindQuery(source: "openalex", q: "algorithmic visibility"), apiKey: "", session: MockLLM.session())
+        check("OpenAlex 结果解析：摘要还原、作者、刊物、被引、开放获取链接", fq?.count == 2 && fq?[0].abstract == "Platform creators negotiate visibility." && fq?[0].authors == "Author 1, Author 2, Author 3, Author 4, Author 5 等" && fq?[0].venue == "New Media & Society 2024" && fq?[0].cited == 120 && fq?[0].pdfURL == "https://journals.example/a.pdf" && fq?[0].url == "https://doi.org/10.1/a", "\(String(describing: fq?.first))")
+        check("OpenAlex 里的 arXiv 预印本换成 arXiv 的编号和 PDF", fq?[1].id == "ax_2401.01234" && fq?[1].pdfURL == "https://arxiv.org/pdf/2401.01234" && fq?[1].url == "https://arxiv.org/abs/2401.01234" && fq?[1].title == "A Preprint on Urban Gaussians", "\(String(describing: fq?.last))")
+        var blocked = "", quota = ""
+        do { _ = try await Finder.run(FindQuery(source: "openalex", q: "blocked"), apiKey: "", session: MockLLM.session()) } catch { blocked = error.localizedDescription }
+        do { _ = try await Finder.run(FindQuery(source: "openalex", q: "quota"), apiKey: "", session: MockLLM.session()) } catch { quota = error.localizedDescription }
+        check("被拦截返回网页、额度用完时给出明确的错误，而不是当成没有结果", blocked.contains("不是预期的数据") && quota.contains("额度用完") && MockLLM.seen.filter { $0.path == "/works" }.count >= 2, blocked + " / " + quota)
+        let pp1 = Finder.parsePlan("x {\"understanding\": \"u\", \"criteria\": [\"c1\", \" \"], \"queries\": [{\"source\": \"arxiv\", \"q\": \"all:nerf\", \"cat\": \"cs.CV\", \"year_from\": 2023}, {\"q\": \"\"}], \"cnki\": \"\"} y")
+        check("解析检索计划（容忍多余文字，丢掉空的和不认识的检索源）", pp1?.queries.count == 1 && pp1?.queries[0].cat == "cs.CV" && pp1?.queries[0].yearFrom == 2023 && pp1?.criteria == ["c1"] && Finder.parsePlan("没有 JSON") == nil)
+        check("没有模型时直接用原话检索", Finder.fallbackPlan("urban gaussian splatting", field: "cs").queries.map(\.source) == ["openalex", "arxiv"] && Finder.fallbackPlan("算法可见性", field: "comm").queries.count == 1)
+        var gotPlan: FindPlan?, gotItems: [FeedItem] = []
+        MockLLM.reset()
+        let fr = eng.find("近三年研究算法可见性怎样影响创作者的论文", field: "comm", onPlan: { gotPlan = $0 }, onItems: { gotItems = $0 })
+        await fr.wait()
+        check("找论文：模型拟定检索式和入选标准，给出知网检索式", fr.status == .done && gotPlan?.understanding == "找研究算法可见性的论文" && gotPlan?.queries.count == 2 && gotPlan?.queries[0].yearFrom == 2022 && gotPlan?.queries[0].sort == "cited" && gotPlan?.cnki.hasPrefix("SU=(") == true, "\(fr.error) \(String(describing: gotPlan))")
+        check("找论文：每条检索式记录命中数，结果合并去重", gotPlan?.queries.map(\.hits) == [2, 2] && gotItems.count == 3 && gotItems.filter { $0.title.lowercased().hasPrefix("algorithmic") }.count == 1, "\(gotItems.map(\.title))")
+        check("找论文：按入选标准打分并排序，带上理由", gotItems.map(\.score) == [5, 4, 1] && gotItems.first?.title == "Closed access paper" && gotItems.first?.reason == "理由2" && gotItems.dropFirst().first?.pdfURL == "https://journals.example/a.pdf", "\(gotItems.map { "\($0.score ?? -1) \($0.title)" })")
+        let screenReq = MockLLM.seen.last.map { (($0.body["messages"] as? [[String: Any]])?.first?["content"] as? String) ?? ($0.body["system"] as? String) ?? "" } ?? ""
+        check("找论文：筛选时带上这次的要求和入选标准", screenReq.contains("研究者这次要找的论文：近三年研究算法可见性") && screenReq.contains("- 研究对象是创作者") && screenReq.contains("传播学研究者"))
+        var edited = gotPlan ?? FindPlan()
+        edited.queries = [FindQuery(source: "openalex", q: "second only")]
+        MockLLM.reset()
+        await eng.find("同上", field: "comm", plan: edited, onPlan: { gotPlan = $0 }, onItems: { gotItems = $0 }).wait()
+        check("找论文：改了检索式重来时不再让模型重拟", gotItems.count == 2 && !MockLLM.seen.contains { ($0.body["system"] as? String ?? "").contains("检索计划") || ((($0.body["messages"] as? [[String: Any]])?.first?["content"] as? String) ?? "").contains("检索计划") })
+        let added = eng.addFeedItems(Array(gotItems.prefix(1)), field: "comm").first ?? ""
+        check("找到的论文加入资料库：学科、被引", store.meta(added)?.field == "comm" && store.meta(added)?.extra["被引"] != nil, "\(String(describing: store.meta(added)?.extra))")
 
         section("发现：arXiv 与顶会")
         let xml = "<feed><entry><id>http://arxiv.org/abs/2611.01234v2</id><published>2026-11-25T18:59:59Z</published><title>A  Great\n 3D Paper</title><summary>We do &amp; show.</summary><author><name>A One</name></author><author><name>B Two</name></author><arxiv:comment>Accepted to CVPR 2027</arxiv:comment><link title=\"pdf\" href=\"http://arxiv.org/pdf/2611.01234v2\"/></entry><entry><id>http://arxiv.org/abs/2611.00001v1</id><published>2026-11-24T10:00:00Z</published><title>Other</title><summary>Text about language.</summary><author><name>C</name></author></entry></feed>"

@@ -582,8 +582,9 @@ final class AppState: ObservableObject {
 
     // MARK: 发现
 
-    func addFromDiscover(_ items: [FeedItem], read: Bool) {
-        let ids = engine.addFeedItems(items)
+    func addFromDiscover(_ items: [FeedItem], read: Bool, field: String = "cs") {
+        let ids = engine.addFeedItems(items, field: field)
+        if fieldTab != field { fieldTab = field }
         reloadRows()
         show("已加入 \(ids.count) 篇" + (read ? "，开始在后台速读" : ""))
         if read, needModel() { engine.runBatch(ids, modeID: "quick") } else if config.autoFetch { engine.runBatch(ids.filter { !store.hasText($0) }, fetchOnly: true) }

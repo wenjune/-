@@ -25,6 +25,10 @@ if args.first == "--dig", args.count >= 3 {
     await Checks.liveDig(args[1], args[2])
     exit(0)
 }
+if args.first == "--find", args.count >= 3 {
+    await Checks.liveFind(args[1], args[2])
+    exit(0)
+}
 if args.first == "--quota" {
     await Checks.liveQuota()
     exit(0)

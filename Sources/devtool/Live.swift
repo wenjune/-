@@ -77,4 +77,23 @@ extension Checks {
         print(String(format: "完成：%.0f 秒，这一节从 %d 字变成 %d 字，引文 %d 条、核对到 %d。日志：%@", Date().timeIntervalSince(t0), before.text.count, after.text.count, st?.total ?? 0, (st?.exact ?? 0) + (st?.approx ?? 0), run.log.joined(separator: " | ")))
         print("—— 插在第 \(i + 1) 行（这一条在第 \(t.line + 1) 行）——\n\(block)")
     }
+
+    /// 用真实配置和真实的检索接口按要求找论文（用法：--find cs|comm 要求）。不改动资料库
+    @MainActor
+    static func liveFind(_ field: String, _ requirement: String) async {
+        let store = Store()
+        let eng = Engine(store: store, secrets: KeychainSecrets())
+        var plan = FindPlan(), items: [FeedItem] = []
+        let t0 = Date()
+        let run = eng.find(requirement, field: field, onPlan: { plan = $0 }, onItems: { items = $0 })
+        await run.wait()
+        print(String(format: "状态：%@　耗时 %.0f 秒　%@", run.status == .done ? "完成" : "失败 " + run.error, Date().timeIntervalSince(t0), run.log.joined(separator: " | ")))
+        print("理解：\(plan.understanding)\n入选标准：\(plan.criteria.joined(separator: "；"))")
+        for q in plan.queries { print("  [\(q.source)] \(q.q)\(q.cat.map { " cat:" + $0 } ?? "")\(q.yearFrom.map { " \($0)起" } ?? "") \(q.sort ?? "") → \(q.error ?? "\(q.hits ?? 0) 篇")") }
+        if !plan.cnki.isEmpty { print("知网：\(plan.cnki)") }
+        print("共 \(items.count) 篇；≥4 分 \(items.filter { ($0.score ?? 0) >= 4 }.count) 篇，3 分 \(items.filter { $0.score == 3 }.count) 篇，有全文链接 \(items.filter { !$0.pdfURL.isEmpty }.count) 篇")
+        for it in items.prefix(12) {
+            print("\(it.score.map { "\($0)" } ?? "-") | \(it.title.prefix(78)) | \(it.venue.prefix(34)) | 被引 \(it.cited.map { "\($0)" } ?? "-") | \(it.pdfURL.isEmpty ? "无全文" : "有全文")\n    \(it.summary ?? "")〔\(it.reason ?? "")〕")
+        }
+    }
 }

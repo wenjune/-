@@ -370,8 +370,9 @@ public final class Engine: ObservableObject {
         return prompts.text("_system.md", f) + "\n\n<读者>\n" + reader.joined(separator: "\n") + "\n</读者>\n按读者的目的取舍：和目的无关的内容一笔带过。读者熟悉自己的研究方向，这个方向里的常识不用解释；超出这个方向的概念才需要解释。"
     }
 
-    func taskPrompt(_ m: ModuleDef, body: String? = nil, title: String, field: String? = nil) -> String {
-        let b = (body ?? m.body).replacingOccurrences(of: "{{focus}}", with: config.focus(for: field ?? config.defaultField)).replacingOccurrences(of: "{{title}}", with: title)
+    func taskPrompt(_ m: ModuleDef, body: String? = nil, title: String, field: String? = nil, purpose: String? = nil) -> String {
+        let b = (body ?? m.body).replacingOccurrences(of: "{{focus}}", with: config.focus(for: field ?? config.defaultField))
+            .replacingOccurrences(of: "{{purpose}}", with: Purpose.get(purpose ?? config.purpose).ask).replacingOccurrences(of: "{{title}}", with: title)
         return "<任务：\(m.title)>\n\(b)\n</任务>"
     }
 
@@ -498,7 +499,7 @@ public final class Engine: ObservableObject {
         let rule = extra + (m.id == "brief" ? "" : "\n\n写作要求：精炼，只写有信息量的判断，不要复述速读里已经说过的内容，不要铺垫和总结套话。每一节控制在 5 条或 200 字以内，表格不超过 6 行。")
         // 速读本身就短，一次写完；深读各步按小节分几次写
         let groups = m.id == "brief" ? [(intro: m.body, body: "")] : Engine.sectionGroups(m.body, per: 2)
-        var user = base + "\n\n" + taskPrompt(m, title: title, field: field(pid)) + rule
+        var user = base + "\n\n" + taskPrompt(m, title: title, field: field(pid), purpose: store.meta(pid)?.purpose) + rule
         var c: Call
         if groups.count <= 1 {
             c = try await callStrippingImages(run, role: role, messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user, images: ctx.images)])
@@ -508,7 +509,7 @@ public final class Engine: ObservableObject {
             run.total = groups.count
             for (i, g) in groups.enumerated() {
                 try Task.checkCancellation()
-                user = base + "\n\n" + taskPrompt(m, body: g.intro + "\n\n本次只写下面这几节，标题保持原样，写完就停，不要写其他节：\n\n" + g.body, title: title, field: field(pid)) + rule
+                user = base + "\n\n" + taskPrompt(m, body: g.intro + "\n\n本次只写下面这几节，标题保持原样，写完就停，不要写其他节：\n\n" + g.body, title: title, field: field(pid), purpose: store.meta(pid)?.purpose) + rule
                 var msgs = [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user, images: i == 0 ? ctx.images : [])]
                 if !done.isEmpty { msgs[1].text += "\n\n<已经写好的部分（不要重复）>\n\(done.suffix(6000))\n</已经写好的部分>" }
                 let part = try await callStrippingImages(run, role: role, messages: msgs)
