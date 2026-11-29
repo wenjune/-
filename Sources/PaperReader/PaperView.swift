@@ -592,8 +592,16 @@ struct ChatDock: View {
             }
             HStack(alignment: .bottom, spacing: 8) {
                 Menu {
-                    ForEach(state.config.quickAsks, id: \.self) { q in Button(q) { if state.sendChat(q) { state.chatDraft = "" } } }
-                } label: { Image(systemName: "text.badge.star") }
+                    // 按这篇论文和读到现在的关注点生成的问题：点一下放进输入框，可以改了再发
+                    if !d.questions.isEmpty {
+                        Section("根据这篇论文和你的阅读") { ForEach(d.questions, id: \.self) { q in Button(q) { state.chatDraft = q; focused = true } } }
+                    }
+                    Button(d.questions.isEmpty ? "根据这篇论文生成问题" : "换一批（结合我最近的问答和批注）") { state.refreshPaperQuestions() }
+                        .disabled(state.currentID.map { state.engine.activeRun($0, "questions") != nil } ?? true)
+                    if !state.config.quickAsks.isEmpty {
+                        Section("我的常用问题") { ForEach(state.config.quickAsks, id: \.self) { q in Button(q) { state.chatDraft = q; focused = true } } }
+                    }
+                } label: { Image(systemName: state.currentID.map { state.engine.activeRun($0, "questions") != nil } == true ? "ellipsis.circle" : "lightbulb") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("常用问题").disabled(running || !d.hasText)
                 TextField(placeholder(d), text: $state.chatDraft, axis: .vertical).lineLimit(1...5).textFieldStyle(.plain)
                     .focused($focused).onSubmit { send() }.disabled(!d.hasText)
@@ -610,6 +618,8 @@ struct ChatDock: View {
             .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(focused ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.1)))
         }.padding(.horizontal, 14).padding(.bottom, 10)
         .onChange(of: state.quote) { _, q in if !q.isEmpty { state.refreshSuggestions() } else { state.suggestions = [] } }
+        .onAppear { if d.questions.isEmpty, d.results["brief"] != nil { state.refreshPaperQuestions() } }
+        .onChange(of: state.currentID) { _, _ in if let d2 = state.detail, d2.questions.isEmpty, d2.results["brief"] != nil { state.refreshPaperQuestions() } }
     }
 
     func placeholder(_ d: PaperDetail) -> String {

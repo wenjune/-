@@ -49,6 +49,8 @@ struct PaperDetail {
     var notesList: [PDFNote] = []
     /// 速读第一节的总结
     var summary = ""
+    /// 按这篇论文和阅读关注点生成的快捷问题
+    var questions: [String] = []
     var pdfState = "none"
     var usage = Usage()
 }
@@ -249,6 +251,7 @@ final class AppState: ObservableObject {
         d.chat = store.chat(pid)
         d.persona = engine.persona(pid)
         d.notesList = store.annotations(pid)
+        d.questions = engine.paperQuestions(pid)
         d.summary = store.readString(pid, "summary.txt").trimmingCharacters(in: .whitespacesAndNewlines)
         d.pdfState = engine.pdfState(pid)
         d.usage = d.results.values.reduce(Usage()) { Usage(input: $0.input + $1.meta.usage.input, output: $0.output + $1.meta.usage.output) }
@@ -563,11 +566,16 @@ final class AppState: ObservableObject {
     /// 选了一段文字准备追问时，AI 想的几个追问
     @Published var suggestions: [String] = []
 
+    func refreshPaperQuestions() {
+        guard let pid = currentID, config.isConfigured else { return }
+        engine.makePaperQuestions(pid, focus: viewingModule?.title ?? "")
+    }
+
     func refreshSuggestions() {
         suggestions = []
         guard let pid = currentID, !quote.isEmpty, config.isConfigured else { return }
         let q = quote
-        let recent = (detail?.chat ?? []).filter { $0.role == "user" }.map(\.text)
+        let recent = (detail?.chat ?? []).filter { $0.role == "user" }.map(\.content)
         engine.suggestQuestions(pid, quote: q, focus: viewingModule?.title ?? "", recent: recent) { [weak self] list in
             if self?.quote == q { self?.suggestions = list }
         }

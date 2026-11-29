@@ -69,6 +69,8 @@ final class ReaderPDFView: PDFView {
 
     private var bar: NSPopover?
     private var downPoint: CGPoint = .zero
+    /// 自测用：当作在当前位置上方按下了鼠标（往下拖选）
+    func testDown() { if let w = window { let p = convert(w.mouseLocationOutsideOfEventStream, from: nil); downPoint = CGPoint(x: p.x, y: p.y + 40) } }
 
     func showSelectionBar() {
         bar?.close()
@@ -180,7 +182,22 @@ struct PDFKitView: NSViewRepresentable {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak v] in
                     guard let v, let page = v.document?.page(at: 0), let sel = page.selection(for: NSRange(location: 0, length: 60)) else { return }
                     v.setCurrentSelection(sel, animate: false)
-                    if t == "bar" { v.go(to: sel); v.showSelectionBar() } else if let s = v.selectionInfo { v.onAction?(t, s.text, s.page) }
+                    if t == "bar" {
+                        // 把鼠标移到选区最后一行的末尾（模拟往下拖选后松开），再弹操作条，并打印各个坐标，方便对照截图
+                        NSApp.activate(ignoringOtherApps: true)
+                        v.go(to: sel)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                            guard let last = sel.selectionsByLine().last, let w = v.window else { return }
+                            let b = last.bounds(for: page)
+                            let inView = v.convert(b, from: page)
+                            let inWin = v.convert(inView, to: nil)
+                            let onScreen = w.convertToScreen(inWin)
+                            let mainH = NSScreen.screens.first?.frame.height ?? 0
+                            CGWarpMouseCursorPosition(CGPoint(x: onScreen.maxX, y: mainH - onScreen.midY))
+                            FileHandle.standardError.write(Data("ANNOT page=\(b) view=\(inView) bounds=\(v.bounds) visible=\(v.visibleRect) win=\(inWin) screen=\(onScreen)\n".utf8))
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { v.testDown(); v.showSelectionBar() }
+                        }
+                    } else if let s = v.selectionInfo { v.onAction?(t, s.text, s.page) }
                 }
             }
             c.lastTarget = nil

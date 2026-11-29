@@ -16,13 +16,18 @@ fi
 if [ "${1:-}" = "--sdk-args" ]; then echo "${SDK_ARGS[@]:-}"; exit 0; fi
 
 echo "==> 编译中（arm64）…"
-swift build -c release --arch arm64 "${SDK_ARGS[@]}" 2>&1 | grep -E "error|warning: unre|Compiling|Build complete" | grep -v "^\[" | tail -5 || true
+# 编译失败时必须停下，不能拿上一次的产物继续打包
+if ! swift build -c release --arch arm64 "${SDK_ARGS[@]}" > /tmp/paperreader-build.log 2>&1; then
+    grep -E "error" /tmp/paperreader-build.log | head -10
+    echo "编译失败"; exit 1
+fi
 BIN="$(swift build -c release --arch arm64 "${SDK_ARGS[@]}" --show-bin-path)/PaperReader"
 [ -x "$BIN" ] || { echo "编译失败"; exit 1; }
 
 NAME="论文带读助手"
 APP="dist/$NAME.app"
 rm -rf "$APP"
+[ "$BIN" -nt Package.swift ] || true
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/PaperReader"
 strip -x "$APP/Contents/MacOS/PaperReader" 2>/dev/null || true

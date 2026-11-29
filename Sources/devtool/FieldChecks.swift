@@ -248,6 +248,11 @@ extension Checks {
             check("AI 总结批注：带上那一页原文、标注的文字和自己的批注", sreq.contains("[[P3]]") && sreq.contains("attention is all") && sreq.contains("为什么？") && !(wstore.annotations("p_wf").first { $0.id == n1.id }?.summary ?? "").isEmpty)
             await weng.summarizeAllNotes("p_wf").wait()
             check("整理全部批注追加到笔记", wstore.readString("p_wf", "notes.md").contains("## 批注整理"))
+            wstore.saveChat("p_wf", [ChatMsg(role: "user", content: "样本怎么选的？")])
+            MockLLM.reset()
+            await weng.makePaperQuestions("p_wf", focus: "方法与研究设计").wait()
+            let qreq = MockLLM.userText(MockLLM.seen.last)
+            check("快捷问题：带上速读、问过的问题、批注和正在看的那一步，结果存进 questions.json", qreq.contains("样本怎么选的") && qreq.contains("为什么？") && qreq.contains("方法与研究设计") && qreq.contains("<速读>") && !weng.paperQuestions("p_wf").isEmpty)
             weng.deleteNote("p_wf", n2.id)
             check("删除批注", wstore.annotations("p_wf").count == 1)
         }

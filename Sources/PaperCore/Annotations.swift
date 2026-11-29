@@ -82,3 +82,37 @@ extension Engine {
         }.filter { $0.count >= 4 && $0.count <= 60 }.prefix(4).map { $0 }
     }
 }
+
+extension Engine {
+    /// 这篇论文的快捷问题：从论文本身和研究者读到现在关注的东西出发（问过的问题、批注、正在看的那一步），不是通用模板。存在 questions.json
+    public func paperQuestions(_ pid: String) -> [String] {
+        store.readJSON([String].self, from: store.paperDir(pid).appendingPathComponent("questions.json")) ?? []
+    }
+
+    @discardableResult
+    public func makePaperQuestions(_ pid: String, focus: String) -> LiveRun {
+        start(kind: "questions", pid: pid, title: "想快捷问题", key: "\(pid):questions") { [unowned self] run in
+            let brief = self.store.moduleResult(pid, "brief")?.text ?? self.store.readString(pid, "summary.txt")
+            let asked = self.store.chat(pid).filter { $0.role == "user" }.suffix(8).map { "- " + $0.content.prefix(80) }.joined(separator: "\n")
+            let notes = self.store.annotations(pid).suffix(10).map { "- 第\($0.page)页：\($0.text.prefix(80))" + ($0.note.isEmpty ? "" : "（批注：\($0.note.prefix(60))）") }.joined(separator: "\n")
+            let user = "论文：\(self.store.meta(pid)?.title ?? "")\n\n<速读>\n\(brief.prefix(5000))\n</速读>"
+                + (focus.isEmpty ? "" : "\n\n研究者正在看：\(focus)") + (self.config.focus.isEmpty ? "" : "\n研究者的方向：\(self.config.focus)")
+                + (asked.isEmpty ? "" : "\n\n研究者问过的问题：\n\(asked)") + (notes.isEmpty ? "" : "\n\n研究者的批注：\n\(notes)")
+                + "\n\n" + self.prompts.text("_paper_q.md")
+            let c = try await self.call(run, role: "fast", messages: [LLMMessage(role: "system", text: self.system(pid)), LLMMessage(role: "user", text: user)])
+            let list = Array(Engine.parseLines(c.result.text).prefix(6))
+            guard !list.isEmpty else { throw LLMError.empty }
+            self.store.writeJSON(list, to: self.store.paperDir(pid).appendingPathComponent("questions.json"))
+            self.onPaperChanged?(pid)
+        }
+    }
+
+    /// 和 parseSuggestions 一样清理编号，但不限 4 条
+    public nonisolated static func parseLines(_ text: String) -> [String] {
+        text.components(separatedBy: "\n").map { l in
+            var t = l.trimmingCharacters(in: .whitespaces)
+            while let f = t.first, "-*•·0123456789.、)） ".contains(f) { t.removeFirst() }
+            return t.trimmingCharacters(in: CharacterSet(charactersIn: " \"“”"))
+        }.filter { $0.count >= 4 && $0.count <= 60 }
+    }
+}
