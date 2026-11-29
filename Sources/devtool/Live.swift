@@ -165,4 +165,33 @@ extension Checks {
             } catch { print("\(p.name) / \(r.model)：拒绝图像 \(error.localizedDescription.prefix(160))") }
         }
     }
+
+    /// 用真实配置把资料库同步到云存储，再下载几个文件回来逐字节比对（不删除本地任何文件）
+    @MainActor
+    static func liveSync() async {
+        let store = Store()
+        let eng = Engine(store: store, secrets: KeychainSecrets())
+        print("资料库：\(store.root.path)\n云存储：\(eng.archiveBackend()?.summary ?? "未设置")　自动同步：\(eng.config.cloudSync)　本地上限：\(eng.config.pdfCapMB) MB")
+        let t0 = Date()
+        let r = await eng.syncAll()
+        print(String(format: "同步：上传 %d 个文件，失败 %d，耗时 %.0f 秒。%@", r.uploaded, r.failed, Date().timeIntervalSince(t0), eng.syncStatus))
+        guard let b = eng.archiveBackend() else { return }
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pr-sync-check")
+        try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        var checks: [(String, URL)] = [("library.json", store.root.appendingPathComponent("library.json"))]
+        for pid in store.library().order.prefix(2) {
+            for rel in ["text.json", "notes.md", "analysis/brief.md"] where FileManager.default.fileExists(atPath: store.paperDir(pid).appendingPathComponent(rel).path) {
+                checks.append(("papers/\(store.paperDir(pid).lastPathComponent)/\(rel)", store.paperDir(pid).appendingPathComponent(rel)))
+            }
+        }
+        for (remote, local) in checks {
+            let dest = tmp.appendingPathComponent(UUID().uuidString)
+            do {
+                try await b.get(remote, to: dest)
+                print((try? Data(contentsOf: dest)) == (try? Data(contentsOf: local)) ? "一致：\(remote)" : "不一致：\(remote)")
+            } catch { print("下载失败：\(remote) \(error.localizedDescription)") }
+        }
+        print("云端根目录：\((try? await b.list("")) ?? [])")
+        print("本地缓存：\(StorageReport.size(eng.localCacheBytes()))")
+    }
 }

@@ -1,0 +1,261 @@
+import Foundation
+
+/// 云端同步：设置了云存储（WebDAV 或文件夹）时，资料库的内容都以云端为准，本地只是缓存。
+///
+/// 云端的目录结构和本地资料库一样：
+///   papers/<论文文件夹>/…   每篇论文的 PDF、分析、笔记、问答、全文文字
+///   library.json            论文列表
+///   prompts/、compare/      改过的提示词、多篇对比
+///   .sync/manifest.json     每个文件上传时的大小和修改时间，换电脑时用它恢复
+///   backups/library-日期.json  每天一份论文列表的快照
+/// 本地只留：config.json（基础设置）、同步记录，以及最近用过的论文。
+/// 本地超过上限时，从最久没打开的论文开始，把已经完整上传的整篇从本地移除（只留列表里显示用的一句话总结和阅读进度），
+/// 打开时再从云端取回；PDF 等到要看原文时才下载。
+public struct SyncFile: Codable, Hashable, Sendable {
+    public var size: Int
+    public var mtime: Double
+}
+
+public struct SyncState: Codable, Sendable {
+    /// 每篇论文已经上传的文件（键：论文 id → 相对路径），"_shared" 是资料库层面的文件
+    public var files: [String: [String: SyncFile]] = [:]
+    /// 只在云端、本地已经移除的论文
+    public var cloud: Set<String> = []
+    public var lastBackup = ""
+    public var lastSync: Double = 0
+    public init() {}
+}
+
+extension Engine {
+    static let keepWhenEvicted: Set<String> = ["summary.txt", "progress.json"]
+    static let sharedKey = "_shared"
+
+    public var cloudEnabled: Bool { config.cloudSync && config.archive.kind != "none" && archiveBackend() != nil }
+
+    var syncURL: URL { store.root.appendingPathComponent(".sync/state.json") }
+
+    public func syncState() -> SyncState { store.readJSON(SyncState.self, from: syncURL) ?? SyncState() }
+    func saveSync(_ s: SyncState) { store.writeJSON(s, to: syncURL) }
+
+    public func isInCloud(_ pid: String) -> Bool { syncState().cloud.contains(pid) }
+
+    /// 论文文件夹在云端的路径
+    func remoteDir(_ pid: String) -> String { "papers/" + store.paperDir(pid).lastPathComponent }
+
+    /// 一个目录里的所有文件（相对路径 → 大小和修改时间），跳过隐藏文件
+    public nonisolated static func scan(_ dir: URL) -> [String: SyncFile] {
+        var out: [String: SyncFile] = [:]
+        let base = dir.standardizedFileURL.path
+        guard let en = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey], options: [.skipsHiddenFiles]) else { return out }
+        while let f = en.nextObject() as? URL {
+            guard let v = try? f.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]), v.isRegularFile == true else { continue }
+            let rel = String(f.standardizedFileURL.path.dropFirst(base.count + 1))
+            out[rel] = SyncFile(size: v.fileSize ?? 0, mtime: (v.contentModificationDate?.timeIntervalSince1970 ?? 0).rounded())
+        }
+        return out
+    }
+
+    /// 上传一篇论文里有变化的文件，返回上传了几个
+    @discardableResult
+    public func syncPaper(_ pid: String) async throws -> Int {
+        guard cloudEnabled, let backend = archiveBackend(), store.meta(pid) != nil else { return 0 }
+        var st = syncState()
+        guard !st.cloud.contains(pid) else { return 0 }
+        let local = Engine.scan(store.paperDir(pid))
+        var done = st.files[pid] ?? [:]
+        var n = 0
+        for (rel, f) in local.sorted(by: { $0.key < $1.key }) where done[rel] != f {
+            try await backend.put(store.paperDir(pid).appendingPathComponent(rel), name: remoteDir(pid) + "/" + rel)
+            done[rel] = f
+            n += 1
+        }
+        // 本地已删除的文件（例如清空了问答）从记录里去掉；云端的旧文件保留，作为备份
+        for rel in done.keys where local[rel] == nil { done[rel] = nil }
+        st = syncState()
+        st.files[pid] = done
+        saveSync(st)
+        return n
+    }
+
+    /// 上传资料库层面的文件：论文列表、改过的提示词、多篇对比、同步记录，以及每天一份论文列表的快照
+    func syncShared() async throws {
+        guard cloudEnabled, let backend = archiveBackend() else { return }
+        var st = syncState()
+        var done = st.files[Engine.sharedKey] ?? [:]
+        var local: [String: SyncFile] = [:]
+        if let f = Engine.scan(store.root)["library.json"] { local["library.json"] = f }
+        for (sub, dir) in [("prompts", store.userPromptsDir), ("compare", store.compareDir)] {
+            for (rel, f) in Engine.scan(dir) { local[sub + "/" + rel] = f }
+        }
+        for (rel, f) in local.sorted(by: { $0.key < $1.key }) where done[rel] != f {
+            try await backend.put(store.root.appendingPathComponent(rel), name: rel)
+            done[rel] = f
+        }
+        st.files[Engine.sharedKey] = done
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd"
+        let today = f.string(from: Date())
+        if st.lastBackup != today, store.fm.fileExists(atPath: store.root.appendingPathComponent("library.json").path) {
+            try await backend.put(store.root.appendingPathComponent("library.json"), name: "backups/library-\(today).json")
+            st.lastBackup = today
+        }
+        st.lastSync = Date().timeIntervalSince1970
+        saveSync(st)
+        // 同步记录本身也传上去，换电脑时据此恢复
+        try await backend.put(syncURL, name: ".sync/manifest.json")
+    }
+
+    /// 同步整个资料库。返回上传的文件数和出错的论文数
+    @discardableResult
+    public func syncAll() async -> (uploaded: Int, failed: Int) {
+        guard cloudEnabled, !syncing else { return (0, 0) }
+        syncing = true
+        defer { syncing = false }
+        var up = 0, failed = 0, lastErr = ""
+        for pid in store.library().order where !isBusy(pid) {
+            do { up += try await syncPaper(pid) } catch { failed += 1; lastErr = error.localizedDescription }
+        }
+        do { try await syncShared() } catch { failed += 1; lastErr = error.localizedDescription }
+        let t = DateFormatter()
+        t.dateFormat = "HH:mm"
+        syncStatus = failed == 0 ? "已同步到云端（\(t.string(from: Date()))）" : "同步出错：\(lastErr)"
+        return (up, failed)
+    }
+
+    /// 论文有变化后几秒再同步，避免连续修改时反复上传
+    public func scheduleSync(_ pid: String) {
+        guard cloudEnabled else { return }
+        pendingSync.insert(pid)
+        syncTimer?.cancel()
+        syncTimer = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(8e9 * (self?.recoveryScale ?? 1)))
+            guard let self, !Task.isCancelled else { return }
+            let ids = self.pendingSync
+            self.pendingSync = []
+            var failed = false
+            for id in ids where !self.isBusy(id) {
+                do { try await self.syncPaper(id) } catch { failed = true; self.syncStatus = "同步出错：\(error.localizedDescription)" }
+            }
+            try? await self.syncShared()
+            if !failed { self.syncStatus = "已同步到云端（\(Engine.hm(Date())))" }
+            await self.enforceLocalCap(keep: [])
+        }
+    }
+
+    /// 这篇论文本地的文件是否都已经上传
+    public func isFullySynced(_ pid: String) -> Bool {
+        let st = syncState()
+        return st.cloud.contains(pid) || Engine.scan(store.paperDir(pid)) == (st.files[pid] ?? [:])
+    }
+
+    /// 把一篇已经完整上传的论文从本地移除（列表里显示用的总结和阅读进度留着）
+    public func evictPaper(_ pid: String) async throws {
+        guard cloudEnabled else { throw FetchError.failed("还没有设置云存储") }
+        try await syncPaper(pid)
+        guard isFullySynced(pid) else { throw FetchError.failed("还有文件没上传完，先保留在本地") }
+        let st0 = syncState()
+        let files = st0.files[pid] ?? [:]
+        guard !files.isEmpty else { return }
+        let dir = store.paperDir(pid)
+        for rel in files.keys where !Engine.keepWhenEvicted.contains(rel) { try? store.fm.removeItem(at: dir.appendingPathComponent(rel)) }
+        for sub in ["analysis", "figures"] { try? store.fm.removeItem(at: dir.appendingPathComponent(sub)) }
+        var st = syncState()
+        st.cloud.insert(pid)
+        saveSync(st)
+        if files["paper.pdf"] != nil { store.updateMeta(pid) { $0.pdfState = "archived"; $0.archiveName = self.remoteDir(pid) + "/paper.pdf" } }
+        dropCaches(keep: nil)
+        onPaperChanged?(pid)
+    }
+
+    /// 在云端的论文取回本地（PDF 除外，要看原文时再下载）
+    public func ensureLocal(_ pid: String, _ run: LiveRun? = nil) async throws {
+        guard syncState().cloud.contains(pid) else { return }
+        if let t = localTasks[pid] { try await t.value; return }
+        let t = Task { @MainActor [unowned self] in
+            guard let backend = self.archiveBackend() else { throw FetchError.failed("这篇论文在云端，但云存储没有设置或已被修改（设置 → 存储）") }
+            run?.addLog("从云端取回这篇论文…")
+            let files = self.syncState().files[pid] ?? [:]
+            let dir = self.store.paperDir(pid)
+            for rel in files.keys where rel != "paper.pdf" && !self.store.fm.fileExists(atPath: dir.appendingPathComponent(rel).path) {
+                try await backend.get(self.remoteDir(pid) + "/" + rel, to: dir.appendingPathComponent(rel))
+            }
+            // 下载下来的文件修改时间变了，按现在的时间重新记一遍，避免被当成改动再传一次
+            var st = self.syncState()
+            let now = Engine.scan(dir)
+            var rec = st.files[pid] ?? [:]
+            for (rel, f) in now where rec[rel]?.size == f.size { rec[rel] = f }
+            st.files[pid] = rec
+            st.cloud.remove(pid)
+            self.saveSync(st)
+            self.onPaperChanged?(pid)
+        }
+        localTasks[pid] = t
+        defer { localTasks[pid] = nil }
+        try await t.value
+    }
+
+    /// 本地缓存的总大小（所有论文文件夹）
+    public func localCacheBytes() -> Int {
+        Engine.scan(store.papersDir).values.reduce(0) { $0 + $1.size }
+    }
+
+    /// 本地超过上限时，从最久没打开的论文开始，把已经完整上传的整篇移到云端
+    @discardableResult
+    public func enforceLocalCap(keep: Set<String>) async -> Int {
+        let cap = config.pdfCapMB * 1_048_576
+        guard cloudEnabled, cap > 0 else { return 0 }
+        var total = localCacheBytes()
+        guard total > cap else { return 0 }
+        let lib = store.library()
+        let st = syncState()
+        let order = lib.order.compactMap { lib.papers[$0] }.filter { !st.cloud.contains($0.id) }.sorted { ($0.lastOpened ?? $0.added) < ($1.lastOpened ?? $1.added) }
+        var n = 0
+        for m in order where total > cap {
+            if keep.contains(m.id) || isBusy(m.id) { continue }
+            let size = Engine.scan(store.paperDir(m.id)).filter { !Engine.keepWhenEvicted.contains($0.key) }.values.reduce(0) { $0 + $1.size }
+            if (try? await evictPaper(m.id)) != nil { n += 1; total -= size }
+        }
+        if n > 0 { syncStatus = "本地超过上限，已把 \(n) 篇最久没打开的论文移到云端" }
+        return n
+    }
+
+    /// 换电脑或重装后，从云端恢复资料库：论文列表、提示词、多篇对比和同步记录。论文本身打开时再取回
+    public func restoreFromCloud() async throws -> Int {
+        guard let backend = archiveBackend() else { throw FetchError.failed("请先设置云存储") }
+        guard store.library().order.isEmpty else { throw FetchError.failed("本地资料库不是空的。恢复只用于空资料库，以免覆盖本地内容") }
+        let tmp = store.root.appendingPathComponent(".sync/remote-manifest.json")
+        try await backend.get(".sync/manifest.json", to: tmp)
+        guard var st = store.readJSON(SyncState.self, from: tmp) else { throw FetchError.failed("云端的同步记录读不出来") }
+        try await backend.get("library.json", to: store.root.appendingPathComponent("library.json"))
+        store.reloadLibrary()
+        for rel in (st.files[Engine.sharedKey] ?? [:]).keys where rel != "library.json" {
+            try? await backend.get(rel, to: store.root.appendingPathComponent(rel))
+        }
+        let lib = store.library()
+        st.cloud = Set(lib.order)
+        for pid in lib.order {
+            let dir = store.paperDir(pid)
+            for rel in Engine.keepWhenEvicted where st.files[pid]?[rel] != nil { try? await backend.get(remoteDir(pid) + "/" + rel, to: dir.appendingPathComponent(rel)) }
+            if st.files[pid]?["paper.pdf"] != nil { store.updateMeta(pid) { $0.pdfState = "archived"; $0.archiveName = self.remoteDir(pid) + "/paper.pdf" } }
+        }
+        saveSync(st)
+        try? store.fm.removeItem(at: tmp)
+        return lib.order.count
+    }
+
+    /// 打开一篇只在云端的论文时取回本地
+    @discardableResult
+    public func fetchFromCloud(_ pid: String) -> LiveRun {
+        start(kind: "local", pid: pid, title: "从云端取回", key: "\(pid):local") { [unowned self] run in
+            try await self.ensureLocal(pid, run)
+        }
+    }
+
+    /// 删除论文时去掉它的同步记录（云端的文件保留，作为备份）
+    public func forgetSync(_ pid: String) {
+        var st = syncState()
+        st.files[pid] = nil
+        st.cloud.remove(pid)
+        saveSync(st)
+    }
+}

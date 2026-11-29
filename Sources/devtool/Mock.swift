@@ -83,6 +83,7 @@ final class MockLLM: URLProtocol {
             return data(201, Data())
         }
         if method == "DELETE" { MockLLM.files[path] = nil; return data(204, Data()) }
+        if method == "GET", (request.url?.host ?? "").hasPrefix("dav."), let f = MockLLM.files[path] { return data(200, f) }
         if method == "HEAD" || (method == "GET" && (path.hasSuffix(".pdf") || path.hasPrefix("/pdf/"))) {
             guard let f = MockLLM.files[path] else { return data(404, Data()) }
             return data(200, method == "HEAD" ? Data() : f, "application/pdf")

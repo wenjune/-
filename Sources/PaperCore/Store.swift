@@ -35,7 +35,7 @@ public final class Store: @unchecked Sendable {
 
     public let root: URL
     private let lock = NSRecursiveLock()
-    private let fm = FileManager.default
+    let fm = FileManager.default
 
     /// 资料库位置的优先级：显式传入 > 环境变量 PAPER_DATA_DIR > 用户在设置里选的位置 > 默认的 Application Support
     public static let libraryPathKey = "PaperLibraryPath"
@@ -130,6 +130,11 @@ public final class Store: @unchecked Sendable {
         let lib = readJSON(Library.self, from: libraryURL) ?? Library()
         cachedLibrary = lib
         return lib
+    }
+
+    /// 资料库文件被外部替换后（例如从云端恢复），丢掉内存里的缓存
+    public func reloadLibrary() {
+        lock.lock(); cachedLibrary = nil; lock.unlock()
     }
 
     public func saveLibrary(_ lib: Library) {
@@ -325,10 +330,14 @@ public final class Store: @unchecked Sendable {
             cfg.moduleRoles = cfg.moduleRoles.filter { ["brief", "method", "experiments", "review", "realreview"].contains($0.key) }
             cfg.configVersion = 6
         }
+        if cfg.configVersion < 10 {
+            // 本地缓存上限默认 1 GB（以前默认 2 GB，只管 PDF）
+            if cfg.pdfCapMB == 2048 { cfg.pdfCapMB = 1024 }
+        }
         if cfg.configVersion < 9 {
             // 不再按模块指定模型：速读用轻量档，其余用读论文的模型
             cfg.moduleRoles = [:]
-            cfg.configVersion = 9
+            cfg.configVersion = 10
             saveConfig(cfg)
         }
         for (k, v) in AppConfig().roles where cfg.roles[k] == nil { cfg.roles[k] = v }

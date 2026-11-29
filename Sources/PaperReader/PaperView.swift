@@ -74,7 +74,7 @@ struct HeaderView: View {
                 }
                 if d.hasText { PersonaLine(pid: pid, persona: d.persona) }
                 if let run = state.engine.activeRun(pid, "pipeline") { PipelineLine(run: run) }
-                else if let run = state.engine.activeRun(pid, "fetch") ?? state.engine.activeRun(pid, "openreview") { FetchLine(run: run) }
+                else if let run = state.engine.activeRun(pid, "local") ?? state.engine.activeRun(pid, "fetch") ?? state.engine.activeRun(pid, "openreview") { FetchLine(run: run) }
                 if !d.meta.note.isEmpty { Text(d.meta.note).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
             }
             .padding(.horizontal, 22).padding(.top, 16).padding(.bottom, 10)

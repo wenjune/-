@@ -106,10 +106,90 @@ extension Checks {
         let old2 = Store(root: dir.appendingPathComponent("old2"))
         try? fm.createDirectory(at: old2.root, withIntermediateDirectories: true)
         try? #"{"configVersion": 7, "providers": [{"id": "d1", "name": "DeepSeek", "kind": "openai", "baseURL": "https://api.deepseek.com/v1", "preset": "deepseek"}]}"#.write(to: old2.root.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
-        check("旧配置升级：有 DeepSeek 时备用模型默认用 deepseek-flash", old2.loadConfig().roles["backup"]?.provider == "d1" && old2.loadConfig().roles["backup"]?.model == "deepseek-flash" && old2.loadConfig().configVersion == 9)
-        check("旧配置升级：两个学科的研究方向合并", old.loadConfig().focus == "3D 生成；平台研究" && old.loadConfig().configVersion == 9, old.loadConfig().focus)
+        check("旧配置升级：有 DeepSeek 时备用模型默认用 deepseek-flash", old2.loadConfig().roles["backup"]?.provider == "d1" && old2.loadConfig().roles["backup"]?.model == "deepseek-flash" && old2.loadConfig().configVersion == 10)
+        check("旧配置升级：两个学科的研究方向合并", old.loadConfig().focus == "3D 生成；平台研究" && old.loadConfig().configVersion == 10, old.loadConfig().focus)
 
         check("出处右括号写错时改回来", CiteParser.repairBrackets("甲【P4 \"人工标注视频\"] 乙【P7 “编码”）丙【P2】丁 [1]") == "甲【P4 \"人工标注视频\"】 乙【P7 “编码”】丙【P2】丁 [1]")
+
+        section("云端同步：本地只是缓存")
+        do {
+            let cdir = dir.appendingPathComponent("cloudlib")
+            let cstore = Store(root: cdir)
+            let ceng = Engine(store: cstore, secrets: MemorySecrets([Engine.webdavSecret: "pw"]), client: LLMClient(session: MockLLM.session()), fetcher: Fetcher(session: MockLLM.session()))
+            var ccfg2 = AppConfig()
+            ccfg2.archive.kind = "webdav"
+            ccfg2.archive.url = "https://dav.sync.mock.test/root"
+            ccfg2.archive.user = "me"
+            ccfg2.pdfCapMB = 0
+            ceng.config = ccfg2
+            ceng.archiveSession = MockLLM.session()
+            MockLLM.files = [:]
+            var a = PaperMeta(id: "p_a", title: "论文 A：平台与可见性")
+            a.lastOpened = 100
+            var b = PaperMeta(id: "p_b", title: "Paper B")
+            b.lastOpened = 200
+            cstore.upsert([a, b])
+            if let pdf = try? Data(contentsOf: fixtures.appendingPathComponent("1706.03762.pdf")) {
+                _ = try? await ceng.ingest("p_a", data: pdf, source: "测试")
+                _ = try? await ceng.ingest("p_b", data: pdf, source: "测试")
+            }
+            cstore.writeString("p_a", "notes.md", "我的笔记")
+            cstore.writeString("p_a", "summary.txt", "一句话总结")
+            cstore.saveModule("p_a", "brief", text: "速读内容", meta: ModuleMeta())
+            let folderA = cstore.paperDir("p_a").lastPathComponent
+            MockLLM.reset()
+            let r1 = await ceng.syncAll()
+            check("同步：每篇论文的 PDF、笔记、分析、全文文字都上传，路径和本地一样（中文文件夹名正确编码）", r1.failed == 0 && ceng.syncStatus.count >= 0 && MockLLM.files["/root/papers/\(folderA)/notes.md"] == Data("我的笔记".utf8)
+                  && MockLLM.files["/root/papers/\(folderA)/analysis/brief.md"] != nil && MockLLM.files["/root/papers/\(folderA)/paper.pdf"] != nil && MockLLM.files["/root/papers/\(folderA)/text.json"] != nil, "\(r1) \(ceng.syncStatus) \(MockLLM.files.keys.sorted().prefix(6))")
+            check("同步：论文列表、同步记录和当天的列表快照也上传", MockLLM.files["/root/library.json"] != nil && MockLLM.files["/root/.sync/manifest.json"] != nil && MockLLM.files.keys.contains { $0.hasPrefix("/root/backups/library-") })
+            check("同步：建目录用 MKCOL，鉴权用 Basic", MockLLM.seen.contains { $0.method == "MKCOL" && $0.path.hasSuffix("/papers/\(folderA)/analysis") } && MockLLM.seen.first { $0.method == "PUT" }?.headers["Authorization"] == "Basic " + Data("me:pw".utf8).base64EncodedString())
+            MockLLM.reset()
+            let r2 = await ceng.syncAll()
+            check("再次同步：没有变化就不上传", r2.uploaded == 0 && !MockLLM.seen.contains { $0.method == "PUT" && $0.path.contains("/papers/") })
+            try? await Task.sleep(nanoseconds: 1_100_000_000)
+            cstore.writeString("p_a", "notes.md", "我的笔记，补充一句")
+            MockLLM.reset()
+            let n3 = try? await ceng.syncPaper("p_a")
+            check("改了笔记：只上传这一个文件", n3 == 1 && MockLLM.seen.filter { $0.method == "PUT" }.map(\.path) == ["/root/papers/\(folderA)/notes.md"], "\(MockLLM.seen.filter { $0.method == "PUT" }.map(\.path))")
+
+            // 本地超过上限：最久没打开的整篇移到云端
+            let total = ceng.localCacheBytes()
+            ccfg2.pdfCapMB = max(1, (total * 3 / 4) / 1_048_576)
+            ceng.config = ccfg2
+            let moved = await ceng.enforceLocalCap(keep: [])
+            check("超过上限：最久没打开的那篇整篇移到云端，另一篇留在本地", moved == 1 && ceng.isInCloud("p_a") && !ceng.isInCloud("p_b") && !cstore.hasText("p_a") && !cstore.hasPDF("p_a") && cstore.hasText("p_b"), "\(moved) \(total)")
+            check("移到云端后：列表里显示用的总结留在本地，笔记和分析不在本地", cstore.readString("p_a", "summary.txt") == "一句话总结" && cstore.readString("p_a", "notes.md").isEmpty && cstore.moduleResult("p_a", "brief") == nil && cstore.meta("p_a")?.pdfState == "archived")
+            MockLLM.reset()
+            try? await ceng.ensureLocal("p_a")
+            check("打开时从云端取回：笔记、分析、全文文字回来，PDF 等看原文时再下载", !ceng.isInCloud("p_a") && cstore.readString("p_a", "notes.md") == "我的笔记，补充一句" && cstore.moduleResult("p_a", "brief")?.text == "速读内容" && cstore.hasText("p_a") && !cstore.hasPDF("p_a")
+                  && !MockLLM.seen.contains { $0.path.hasSuffix("paper.pdf") })
+            check("取回后不会被当成改动再上传一遍", ceng.isFullySynced("p_a") || Engine.scan(cstore.paperDir("p_a"))["paper.pdf"] == nil)
+            try? await ceng.ensurePDF("p_a")
+            check("看原文时从云端下载 PDF", cstore.hasPDF("p_a") && cstore.meta("p_a")?.pdfState == "local")
+            ccfg2.pdfCapMB = 0
+            ceng.config = ccfg2
+            _ = try? await ceng.evictPaper("p_a")
+            let r4 = ceng.runModule("p_a", "brief")
+            await r4.wait()
+            check("对只在云端的论文发起任务时，先自动取回", !ceng.isInCloud("p_a") && r4.log.contains { $0.contains("从云端取回") } && cstore.hasText("p_a"), "\(r4.log)")
+
+            // 换电脑：空资料库从云端恢复
+            _ = await ceng.syncAll()
+            let fresh = Store(root: dir.appendingPathComponent("freshlib"))
+            let feng = Engine(store: fresh, secrets: MemorySecrets([Engine.webdavSecret: "pw"]), client: LLMClient(session: MockLLM.session()), fetcher: Fetcher(session: MockLLM.session()))
+            feng.config = ccfg2
+            feng.archiveSession = MockLLM.session()
+            let restored = try? await feng.restoreFromCloud()
+            check("换电脑：从云端恢复论文列表，论文先标成在云端，打开时取回", restored == 2 && feng.isInCloud("p_a") && feng.isInCloud("p_b") && fresh.readString("p_a", "summary.txt") == "一句话总结" && !fresh.hasText("p_a"), "\(String(describing: restored))")
+            try? await feng.ensureLocal("p_a")
+            check("恢复后打开论文：内容完整取回", fresh.readString("p_a", "notes.md") == "我的笔记，补充一句" && fresh.hasText("p_a"))
+            var restoreErr = ""
+            do { _ = try await ceng.restoreFromCloud() } catch { restoreErr = error.localizedDescription }
+            check("本地资料库不为空时拒绝恢复，以免覆盖", restoreErr.contains("不是空的"))
+            ceng.forgetSync("p_b")
+            check("删除论文时去掉同步记录", ceng.syncState().files["p_b"] == nil)
+            MockLLM.files = [:]
+        }
 
         section("思考强度：只用模型支持的档位")
         let mm = ModelCaps.builtin("MiniMax-M3.1-Flash"), ds = ModelCaps.builtin("deepseek-flash")

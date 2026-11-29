@@ -321,9 +321,9 @@ struct StorageSettings: View {
 
     var body: some View {
         Form {
-            Section("PDF 归档位置") {
-                Picker("归档到", selection: $state.config.archive.kind) {
-                    Text("不归档").tag("none")
+            Section("云存储") {
+                Picker("存到", selection: $state.config.archive.kind) {
+                    Text("不使用云存储").tag("none")
                     Text("文件夹（iCloud 云盘、同步盘、移动硬盘、NAS）").tag("folder")
                     Text("WebDAV 网盘（坚果云、Nextcloud、群晖等）").tag("webdav")
                 }
@@ -341,16 +341,30 @@ struct StorageSettings: View {
                     SecureField("密码或应用密码", text: $davPassword).onChange(of: davPassword) { _, p in state.secrets.setKey(p, for: Engine.webdavSecret) }
                     Button("测试连接") { Task { await testDAV() } }
                 }
+                if state.config.archive.kind != "none" {
+                    Toggle("自动同步：论文、分析、笔记、问答都上传到云端", isOn: $state.config.cloudSync)
+                    Text("内容有变化几秒后自动上传，每 15 分钟再检查一遍；云端每天另存一份论文列表的快照。本地只是缓存，换电脑时可以从云端恢复。只在一台电脑上使用，多台电脑同时改同一篇时以最后上传的为准。").font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Button("立即同步") { Task { message = "同步中…"; let r = await state.engine.syncAll(); message = r.failed == 0 ? "已同步，上传了 \(r.uploaded) 个文件" : state.engine.syncStatus; await state.refreshStorage(enforce: false) } }
+                            .disabled(!state.config.cloudSync)
+                        Button("从云端恢复资料库…") { Task { do { let n = try await state.engine.restoreFromCloud(); state.reloadRows(); message = "已恢复 \(n) 篇论文的列表，打开时会从云端取回内容" } catch { message = "恢复失败：\(error.localizedDescription)" } } }
+                            .help("换电脑或重装后使用：本地资料库为空时，从云端取回论文列表；论文内容打开时再下载")
+                        Spacer()
+                        if !state.syncLine.isEmpty { Text(state.syncLine).font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
             }
-            Section("本地空间") {
-                TextField("本地 PDF 总大小上限（MB，0 表示不限）", value: $state.config.pdfCapMB, format: .number.grouping(.never))
-                Text("超过上限时，从最久没打开的 PDF 开始处理：设置了归档位置就归档；没有设置时只释放来自 arXiv 的（随时可以重新下载同一版本）。手动导入的、做过标注的、来自其他网站的 PDF 不会被自动删除。分析、笔记和全文文字始终留在本地，PDF 不在本地时带读、问答和引文核验照常可用。")
+            Section("本地缓存") {
+                TextField("本地上限（MB，0 表示不限）", value: $state.config.pdfCapMB, format: .number.grouping(.never))
+                Text(state.config.archive.kind != "none" && state.config.cloudSync
+                     ? "本地资料库超过上限时，从最久没打开的论文开始，把已经上传完的整篇从本地移除（列表里仍然显示），打开时自动从云端取回，PDF 等到看原文时才下载。默认 1024 MB。"
+                     : "没有使用云存储时只管理 PDF：超过上限时只释放来自 arXiv 的 PDF（随时可以重新下载）。手动导入的、做过标注的、来自其他网站的 PDF 不会被自动删除。")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("打开存储管理…") { state.sheet = .storage }
             }
-            Section("资料库位置") {
+            Section("本地资料库位置") {
                 Text(state.store.root.path).font(.caption).textSelection(.enabled).foregroundStyle(.secondary)
-                Text("每篇论文一个文件夹（标题 [编号]），里面是 paper.pdf、notes.md、analysis/各模块.md、chat.json 等普通文件，可以直接在访达里查看或用别的工具同步、备份。").font(.caption).foregroundStyle(.secondary)
+                Text("本地缓存和基础设置（config.json）都放在这里。每篇论文一个文件夹（标题 [编号]），里面是 paper.pdf、notes.md、analysis/各模块.md、chat.json 等普通文件。API Key 和云存储密码在系统钥匙串里，不在这个文件夹。").font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Button("在访达中显示") { NSWorkspace.shared.open(state.store.root) }
                     Button("移到别的位置…") { moveLibrary() }

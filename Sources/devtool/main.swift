@@ -41,6 +41,10 @@ if args.first == "--vision" {
     await Checks.liveVision()
     exit(0)
 }
+if args.first == "--sync" {
+    await Checks.liveSync()
+    exit(0)
+}
 if args.first == "--quota" {
     await Checks.liveQuota()
     exit(0)

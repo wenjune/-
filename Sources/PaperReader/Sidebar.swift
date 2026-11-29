@@ -69,7 +69,8 @@ struct SidebarView: View {
                 }.padding(.horizontal, 10).padding(.top, 6).help("主模型的额度恢复后会自动切回，不需要手动操作")
             }
             HStack(spacing: 6) {
-                Text(footer).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(footer).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(state.syncLine.isEmpty ? footer : state.syncLine)
+                if !state.syncLine.isEmpty { Image(systemName: state.syncLine.hasPrefix("同步出错") ? "exclamationmark.icloud" : "checkmark.icloud").foregroundStyle(state.syncLine.hasPrefix("同步出错") ? .orange : .secondary).help(state.syncLine) }
                 Spacer()
                 Button { state.sheet = .storage } label: { Image(systemName: "externaldrive") }.buttonStyle(.borderless).help("存储管理")
             }.padding(.horizontal, 10).padding(.vertical, 6)
@@ -143,7 +144,7 @@ struct SidebarView: View {
         let a = NSAlert()
         a.alertStyle = .warning
         a.messageText = ids.count == 1 ? "删除这篇论文？" : "删除 \(ids.count) 篇论文？"
-        a.informativeText = "论文的 PDF、全部分析、笔记和问答记录都会被删除，不能恢复。已归档到云端的 PDF 不会被删除。"
+        a.informativeText = "本地的 PDF、分析、笔记和问答记录都会被删除。已经上传到云存储的副本会保留在云端（papers 文件夹里），需要时可以手动找回。"
         a.addButton(withTitle: "删除")
         a.addButton(withTitle: "取消")
         if a.runModal() == .alertFirstButtonReturn { state.delete(ids) }
@@ -155,6 +156,7 @@ struct RowView: View {
 
     var color: Color {
         switch row.state {
+        case "cloud": return .blue
         case "run": return .orange
         case "finished": return .purple
         case "done": return .green

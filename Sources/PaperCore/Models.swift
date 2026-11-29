@@ -215,7 +215,7 @@ public struct AppConfig: Codable, Equatable {
     public var modes: [ReadingMode] = AppConfig.defaultModes
     public var defaultMode: String = "quick"
     /// 配置格式的版本，用于升级旧配置
-    public var configVersion: Int = 9
+    public var configVersion: Int = 10
     /// 从服务商的模型列表接口取到的模型能力（键是 服务商 id|模型名）
     public var modelCaps: [String: ModelCaps] = [:]
     /// 实验审查时附带实验章节的页面截图（需要多模态模型）
@@ -226,8 +226,10 @@ public struct AppConfig: Codable, Equatable {
     public var notify: Bool = true
     /// PDF 归档位置
     public var archive: ArchiveConfig = ArchiveConfig()
-    /// 本地 PDF 的总大小上限（MB），0 表示不限制。超出后把最久没打开的自动归档或释放。
-    public var pdfCapMB: Int = 2048
+    /// 本地缓存上限（MB），0 表示不限制。设置了云存储时指整个本地资料库，超出后把最久没打开的论文整篇移到云端；没有云存储时只管 PDF。
+    public var pdfCapMB: Int = 1024
+    /// 设置了云存储时，资料库的内容自动同步到云端
+    public var cloudSync: Bool = true
     /// 追问时的快捷问题
     public var quickAsks: [String] = ["用最通俗的话解释核心方法", "最关键的公式里每一项是什么意思？", "这篇论文最大的漏洞是什么？",
                                       "如果要复现，最难的是哪一步？", "和最接近的工作相比，到底新在哪？", "这个结论在什么条件下不成立？"]

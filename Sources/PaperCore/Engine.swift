@@ -46,6 +46,12 @@ public final class Engine: ObservableObject {
     public var openReviewFetch: ((_ forumID: String, _ wantPDF: Bool, _ log: @escaping @MainActor (String) -> Void) async throws -> OpenReviewPayload)?
     /// 额度等待时间的倍率，自测时调小
     public var quotaWaitScale: Double = 1
+    /// 云端同步的状态（见 CloudSync.swift）
+    @Published public internal(set) var syncStatus = ""
+    var syncing = false
+    var pendingSync = Set<String>()
+    var syncTimer: Task<Void, Never>?
+    var localTasks: [String: Task<Void, Error>] = [:]
     /// 自测时缩短恢复等待
     public var recoveryScale: Double = 1
 
@@ -95,6 +101,8 @@ public final class Engine: ObservableObject {
         run.task = Task { @MainActor [weak self] in
             run.status = .running
             do {
+                // 论文只在云端时，先取回本地
+                if let pid, kind != "local", let self { try await self.ensureLocal(pid, run) }
                 try await body(run)
                 run.finish(Task.isCancelled ? .cancelled : .done)
             } catch {

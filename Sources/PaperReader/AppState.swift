@@ -13,18 +13,21 @@ struct PaperRow: Identifiable, Equatable {
     var busy = false
     var summary = ""
     var pdfState = "none"
+    /// 只在云端，本地已经移除
+    var inCloud = false
     var id: String { meta.id }
 
     /// run / finished / notext / ready / partial / done
     var state: String {
         if busy { return "run" }
         if finished { return "finished" }
+        if inCloud { return "cloud" }
         if !hasText { return "notext" }
         if done == 0 { return "ready" }
         return done >= total ? "done" : "partial"
     }
 
-    static let stateText = ["run": "处理中", "finished": "已读完", "notext": "缺全文", "ready": "待带读", "partial": "带读中", "done": "已生成"]
+    static let stateText = ["cloud": "在云端", "run": "处理中", "finished": "已读完", "notext": "缺全文", "ready": "待带读", "partial": "带读中", "done": "已生成"]
 }
 
 struct PaperDetail {
@@ -98,8 +101,10 @@ final class AppState: ObservableObject {
         modules = engine.modules()
         watchMemory()
         Task { await refreshCaps() }
+        // 每 15 分钟同步一次，并检查本地缓存是否超过上限
+        syncTimer = Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in Task { @MainActor in await self?.refreshStorage(enforce: true) } }
         engine.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { self?.syncBusy(); self?.updateFallbackLine() }
+            DispatchQueue.main.async { self?.syncBusy(); self?.updateFallbackLine(); if self?.syncLine != self?.engine.syncStatus { self?.syncLine = self?.engine.syncStatus ?? "" } }
         }.store(in: &bag)
         engine.onPaperChanged = { [weak self] pid in self?.paperChanged(pid) }
         engine.onRunFinished = { [weak self] run in self?.runFinished(run) }
@@ -113,8 +118,9 @@ final class AppState: ObservableObject {
 
     // MARK: 列表
 
-    func row(for m: PaperMeta) -> PaperRow {
+    func row(for m: PaperMeta, cloud: Set<String>? = nil) -> PaperRow {
         var r = PaperRow(meta: m)
+        r.inCloud = (cloud ?? engine.syncState().cloud).contains(m.id)
         r.hasText = store.hasText(m.id)
         let done = store.doneModules(m.id)
         let hasReviews = !store.readString(m.id, "reviews.md").isEmpty
@@ -131,7 +137,8 @@ final class AppState: ObservableObject {
 
     func reloadRows() {
         let lib = store.library()
-        rows = lib.order.compactMap { lib.papers[$0] }.map(row(for:))
+        let cloud = engine.syncState().cloud
+        rows = lib.order.compactMap { lib.papers[$0] }.map { row(for: $0, cloud: cloud) }
     }
 
     func refreshRow(_ pid: String) {
@@ -171,6 +178,7 @@ final class AppState: ObservableObject {
 
     func open(_ pid: String, tab: String? = nil) {
         guard store.meta(pid) != nil else { return }
+        if engine.isInCloud(pid) { engine.fetchFromCloud(pid) }
         if currentID != pid {
             currentID = pid
             pages = nil
@@ -220,6 +228,7 @@ final class AppState: ObservableObject {
     func paperChanged(_ pid: String) {
         refreshRow(pid)
         if pid == currentID { reloadDetail() }
+        engine.scheduleSync(pid)
     }
 
     func runFinished(_ run: LiveRun) {
@@ -363,7 +372,7 @@ final class AppState: ObservableObject {
     }
 
     func delete(_ ids: [String]) {
-        for id in ids where !engine.isBusy(id) { store.deletePaper(id) }
+        for id in ids where !engine.isBusy(id) { store.deletePaper(id); engine.forgetSync(id) }
         if let c = currentID, ids.contains(c) { currentID = nil; detail = nil }
         selection.subtract(ids)
         reloadRows()
@@ -534,6 +543,9 @@ final class AppState: ObservableObject {
 
     /// 有模型额度用尽、暂用备用模型时，在侧边栏底部提示
     @Published var fallbackLine = ""
+    /// 云端同步的状态，显示在侧边栏底部
+    @Published var syncLine = ""
+    private var syncTimer: Timer?
 
     func updateFallbackLine() {
         let line = engine.fallbacks.values.sorted { $0.until < $1.until }.map { "\($0.primary) 额度用尽，暂用 \($0.backup)，\(Engine.hm($0.until)) 后自动切回" }.joined(separator: "；")
@@ -667,6 +679,16 @@ final class AppState: ObservableObject {
     // MARK: 存储
 
     func refreshStorage(enforce: Bool) async {
+        if engine.cloudEnabled {
+            // 设置了云存储：先同步，再按上限把最久没打开的整篇移到云端
+            if enforce {
+                await engine.syncAll()
+                if await engine.enforceLocalCap(keep: Set([currentID].compactMap { $0 })) > 0 { reloadRows() }
+            }
+            let st = engine.syncState()
+            storageLine = "本地 \(StorageReport.size(engine.localCacheBytes()))" + (st.cloud.isEmpty ? "" : " · 仅云端 \(st.cloud.count) 篇")
+            return
+        }
         if enforce {
             let r = await engine.enforceCap(keep: Set([currentID].compactMap { $0 }))
             if r.archived + r.released > 0 {

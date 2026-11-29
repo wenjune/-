@@ -1,8 +1,9 @@
 import Foundation
 
 // 文件管理的思路：
-//   每篇论文一个文件夹，里面的分析、笔记、问答、全文文字都是小文件（一篇约几百 KB），始终留在本地。
-//   真正占空间的是 PDF（一篇几 MB 到几十 MB），它有三种状态：
+//   每篇论文一个文件夹（PDF、分析、笔记、问答、全文文字）。设置了云存储时，整个资料库自动同步到云端（见 CloudSync.swift），
+//   本地只是缓存：超过上限时把最久没打开的论文整篇从本地移除，打开时再从云端取回。
+//   没有设置云存储时，只管理 PDF，它有三种状态：
 //     local     在本地
 //     archived  已移到归档位置（iCloud 云盘或任意同步盘里的文件夹、移动硬盘、NAS，或 WebDAV 网盘）
 //     released  本地已删除，需要时按原始链接重新下载
@@ -16,6 +17,7 @@ public protocol ArchiveBackend: Sendable {
     func get(_ name: String, to dest: URL) async throws
     func delete(_ name: String) async throws
     func exists(_ name: String) async -> Bool
+    func list(_ prefix: String) async throws -> [String]
 }
 
 /// 归档到一个文件夹。放在 iCloud 云盘里时，上传完成后会让系统把本地副本清掉，只留云端。
@@ -25,13 +27,22 @@ public struct FolderArchive: ArchiveBackend {
     public var summary: String { dir.path }
 
     func url(_ name: String) -> URL { dir.appendingPathComponent(name) }
+
+    /// 列出某个目录下的文件和子目录（目录名以 / 结尾）
+    public func list(_ prefix: String) async throws -> [String] {
+        let d = prefix.isEmpty ? dir : dir.appendingPathComponent(prefix)
+        let items = (try? FileManager.default.contentsOfDirectory(at: d, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        return items.filter { !$0.lastPathComponent.hasPrefix(".") }.map { u in
+            ((try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true) ? u.lastPathComponent + "/" : u.lastPathComponent
+        }
+    }
     /// iCloud 把没下载到本地的文件显示成 ".文件名.icloud" 占位文件
     func placeholder(_ name: String) -> URL { dir.appendingPathComponent(".\(name).icloud") }
 
     public func put(_ file: URL, name: String) async throws {
         let fm = FileManager.default
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let dst = url(name)
+        try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
         if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
         try fm.copyItem(at: file, to: dst)
         let a = (try fm.attributesOfItem(atPath: file.path)[.size] as? Int) ?? -1
@@ -50,6 +61,7 @@ public struct FolderArchive: ArchiveBackend {
         }
         guard fm.fileExists(atPath: src.path) else { throw FetchError.failed("归档位置里找不到这个文件：\(src.path)") }
         if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+        try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.copyItem(at: src, to: dest)
     }
 
@@ -95,9 +107,12 @@ public struct WebDAVArchive: ArchiveBackend {
 
     public var summary: String { base }
 
+    static let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#[];%"))
+
     func request(_ method: String, _ name: String?) throws -> URLRequest {
         var s = base
-        if let name { s += "/" + (name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#[]"))) ?? name) }
+        // 路径里每一段单独编码，保留中间的 /
+        if let name, !name.isEmpty { s += "/" + name.split(separator: "/", omittingEmptySubsequences: false).map { String($0).addingPercentEncoding(withAllowedCharacters: Self.allowed) ?? String($0) }.joined(separator: "/") }
         guard let u = URL(string: s) else { throw FetchError.failed("WebDAV 地址无效") }
         var r = URLRequest(url: u)
         r.httpMethod = method
@@ -112,11 +127,23 @@ public struct WebDAVArchive: ArchiveBackend {
         }
     }
 
+    /// 逐级建好上级目录（已经建过的记在 madeDirs 里，不重复请求；已存在会返回 405，忽略）
+    func ensureDirs(_ name: String) async {
+        var parts = name.split(separator: "/").map(String.init)
+        parts.removeLast()
+        var path = ""
+        for p in [""] + parts {
+            path = path.isEmpty ? p : path + "/" + p
+            let key = base + "/" + path
+            if DirCache.shared.contains(key) { continue }
+            if let (_, r) = try? await session.data(for: request("MKCOL", path.isEmpty ? nil : path + "/")), (try? ok(r, [405, 301, 302])) != nil { DirCache.shared.insert(key) }
+        }
+    }
+
     public func put(_ file: URL, name: String) async throws {
-        // 目录不存在时先建；已存在会返回 405，忽略
-        if let (_, r) = try? await session.data(for: request("MKCOL", nil)) { try? ok(r, [405, 301, 302]) }
+        await ensureDirs(name)
         var req = try request("PUT", name)
-        req.setValue("application/pdf", forHTTPHeaderField: "Content-Type")
+        req.setValue(name.hasSuffix(".pdf") ? "application/pdf" : "application/octet-stream", forHTTPHeaderField: "Content-Type")
         let (_, resp) = try await session.upload(for: req, fromFile: file)
         try ok(resp)
     }
@@ -126,7 +153,28 @@ public struct WebDAVArchive: ArchiveBackend {
         try ok(resp)
         let fm = FileManager.default
         if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+        try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.moveItem(at: tmp, to: dest)
+    }
+
+    /// 列出某个目录下的文件和子目录（目录名以 / 结尾），用 PROPFIND Depth: 1
+    public func list(_ prefix: String) async throws -> [String] {
+        var req = try request("PROPFIND", prefix.isEmpty ? nil : (prefix.hasSuffix("/") ? prefix : prefix + "/"))
+        req.setValue("1", forHTTPHeaderField: "Depth")
+        req.setValue("application/xml", forHTTPHeaderField: "Content-Type")
+        req.httpBody = Data(#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"#.utf8)
+        let (data, resp) = try await session.data(for: req)
+        try ok(resp, [207])
+        let xml = String(decoding: data, as: UTF8.self)
+        let me = (req.url?.path ?? "").removingPercentEncoding ?? ""
+        return Rx(#"<[a-zA-Z]*:?href>([^<]+)</[a-zA-Z]*:?href>"#).all(xml).compactMap { m -> String? in
+            guard let r = Range(m.range(at: 1), in: xml) else { return nil }
+            let href = String(xml[r]).removingPercentEncoding ?? String(xml[r])
+            let path = URL(string: href)?.path ?? href
+            guard path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) != me.trimmingCharacters(in: CharacterSet(charactersIn: "/")) else { return nil }
+            let leaf = path.split(separator: "/").last.map(String.init) ?? ""
+            return leaf.isEmpty ? nil : leaf + (href.hasSuffix("/") ? "/" : "")
+        }
     }
 
     public func delete(_ name: String) async throws {
@@ -138,6 +186,15 @@ public struct WebDAVArchive: ArchiveBackend {
         guard let req = try? request("HEAD", name), let (_, resp) = try? await session.data(for: req) else { return false }
         return (200..<300).contains((resp as? HTTPURLResponse)?.statusCode ?? -1)
     }
+}
+
+/// 已经建过的 WebDAV 目录
+final class DirCache: @unchecked Sendable {
+    static let shared = DirCache()
+    private let lock = NSLock()
+    private var set = Set<String>()
+    func contains(_ k: String) -> Bool { lock.lock(); defer { lock.unlock() }; return set.contains(k) }
+    func insert(_ k: String) { lock.lock(); set.insert(k); lock.unlock() }
 }
 
 // MARK: - 空间统计
