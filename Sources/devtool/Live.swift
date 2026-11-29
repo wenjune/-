@@ -194,4 +194,15 @@ extension Checks {
         print("云端根目录：\((try? await b.list("")) ?? [])")
         print("本地缓存：\(StorageReport.size(eng.localCacheBytes()))")
     }
+
+    /// 按真实的 GitHub Releases 走一遍检查和下载（devtool 自己没有版本号，相当于 0 版），不安装
+    @MainActor
+    static func liveUpdate() async {
+        do {
+            guard let r = try await Updater.check(includePrerelease: true) else { print("没有发现新版本"); return }
+            print("发现 \(r.name)（\(r.version)，测试版 \(r.prerelease)），安装包 \(r.asset?.absoluteString ?? "无") \(r.assetSize) 字节")
+            let app = try await Updater.download(r)
+            print("下载并核对通过：\(app.path)")
+        } catch { print("失败：\(error.localizedDescription)") }
+    }
 }

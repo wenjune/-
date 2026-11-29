@@ -45,6 +45,10 @@ if args.first == "--sync" {
     await Checks.liveSync()
     exit(0)
 }
+if args.first == "--update-check" {
+    await Checks.liveUpdate()
+    exit(0)
+}
 if args.first == "--quota" {
     await Checks.liveQuota()
     exit(0)
