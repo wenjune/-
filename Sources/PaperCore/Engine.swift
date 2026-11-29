@@ -582,19 +582,19 @@ public final class Engine: ObservableObject {
             if let old = store.moduleResult(pid, m.id) { base += "\n\n<这一部分的上一版分析>\n\(old.text.prefix(12000))\n</这一部分的上一版分析>" }
             extra = "\n\n研究者读了上一版之后提出的要求（必须满足）：\(instruction)\n在上一版的基础上修改：要求涉及的地方按要求重写，其余部分保留原来的判断和出处，不要无故改动。"
         }
-        let rule = extra + (m.id == "brief" ? "" : "\n\n写作要求：精炼，只写有信息量的判断，不要复述速读里已经说过的内容，不要铺垫和总结套话。每一节控制在 5 条或 200 字以内，表格不超过 6 行。")
+        let rule = extra + (m.id == "brief" ? "" : "\n\n写作要求：深入、完整，以把每个问题真正讲透为准，不设字数上限。每个要点写清楚：论断是什么、原文证据在哪（出处）、推理是否成立、有什么局限或其他解释、对研究者意味着什么。不要复述速读里已经说过的结论（可以在它的基础上深入），不要铺垫和总结套话。")
         // 速读本身就短，一次写完；深读各步按小节分几次写
-        let groups = m.id == "brief" ? [(intro: m.body, body: "")] : Engine.sectionGroups(m.body, per: 2)
+        let groups = m.id == "brief" ? [(intro: m.body, body: "")] : Engine.sectionGroups(m.body, per: 1)
         // 深读分三段走（像 Claude Code、Codex 那样先摸清情况、再动手、最后自查）：
         //   1. 通读：先把这一步需要的事实、论断、证据位置和可疑之处记成研究笔记
         //   2. 撰写：带着笔记逐节写
         //   3. 复核：对照原文检查写好的稿子，有遗漏或说错的地方补一节"复核补充"
-        let staged = config.deepWorkflow && m.id != "brief" && instruction.isEmpty
+        let staged = config.deepWorkflow && instruction.isEmpty
         var stageUsage = Usage()
         if staged {
             run.addLog("第 1 步：通读相关章节，记研究笔记…")
             run.replaceLive("_第 1 步：通读相关章节，记研究笔记…_\n\n")
-            if let n = try? await call(run, role: "fast", messages: [
+            if let n = try? await call(run, role: role, messages: [
                 LLMMessage(role: "system", text: system + "\n\n" + prompts.text("_notes.md").replacingOccurrences(of: "{{task}}", with: m.title)),
                 LLMMessage(role: "user", text: base + "\n\n<这一步要写的内容>\n\(m.body.prefix(3000))\n</这一步要写的内容>")], onEvent: { _ in }) {
                 let notes = n.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -666,7 +666,7 @@ public final class Engine: ObservableObject {
         // 第 3 步：复核。对照原文检查稿子，有遗漏或说错时补一节"复核补充"
         if staged, !cut {
             run.addLog("第 3 步：对照原文复核…")
-            if let check = try? await call(run, role: "fast", messages: [
+            if let check = try? await call(run, role: role, messages: [
                 LLMMessage(role: "system", text: system + "\n\n" + prompts.text("_check.md").replacingOccurrences(of: "{{task}}", with: m.title)),
                 LLMMessage(role: "user", text: base + "\n\n<写好的稿子>\n\(text.prefix(14000))\n</写好的稿子>")], onEvent: { _ in }) {
                 usage = Usage(input: usage.input + check.result.usage.input, output: usage.output + check.result.usage.output)

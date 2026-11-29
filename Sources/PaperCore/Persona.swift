@@ -43,7 +43,7 @@ extension Engine {
         let tail = body.last { $0.kind == "conclusion" }.map { String($0.text.prefix(1500)) } ?? String(all.suffix(1500))
         let user = "<论文信息>\n\(facts.joined(separator: "\n"))\n</论文信息>\n\n<开头>\n\(head)\n</开头>\n\n<章节标题>\n\(titles)\n</章节标题>\n\n<结尾>\n\(tail)\n</结尾>"
         do {
-            let c = try await call(run, role: "fast", messages: [LLMMessage(role: "system", text: prompts.text("_persona.md")), LLMMessage(role: "user", text: user)]) { _ in }
+            let c = try await call(run, role: "strong", messages: [LLMMessage(role: "system", text: prompts.text("_persona.md")), LLMMessage(role: "user", text: user)]) { _ in }
             let text = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard text.contains("身份"), text.count >= 40 else { run.addLog("没有得到可用的身份设定，这次先用通用身份"); return }
             store.writeString(pid, "persona.md", String(text.prefix(1600)))

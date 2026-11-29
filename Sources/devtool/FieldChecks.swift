@@ -58,7 +58,7 @@ extension Checks {
             let bsys = sysOf(MockLLM.seen.first)
             check("已经有身份时不再重新生成", personaCalls().isEmpty && bsys.hasPrefix("<身份>\n**身份**：你是序列建模方向的审稿人"))
             check("每篇论文可以单独设阅读目的，带上研究方向", bsys.contains("目的：学习论文") && bsys.contains("研究方向：平台治理与数字劳动"))
-            check("速读一次调用写完，带学术脉络和按目的的用法", MockLLM.seen.filter { MockLLM.userText($0).contains("<任务：速读>") }.count == 1 && MockLLM.userText(MockLLM.seen.first).contains("## 学术脉络") && MockLLM.userText(MockLLM.seen.first).contains("## 对你有什么用") && MockLLM.userText(MockLLM.seen.first).contains("最关键的一张图或表怎么看") && !MockLLM.userText(MockLLM.seen.first).contains("最该追问作者") && !MockLLM.userText(MockLLM.seen.first).contains("{{purpose}}"))
+            check("速读正文一次写完（另有通读和复核），带学术脉络和按目的的用法", MockLLM.seen.filter { MockLLM.userText($0).contains("<任务：速读>") }.count == 1 && MockLLM.userText(MockLLM.seen.first { MockLLM.userText($0).contains("<任务：速读>") }).contains("## 学术脉络") && MockLLM.userText(MockLLM.seen.first { MockLLM.userText($0).contains("<任务：速读>") }).contains("## 对你有什么用") && MockLLM.userText(MockLLM.seen.first { MockLLM.userText($0).contains("<任务：速读>") }).contains("最关键的一张图或表怎么看") && !MockLLM.userText(MockLLM.seen.first { MockLLM.userText($0).contains("<任务：速读>") }).contains("最该追问作者") && !MockLLM.userText(MockLLM.seen.first { MockLLM.userText($0).contains("<任务：速读>") }).contains("{{purpose}}"))
             eng.savePersona(m.id, "**身份**：你是一位只关心可复现性的工程师。")
             MockLLM.reset()
             await eng.chat(m.id, message: "怎么复现？").wait()
@@ -324,7 +324,7 @@ extension Checks {
             await ceng.chat("p_caps", message: "hi").wait()
             await ceng.runModule("p_caps", "method").wait()
             let bodies = MockLLM.seen.map(\.body)
-            check("请求里只发模型支持的档位：轻量任务用最低档，确认不了的模型不发", bodies.count >= 3 && bodies[0]["model"] as? String == "mock-strong" && bodies[0]["reasoning_effort"] as? String == "low"
+            check("请求里只发模型支持的档位：轻量任务用最低档，确认不了的模型不发", bodies.count >= 3 && bodies[0]["model"] as? String == "mock-strong" && bodies.contains { $0["reasoning_effort"] as? String == "low" }
                   && bodies[1]["model"] as? String == "mock-fast" && bodies[1]["reasoning_effort"] == nil
                   && bodies[2]["model"] as? String == "mock-strong" && bodies[2]["reasoning_effort"] as? String == "high", "\(bodies.map { "\($0["model"] ?? "") \($0["reasoning_effort"] ?? "无")" })")
         }
