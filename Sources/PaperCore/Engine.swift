@@ -346,7 +346,10 @@ public final class Engine: ObservableObject {
         if focused { parts.append("（为了聚焦，上面只给出了和这一步相关的章节的全文，其余章节只保留了开头。全文的概况见下面的速读。）") }
         if withDeps {
             let all = Dictionary(uniqueKeysWithValues: modules().map { ($0.id, $0) })
-            let depIDs = (m.id == "brief" || m.deps.contains("brief") ? [] : ["brief"]) + m.deps
+            // 前面已经生成的各步都带上：在它们的基础上深入，发现错误时可以指出来
+            let earlier = modules().filter { $0.order < m.order && $0.id != m.id && !$0.needsReviews }.map(\.id)
+            var depIDs: [String] = []
+            for d in (m.id == "brief" ? [] : earlier + m.deps) where !depIDs.contains(d) && d != m.id { depIDs.append(d) }
             let deps = depIDs.compactMap { d -> String? in
                 guard let r = store.moduleResult(pid, d) else { return nil }
                 return "### 【\(all[d]?.title ?? d)】\n\(r.text.prefix(14000))"
@@ -393,10 +396,11 @@ public final class Engine: ObservableObject {
             + "\n</读者>\n按读者的目的取舍：和目的无关的内容一笔带过。读者熟悉自己的研究方向，这个方向里的常识不用解释；超出这个方向的概念才需要解释。"
     }
 
-    func taskPrompt(_ m: ModuleDef, body: String? = nil, title: String, purpose: String? = nil) -> String {
+    public func taskPrompt(_ m: ModuleDef, body: String? = nil, title: String, purpose: String? = nil) -> String {
         let b = (body ?? m.body).replacingOccurrences(of: "{{focus}}", with: config.focus)
             .replacingOccurrences(of: "{{purpose}}", with: Purpose.get(purpose ?? config.purpose).ask).replacingOccurrences(of: "{{title}}", with: title)
-        return "<任务：\(m.title)>\n\(b)\n</任务>"
+        let pp = Purpose.get(purpose ?? config.purpose)
+        return "<任务：\(m.title)>\n\(b)\n</任务>\n\n<写法：阅读目的「\(pp.name)」>\n\(pp.style)\n</写法>"
     }
 
     // MARK: 模型调用
@@ -582,7 +586,7 @@ public final class Engine: ObservableObject {
             if let old = store.moduleResult(pid, m.id) { base += "\n\n<这一部分的上一版分析>\n\(old.text.prefix(12000))\n</这一部分的上一版分析>" }
             extra = "\n\n研究者读了上一版之后提出的要求（必须满足）：\(instruction)\n在上一版的基础上修改：要求涉及的地方按要求重写，其余部分保留原来的判断和出处，不要无故改动。"
         }
-        let rule = extra + (m.id == "brief" ? "" : "\n\n写作要求：深入、完整，以把每个问题真正讲透为准，不设字数上限。每个要点写清楚：论断是什么、原文证据在哪（出处）、推理是否成立、有什么局限或其他解释、对研究者意味着什么。不要复述速读里已经说过的结论（可以在它的基础上深入），不要铺垫和总结套话。")
+        let rule = extra + (m.id == "brief" ? "" : "\n\n写作要求：详略按上面〈写法〉。在前序带读结果的基础上深入，不要复述前面已经说过的结论，不要铺垫和总结套话。如果发现前序带读结果里有和原文不符、推理有误或说过头的地方，在这一节最前面加一节「## 对前面分析的更正」，逐条写明是哪一步的哪个说法、原文实际怎么说【出处】、应该怎么改；没有发现就不要写这一节。")
         // 速读本身就短，一次写完；深读各步按小节分几次写
         let groups = m.id == "brief" ? [(intro: m.body, body: "")] : Engine.sectionGroups(m.body, per: 1)
         // 深读分三段走（像 Claude Code、Codex 那样先摸清情况、再动手、最后自查）：

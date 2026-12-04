@@ -280,6 +280,10 @@ extension Checks {
         let m4 = ModelCaps.builtin("MiniMax-M4")
         check("MiniMax-M4：五档思考强度，默认 max，不能关闭思考，能看图", m4?.efforts == ["low", "medium", "high", "xhigh", "max"] && m4?.defaultEffort == "max" && m4?.canDisable == false && m4?.vision == true)
 
+        let tq = Engine(store: Store(root: dir.appendingPathComponent("tp")), secrets: MemorySecrets())
+        let bm = tq.modules().first { $0.id == "brief" }!
+        check("阅读目的决定详略：快速阅读概括、学习偏讲解、评审偏批判，复核照常", tq.taskPrompt(bm, title: "T", purpose: "triage").contains("表达概括") && tq.taskPrompt(bm, title: "T", purpose: "learn").contains("偏讲解") && tq.taskPrompt(bm, title: "T", purpose: "review").contains("偏批判"))
+
         section("API Key 存在本机配置文件")
         do {
             let su = dir.appendingPathComponent("cfg/secrets.json")
