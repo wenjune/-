@@ -17,10 +17,25 @@ extension Checks {
         check("一套提示词，5 个模块，不再分学科", mods.map(\.id) == ["brief", "core", "method", "review", "realreview"] && mods.first { $0.id == "method" }?.title == "方法与论证" && mods.first { $0.id == "core" }?.title == "核心思想"
               && !fm.fileExists(atPath: Resources.prompts.appendingPathComponent("cs").path) && !fm.fileExists(atPath: Resources.prompts.appendingPathComponent("comm").path), "\(mods.map(\.title))")
         check("总原则不再写死身份，只留通用规则", pl.text("_system.md").contains("全面视角") && pl.text("_system.md").contains("〈身份〉") && !pl.text("_system.md").contains("你是一位资深") && !pl.text("_persona.md").isEmpty)
-        pl.save("04_method.md", pl.raw("04_method.md").replacingOccurrences(of: "title: 方法与论证", with: "title: 方法"))
-        check("提示词可以修改和恢复", pl.modules().first { $0.id == "method" }?.title == "方法" && pl.isCustomized("04_method.md"))
-        pl.reset("04_method.md")
-        check("恢复默认", pl.modules().first { $0.id == "method" }?.title == "方法与论证" && !pl.isCustomized("04_method.md"))
+        do {
+            let cs = Store(root: dir.appendingPathComponent("custom"))
+            let ce = Engine(store: cs, secrets: MemorySecrets())
+            var cc = PromptCustom()
+            cc.global = "术语给出中英文对照"
+            cc.modules["method"] = "多用表格"
+            cc.sections["method"] = [CustomSection(title: "可借鉴的做法", ask: "列出能用到我研究里的做法")]
+            cc.purposes["learn"] = "多举传播学的例子"
+            cc.tools["_chat.md"] = "回答先给一句话结论"
+            ce.prompts.saveCustom(cc)
+            // 模拟更新：换一个新的 Engine 读同一个资料库
+            let ce2 = Engine(store: Store(root: dir.appendingPathComponent("custom")), secrets: MemorySecrets())
+            let mm = ce2.modules().first { $0.id == "method" }!
+            let tp = ce2.taskPrompt(mm, title: "T", purpose: "learn")
+            check("定制：追加的小节进入带读步骤，补充要求接在自带提示词后面，更新后照样生效", mm.body.contains("## 可借鉴的做法") && tp.contains("<研究者的补充要求") && tp.contains("术语给出中英文对照") && tp.contains("多用表格") && tp.contains("多举传播学的例子") && !tp.contains("回答先给一句话结论"))
+            check("定制：追问的补充要求只加在追问上；系统提示词不受影响", ce2.promptText("_chat.md").contains("回答先给一句话结论") && !ce2.promptText("_check.md").contains("研究者的补充要求") && ce2.promptText("_check.md") == ce2.prompts.text("_check.md"))
+            let tb = ce2.taskPrompt(ce2.modules().first { $0.id == "brief" }!, title: "T", purpose: "triage")
+            check("定制：别的步骤只带全局偏好", tb.contains("术语给出中英文对照") && !tb.contains("多用表格") && !tb.contains("多举传播学的例子"))
+        }
         let user = Store(root: dir.appendingPathComponent("u"))
         let ul = PromptLibrary(store: user)
         try? fm.createDirectory(at: user.userPromptsDir, withIntermediateDirectories: true)

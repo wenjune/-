@@ -354,10 +354,11 @@ extension Checks {
         let pl = PromptLibrary(store: s2)
         check("自带提示词可读", pl.text("_system.md").contains("证据优先") && pl.modules().count == 5)
         let name = "04_method.md"
-        pl.save(name, pl.raw(name).replacingOccurrences(of: "title: 方法与论证", with: "title: 方法精读"))
-        check("用户修改的提示词覆盖自带版本", pl.modules().first { $0.id == "method" }?.title == "方法精读" && pl.isCustomized(name))
-        pl.reset(name)
-        check("恢复默认", pl.modules().first { $0.id == "method" }?.title == "方法与论证" && !pl.isCustomized(name))
+        // 旧版本整份覆盖的提示词：移到"旧版改动"保存，不再生效
+        try? fm.createDirectory(at: s2.userPromptsDir, withIntermediateDirectories: true)
+        try? pl.raw(name).replacingOccurrences(of: "title: 方法与论证", with: "title: 旧改动").write(to: s2.userPromptsDir.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        let moved = pl.retireOverrides()
+        check("旧版整份覆盖的提示词移到旧版改动，不再挡住自带的新版本", moved == [name] && pl.modules().first { $0.id == "method" }?.title == "方法与论证" && fm.fileExists(atPath: s2.userPromptsDir.appendingPathComponent("旧版改动/\(name)").path))
 
         // 配置向后兼容
         let old = Data(#"{"providers":[],"focus":"x","roles":{"strong":{"provider":"a","model":"b"}}}"#.utf8)

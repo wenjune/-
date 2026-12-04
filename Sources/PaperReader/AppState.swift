@@ -113,6 +113,8 @@ final class AppState: ObservableObject {
     init(store: Store = .shared, secrets: SecretStore = FileSecrets()) {
         // 更新后第一次启动：先备份设置、论文列表和 API Key，再做任何配置升级
         if ProcessInfo.processInfo.environment["PAPER_SNAPSHOT"] == nil { Housekeeping.backupOnVersionChange(store: store, current: Updater.currentVersion) }
+        // 旧版本整份覆盖的提示词移到 prompts/旧版改动/（不再生效），改为补充要求
+        PromptLibrary(store: store).retireOverrides()
         self.store = store
         self.secrets = secrets
         engine = Engine(store: store, secrets: secrets)
@@ -610,6 +612,9 @@ final class AppState: ObservableObject {
             if self?.quote == q { self?.suggestions = list }
         }
     }
+
+    /// 提示词定制保存后重新加载带读步骤（追加的小节会出现在里面）
+    func reloadModules() { modules = engine.modules(); reloadDetail() }
 
     // MARK: 文件夹和标签
 

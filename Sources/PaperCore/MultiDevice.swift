@@ -64,6 +64,10 @@ extension Engine {
             lib.collections = cols
             if changed { store.saveLibrary(lib) }
         }
+        // 提示词定制：新的为准
+        if let rc = await remoteJSON(backend, "prompts/custom.json", PromptCustom.self), rc.updated > prompts.custom().updated {
+            store.writeJSON(rc, to: prompts.customURL)
+        }
         // 3. 文件：别的设备改过、本机没动过的，下载新版本
         if let index = await remoteJSON(backend, ".sync/index.json", [String: [String: SyncFile]].self) {
             var st = syncState()

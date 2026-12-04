@@ -279,50 +279,115 @@ struct ReadingSettings: View {
 
 struct PromptSettings: View {
     @EnvironmentObject var state: AppState
-    @State private var files: [String] = []
-    @State private var current = ""
-    @State private var text = ""
+    @State private var sel = "global"
+    @State private var c = PromptCustom()
     @State private var dirty = false
 
-    static let names = ["_persona.md": "阅读身份：读之前先定身份", "_system.md": "总原则（所有模块共用）", "_chat.md": "追问", "_compare.md": "多篇对比", "_figure.md": "图表讲解", "_dig.md": "逐点深挖", "_repair.md": "引文修正", "_notes.md": "深读第 1 步：通读记笔记", "_check.md": "深读第 3 步：复核", "_fix.md": "深读第 3 步：复核补充", "_annot.md": "批注：AI 总结", "_annot_all.md": "批注：整理全部", "_find_more.md": "找论文：补搜", "_find_report.md": "找论文：检索报告", "_venue.md": "识别来源和等级", "_suggest.md": "追问建议", "_paper_q.md": "快捷问题", "_find_plan.md": "找论文：拟定检索式", "_screen.md": "发现：筛选与总结",
-                        "_panel_r1.md": "审稿人 A（问题与贡献）", "_panel_r2.md": "审稿人 B（方法与设计）", "_panel_r3.md": "审稿人 C（证据与结论）", "_panel_ac.md": "主审汇总"]
+    /// 可以定制的项：id → 名称；带读步骤用 "m:" 前缀，阅读目的用 "p:"，辅助提示词用文件名
+    var items: [(id: String, name: String)] {
+        [("global", "全局阅读偏好")] + state.modules.map { ("m:" + $0.id, "带读 · " + $0.title) }
+            + Purpose.all.map { ("p:" + $0.id, "目的 · " + $0.name) } + PromptCustom.toolFiles.map { ($0.file, $0.name) }
+    }
+    var systemFiles: [String] {
+        let custom = Set(PromptCustom.toolFiles.map(\.file) + ["_annot_all.md"])
+        return state.engine.prompts.allFiles().filter { $0.hasPrefix("_") && !custom.contains($0) }
+    }
+    static let names = ["_persona.md": "阅读身份", "_system.md": "总原则", "_compare.md": "多篇对比", "_notes.md": "深读第 1 步：通读记笔记", "_check.md": "深读第 3 步：复核", "_fix.md": "深读第 3 步：复核补充",
+                        "_repair.md": "引文修正", "_find_plan.md": "找论文：拟检索式", "_find_more.md": "找论文：补搜", "_find_report.md": "找论文：检索报告", "_screen.md": "筛选打分", "_venue.md": "识别来源和等级",
+                        "_suggest.md": "追问建议", "_paper_q.md": "快捷问题", "_panel_r1.md": "审稿人 A", "_panel_r2.md": "审稿人 B", "_panel_r3.md": "审稿人 C", "_panel_ac.md": "主审汇总"]
 
     var body: some View {
         HSplitView {
-            List(files, id: \.self, selection: Binding(get: { current }, set: { if let f = $0 { select(f) } })) { f in
-                HStack {
-                    Text(label(f)).lineLimit(1)
-                    if state.engine.prompts.isCustomized(f) { Spacer(); Image(systemName: "pencil.circle.fill").foregroundStyle(.orange).help("已修改") }
-                }.tag(f)
-            }.frame(minWidth: 210, maxWidth: 260)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("带读模块的文件开头（--- 之前）声明模块的名称、顺序、依赖（deps）、优先送入的章节（focus）和默认模型（role）。").font(.caption).foregroundStyle(.secondary)
-                TextEditor(text: $text).font(.system(size: 12, design: .monospaced)).onChange(of: text) { _, _ in dirty = true }
-                HStack {
-                    Button("恢复默认") { state.engine.prompts.reset(current); reload(); select(current) }.disabled(!state.engine.prompts.isCustomized(current))
-                    Spacer()
-                    Button("保存") { state.engine.prompts.save(current, text); dirty = false; reload() }.disabled(!dirty).keyboardShortcut("s")
+            List(selection: Binding(get: { sel }, set: { if let v = $0 { sel = v } })) {
+                Section("可以定制") {
+                    ForEach(items, id: \.id) { it in
+                        HStack { Text(it.name).lineLimit(1); if has(it.id) { Spacer(); Image(systemName: "pencil.circle.fill").foregroundStyle(.orange).help("有补充要求") } }.tag(it.id)
+                    }
                 }
-            }.padding(10)
+                Section("系统提示词（只读）") {
+                    ForEach(systemFiles, id: \.self) { f in Text(Self.names[f] ?? f).lineLimit(1).foregroundStyle(.secondary).tag("sys:" + f) }
+                }
+            }.frame(minWidth: 220, maxWidth: 270)
+            detail.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .onAppear { reload(); if current.isEmpty, let f = files.first { select(f) } }
+        .onAppear { c = state.engine.prompts.custom() }
     }
 
-    func label(_ f: String) -> String {
-        if let n = Self.names[f] { return n }
-        if let m = state.engine.modules().first(where: { $0.fileName == f }) { return "\(m.order). \(m.title)" }
-        return f
+    func has(_ id: String) -> Bool {
+        if id == "global" { return !c.global.isEmpty }
+        if id.hasPrefix("m:") { let m = String(id.dropFirst(2)); return !(c.modules[m] ?? "").isEmpty || !(c.sections[m] ?? []).isEmpty }
+        if id.hasPrefix("p:") { return !(c.purposes[String(id.dropFirst(2))] ?? "").isEmpty }
+        return !(c.tools[id] ?? "").isEmpty
     }
 
-    func reload() {
-        files = state.engine.prompts.allFiles().sorted { ($0.hasPrefix("_") ? 1 : 0, $0) < ($1.hasPrefix("_") ? 1 : 0, $1) }
-        state.modules = state.engine.modules()
+    func binding(_ id: String) -> Binding<String> {
+        Binding(get: {
+            if id == "global" { return c.global }
+            if id.hasPrefix("m:") { return c.modules[String(id.dropFirst(2))] ?? "" }
+            if id.hasPrefix("p:") { return c.purposes[String(id.dropFirst(2))] ?? "" }
+            return c.tools[id] ?? ""
+        }, set: { v in
+            if id == "global" { c.global = v } else if id.hasPrefix("m:") { c.modules[String(id.dropFirst(2))] = v }
+            else if id.hasPrefix("p:") { c.purposes[String(id.dropFirst(2))] = v } else { c.tools[id] = v }
+            dirty = true
+        })
     }
 
-    func select(_ f: String) {
-        current = f
-        text = state.engine.prompts.raw(f)
-        DispatchQueue.main.async { dirty = false }
+    func builtin(_ id: String) -> String {
+        if id == "global" { return state.engine.prompts.text("_system.md") }
+        if id.hasPrefix("m:"), let f = state.engine.prompts.modules().first(where: { $0.id == String(id.dropFirst(2)) }) { return state.engine.prompts.raw(f.fileName) }
+        if id.hasPrefix("p:") { let p = Purpose.get(String(id.dropFirst(2))); return p.guide + "\n\n" + p.style + "\n\n速读最后一节：" + p.ask }
+        if id.hasPrefix("sys:") { return state.engine.prompts.raw(String(id.dropFirst(4))) }
+        return state.engine.prompts.raw(id)
+    }
+
+    @ViewBuilder var detail: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if sel.hasPrefix("sys:") {
+                Text("系统提示词决定了工作流程和输出格式，只能查看。它们会随 App 更新改进。").font(.caption).foregroundStyle(.secondary)
+                ScrollView { Text(builtin(sel)).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                    .padding(6).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+            } else {
+                Text(sel == "global" ? "写给所有带读步骤和问答的偏好，例如「术语给出中英文对照」「多用表格对比」「举例优先用传播学的情境」。"
+                     : "补充要求接在自带提示词后面，更新 App 后照样生效，也不会挡住新版本的改进。和自带的格式、准确性要求冲突时以自带的为准。").font(.caption).foregroundStyle(.secondary)
+                Text("补充要求").font(.callout.weight(.semibold))
+                TextEditor(text: binding(sel)).font(.system(size: 12)).frame(minHeight: 90, maxHeight: 160)
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.12)))
+                if sel.hasPrefix("m:") { sectionsEditor(String(sel.dropFirst(2))) }
+                HStack {
+                    Button("清空这一项") { clear(sel) }.disabled(!has(sel))
+                    Spacer()
+                    Button("保存") { state.engine.prompts.saveCustom(c); dirty = false; state.reloadModules() }.disabled(!dirty).keyboardShortcut("s")
+                }
+                DisclosureGroup("自带的提示词（只读）") {
+                    ScrollView { Text(builtin(sel)).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(minHeight: 160)
+                }.font(.caption)
+            }
+        }
+    }
+
+    func sectionsEditor(_ mid: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("追加的小节").font(.callout.weight(.semibold))
+                Text("会和自带的小节一样逐节撰写、复核").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button { c.sections[mid, default: []].append(CustomSection(title: "", ask: "")); dirty = true } label: { Image(systemName: "plus") }.help("添加一节")
+            }
+            ForEach(Array((c.sections[mid] ?? []).enumerated()), id: \.element.id) { i, _ in
+                HStack(alignment: .top) {
+                    TextField("小节标题", text: Binding(get: { c.sections[mid]?[safe: i]?.title ?? "" }, set: { c.sections[mid]?[i].title = $0; dirty = true })).frame(width: 150)
+                    TextField("这一节要写什么", text: Binding(get: { c.sections[mid]?[safe: i]?.ask ?? "" }, set: { c.sections[mid]?[i].ask = $0; dirty = true }), axis: .vertical).lineLimit(1...3)
+                    Button { c.sections[mid]?.remove(at: i); dirty = true } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
+                }
+            }
+        }
+    }
+
+    func clear(_ id: String) {
+        if id == "global" { c.global = "" } else if id.hasPrefix("m:") { let m = String(id.dropFirst(2)); c.modules[m] = nil; c.sections[m] = nil }
+        else if id.hasPrefix("p:") { c.purposes[String(id.dropFirst(2))] = nil } else { c.tools[id] = nil }
+        dirty = true
     }
 }
 

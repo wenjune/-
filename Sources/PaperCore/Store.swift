@@ -461,8 +461,8 @@ public struct PromptLibrary {
 
     /// 查找顺序：用户改过的 → 自带的
     func url(_ name: String) -> (url: URL, customized: Bool) {
-        let user = store.userPromptsDir.appendingPathComponent(name)
-        return FileManager.default.fileExists(atPath: user.path) ? (user, true) : (Resources.prompts.appendingPathComponent(name), false)
+        // 自带的提示词不再被整份覆盖（定制见 PromptCustom.swift）
+        (Resources.prompts.appendingPathComponent(name), false)
     }
 
     public func raw(_ name: String) -> String {
@@ -489,7 +489,7 @@ public struct PromptLibrary {
     public func allFiles() -> [String] {
         let fm = FileManager.default
         var names: [String] = []
-        for d in [Resources.prompts, store.userPromptsDir] { names += (try? fm.contentsOfDirectory(atPath: d.path)) ?? [] }
+        names += (try? fm.contentsOfDirectory(atPath: Resources.prompts.path)) ?? []
         return Array(Set(names)).filter { $0.hasSuffix(".md") }.sorted()
     }
 

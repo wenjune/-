@@ -138,7 +138,25 @@ public final class Engine: ObservableObject {
 
     // MARK: 全文
 
-    public func modules() -> [ModuleDef] { prompts.modules() }
+    /// 带读步骤：自带的提示词，加上研究者追加的小节
+    public func modules() -> [ModuleDef] {
+        let c = prompts.custom()
+        return prompts.modules().map { m in
+            var m = m
+            let extra = (c.sections[m.id] ?? []).filter { !$0.title.trimmingCharacters(in: .whitespaces).isEmpty }
+            if !extra.isEmpty { m.body += "\n\n" + extra.map { "## \($0.title)\n\($0.ask)" }.joined(separator: "\n\n"); m.customized = true }
+            if !(c.modules[m.id] ?? "").isEmpty { m.customized = true }
+            return m
+        }
+    }
+
+    /// 辅助提示词加上研究者的补充要求（只对可以定制的追问、深挖、图表讲解、批注总结生效）
+    public func promptText(_ name: String) -> String {
+        let c = prompts.custom()
+        let t = prompts.text(name)
+        guard PromptCustom.toolFiles.contains(where: { $0.file == name }) || name == "_annot_all.md" else { return t }
+        return t + PromptCustom.block([c.global, c.tools[name == "_annot_all.md" ? "_annot.md" : name] ?? ""])
+    }
     /// 正在生成身份设定的论文（见 Persona.swift）
     var personaTasks: [String: Task<Void, Never>] = [:]
 
@@ -400,7 +418,9 @@ public final class Engine: ObservableObject {
         let b = (body ?? m.body).replacingOccurrences(of: "{{focus}}", with: config.focus)
             .replacingOccurrences(of: "{{purpose}}", with: Purpose.get(purpose ?? config.purpose).ask).replacingOccurrences(of: "{{title}}", with: title)
         let pp = Purpose.get(purpose ?? config.purpose)
+        let c = prompts.custom()
         return "<任务：\(m.title)>\n\(b)\n</任务>\n\n<写法：阅读目的「\(pp.name)」>\n\(pp.style)\n</写法>"
+            + PromptCustom.block([c.global, c.modules[m.id] ?? "", c.purposes[pp.id] ?? ""])
     }
 
     // MARK: 模型调用
@@ -919,7 +939,7 @@ public final class Engine: ObservableObject {
                 ctx.append("<更早的问答>\n研究者在这之前还问过 \(older.count) 个问题，依次是：\n" + older.map { "- " + $0.content.replacingOccurrences(of: "\n", with: " ").prefix(60) }.joined(separator: "\n")
                     + "\n这些问题的回答没有带上。研究者提到它们时，按论文原文重新回答，不要假装记得当时的回答。\n</更早的问答>")
             }
-            var msgs = [LLMMessage(role: "system", text: self.system(pid) + "\n\n" + self.prompts.text("_chat.md")),
+            var msgs = [LLMMessage(role: "system", text: self.system(pid) + "\n\n" + self.promptText("_chat.md")),
                         LLMMessage(role: "user", text: ctx.joined(separator: "\n\n") + "\n\n以上是本次答疑的背景材料。"),
                         LLMMessage(role: "assistant", text: "好的，我已读完全文和已有分析，请提问。")]
             for h in recent { msgs.append(LLMMessage(role: h.role, text: h.content)) }
@@ -933,7 +953,7 @@ public final class Engine: ObservableObject {
                 self.store.write(image, to: self.store.paperDir(pid).appendingPathComponent(name))
                 imagePath = name
                 let pageText = self.pages(for: pid)?.raw[safe: page - 1] ?? ""
-                sent = self.prompts.text("_figure.md").replacingOccurrences(of: "{{page}}", with: "\(page)")
+                sent = self.promptText("_figure.md").replacingOccurrences(of: "{{page}}", with: "\(page)")
                     + "\n\n<第 \(page) 页的文字>\n[[P\(page)]]\n\(pageText.prefix(12000))\n</第 \(page) 页的文字>\n\n研究者的问题：\(message.isEmpty ? "请讲解这块区域。" : message)"
                 if q.isEmpty { q = "请讲解第 \(page) 页框选的这块区域。" }
             }
@@ -1007,7 +1027,7 @@ public final class Engine: ObservableObject {
             let user = ["<论文信息>\n\(Engine.metaBlock(meta))\n</论文信息>", "<相关原文（只是全文的一部分）>\n\(paper)\n</相关原文>",
                         "<带读稿：\(m?.title ?? mid)>\n\(r.text.prefix(9000))\n</带读稿>", "研究者点的这一条：\n> \(point)"].joined(separator: "\n\n")
             let c = try await self.callStrippingImages(run, role: "chat", messages: [
-                LLMMessage(role: "system", text: self.system(pid) + "\n\n" + self.prompts.text("_dig.md")), LLMMessage(role: "user", text: user)])
+                LLMMessage(role: "system", text: self.system(pid) + "\n\n" + self.promptText("_dig.md")), LLMMessage(role: "user", text: user)])
             try Task.checkCancellation()
             let answer = CiteParser.repairBrackets(c.result.text.trimmingCharacters(in: .whitespacesAndNewlines))
             guard !answer.isEmpty else { throw LLMError.empty }

@@ -29,7 +29,7 @@ extension Engine {
             guard let n = self.store.annotations(pid).first(where: { $0.id == id }) else { return }
             let page = self.pages(for: pid)?.raw[safe: n.page - 1] ?? ""
             let user = "<第 \(n.page) 页原文>\n[[P\(n.page)]]\n\(page.prefix(9000))\n</第 \(n.page) 页原文>\n\n研究者标注的这段：\n> \(n.text)"
-                + (n.note.isEmpty ? "" : "\n\n研究者写的批注：\(n.note)") + "\n\n" + self.prompts.text("_annot.md")
+                + (n.note.isEmpty ? "" : "\n\n研究者写的批注：\(n.note)") + "\n\n" + self.promptText("_annot.md")
             let c = try await self.call(run, role: "chat", messages: [LLMMessage(role: "system", text: self.system(pid)), LLMMessage(role: "user", text: user)])
             let text = CiteParser.repairBrackets(c.result.text.trimmingCharacters(in: .whitespacesAndNewlines))
             guard !text.isEmpty else { throw LLMError.empty }
@@ -47,7 +47,7 @@ extension Engine {
                 "[\(i + 1)] 第 \(n.page) 页（\(["highlight": "高亮", "underline": "下划线", "strike": "删除线"][n.kind] ?? n.kind)）：\(n.text.prefix(500))" + (n.note.isEmpty ? "" : "\n    我的批注：\(n.note)")
             }.joined(separator: "\n")
             let c = try await self.call(run, role: "chat", messages: [LLMMessage(role: "system", text: self.system(pid)),
-                LLMMessage(role: "user", text: "研究者在这篇论文上做的批注：\n\(list)\n\n" + self.prompts.text("_annot_all.md"))])
+                LLMMessage(role: "user", text: "研究者在这篇论文上做的批注：\n\(list)\n\n" + self.promptText("_annot_all.md"))])
             let text = CiteParser.repairBrackets(c.result.text.trimmingCharacters(in: .whitespacesAndNewlines))
             guard !text.isEmpty else { throw LLMError.empty }
             var notes = self.store.readString(pid, "notes.md")
