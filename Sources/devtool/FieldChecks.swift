@@ -328,6 +328,43 @@ extension Checks {
             check("替换脚本：等旧 App 退出后换成新版本，不留备份", (try? String(contentsOf: target.appendingPathComponent("Contents/v.txt"), encoding: .utf8)) == "new" && !fm.fileExists(atPath: w.appendingPathComponent("Apps/.论文带读助手.app.old").path) && p.terminationStatus == 0)
         }
 
+        section("多台设备共用一个云存储")
+        do {
+            MockLLM.files = [:]
+            func device(_ name: String) -> (Store, Engine) {
+                let s = Store(root: dir.appendingPathComponent("dev-\(name)"))
+                let e = Engine(store: s, secrets: MemorySecrets([Engine.webdavSecret: "pw"]), client: LLMClient(session: MockLLM.session()), fetcher: Fetcher(session: MockLLM.session()))
+                var c = AppConfig()
+                c.archive.kind = "webdav"; c.archive.url = "https://dav.multi.mock.test/root"; c.archive.user = "me"; c.pdfCapMB = 0
+                e.config = c
+                e.archiveSession = MockLLM.session()
+                return (s, e)
+            }
+            let (sa, ea) = device("a"), (sb, eb) = device("b")
+            sa.upsert([PaperMeta(id: "p_x", title: "多设备论文")])
+            sa.writeString("p_x", "notes.md", "A 写的笔记")
+            await ea.syncAll()
+            await eb.syncAll()
+            check("另一台设备自动出现新论文（先在云端，打开时取回）", sb.meta("p_x") != nil && eb.isInCloud("p_x"))
+            try? await eb.ensureLocal("p_x")
+            check("打开后内容完整", sb.readString("p_x", "notes.md") == "A 写的笔记")
+            try? await Task.sleep(nanoseconds: 1_100_000_000)
+            sb.writeString("p_x", "notes.md", "B 改过的笔记")
+            sb.updateMeta("p_x") { $0.importance = 5 }
+            await eb.syncAll()
+            await ea.syncAll()
+            check("一台设备改了笔记和重要程度，另一台同步后看到新的", sa.readString("p_x", "notes.md") == "B 改过的笔记" && sa.meta("p_x")?.importance == 5)
+            MockLLM.reset()
+            await ea.syncAll()
+            check("同步过来的改动不会被再传回去", !MockLLM.seen.contains { $0.method == "PUT" && $0.path.contains("/papers/") })
+            let rmB = eb.deleteRemote(["p_x"])
+            sb.deletePaper("p_x"); eb.forgetSync("p_x")
+            await rmB()
+            await ea.syncAll()
+            check("一台设备删除，另一台同步后也删除", sa.meta("p_x") == nil)
+            MockLLM.files = [:]
+        }
+
         section("思考强度：只用模型支持的档位")
         let mm = ModelCaps.builtin("MiniMax-M3.1-Flash"), ds = ModelCaps.builtin("deepseek-flash")
         check("内置文档摘录：MiniMax-M3.1 五档、默认 max、不能关闭；DeepSeek 三档、默认 high、可以关闭", mm?.efforts == ["low", "medium", "high", "xhigh", "max"] && mm?.defaultEffort == "max" && mm?.canDisable == false

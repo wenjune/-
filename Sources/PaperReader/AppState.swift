@@ -133,8 +133,17 @@ final class AppState: ObservableObject {
         // 标签页里只留还在资料库里的论文
         let lib = store.library()
         if openTabs.contains(where: { lib.papers[$0] == nil }) { openTabs = openTabs.filter { lib.papers[$0] != nil } }
-        // 每 15 分钟同步一次，并检查本地缓存是否超过上限
-        syncTimer = Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in Task { @MainActor in await self?.refreshStorage(enforce: true) } }
+        // 每 5 分钟同步一次，并检查本地缓存是否超过上限
+        // 回到 App 时也同步一次（多台设备共用一个云存储时，能尽快看到另一台的改动），最多一分钟一次
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, Date().timeIntervalSince(self.lastActiveSync) > 60 else { return }
+                self.lastActiveSync = Date()
+                await self.refreshStorage(enforce: true)
+                self.reloadRows()
+            }
+        }
+        syncTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in Task { @MainActor in await self?.refreshStorage(enforce: true) } }
         engine.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { self?.syncBusy(); self?.updateFallbackLine(); if self?.syncLine != self?.engine.syncStatus { self?.syncLine = self?.engine.syncStatus ?? "" } }
         }.store(in: &bag)
@@ -691,6 +700,7 @@ final class AppState: ObservableObject {
     /// 云端同步的状态，显示在侧边栏底部
     @Published var syncLine = ""
     private var syncTimer: Timer?
+    private var lastActiveSync = Date.distantPast
 
     func updateFallbackLine() {
         let line = engine.fallbacks.values.sorted { $0.until < $1.until }.map { "\($0.primary) 额度用尽，暂用 \($0.backup)，\(Engine.hm($0.until)) 后自动切回" }.joined(separator: "；")
@@ -904,6 +914,7 @@ final class AppState: ObservableObject {
             // 设置了云存储：先同步，再按上限把最久没打开的整篇移到云端
             if enforce {
                 await engine.syncAll()
+                reloadRows()
                 if await engine.enforceLocalCap(keep: Set([currentID].compactMap { $0 })) > 0 { reloadRows() }
             }
             let st = engine.syncState()

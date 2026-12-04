@@ -80,6 +80,8 @@ extension Engine {
     /// 上传资料库层面的文件：论文列表、改过的提示词、多篇对比、同步记录，以及每天一份论文列表的快照
     func syncShared() async throws {
         guard cloudEnabled, let backend = archiveBackend() else { return }
+        // 先合并别的设备的改动，再上传，免得覆盖掉别人新加的论文
+        await pullFromCloud()
         var st = syncState()
         var done = st.files[Engine.sharedKey] ?? [:]
         var local: [String: SyncFile] = [:]
@@ -101,8 +103,9 @@ extension Engine {
         }
         st.lastSync = Date().timeIntervalSince1970
         saveSync(st)
-        // 同步记录本身也传上去，换电脑时据此恢复
+        // 同步记录本身也传上去，换电脑时据此恢复；再把上传过的文件合并进各设备共用的总记录
         try await backend.put(syncURL, name: ".sync/manifest.json")
+        try await pushIndex(backend)
     }
 
     /// 同步整个资料库。返回上传的文件数和出错的论文数
@@ -112,6 +115,8 @@ extension Engine {
         syncing = true
         defer { syncing = false }
         var up = 0, failed = 0, lastErr = ""
+        // 先拉取别的设备的改动（两边都改过时新的为准），再上传本机的改动
+        await pullFromCloud()
         for pid in store.library().order where !isBusy(pid) {
             do { up += try await syncPaper(pid) } catch { failed += 1; lastErr = error.localizedDescription }
         }
@@ -132,6 +137,7 @@ extension Engine {
             guard let self, !Task.isCancelled else { return }
             let ids = self.pendingSync
             self.pendingSync = []
+            await self.pullFromCloud()
             var failed = false
             for id in ids where !self.isBusy(id) {
                 do { try await self.syncPaper(id) } catch { failed = true; self.syncStatus = "同步出错：\(error.localizedDescription)" }
@@ -261,6 +267,7 @@ extension Engine {
         }
         return { [weak self] in
             for t in targets { try? await backend.delete(t) }
+            await self?.pushTombstones(backend, ids)
             // 论文列表也传一次，云端的列表和本地保持一致
             try? await self?.syncShared()
         }

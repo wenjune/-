@@ -217,7 +217,12 @@ public final class Store: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         var lib = library()
         guard var m = lib.papers[id] else { return }
+        let before = m
         change(&m)
+        // 只有内容变了才更新时间（PDF 状态、最近打开这类本机状态不算）
+        var a = before, b = m
+        a.pdfState = nil; b.pdfState = nil; a.archiveName = nil; b.archiveName = nil; a.lastOpened = nil; b.lastOpened = nil; a.updated = nil; b.updated = nil; a.localFile = nil; b.localFile = nil; a.pdfEdited = nil; b.pdfEdited = nil
+        if a != b { m.updated = Date().timeIntervalSince1970 }
         lib.papers[id] = m
         saveLibrary(lib)
     }
