@@ -273,6 +273,13 @@ extension Checks {
             try? fm.removeItem(at: fresh)
         }
 
+        let dp1 = Finder.directPlan("https://arxiv.org/abs/2308.04079v2"), dp2 = Finder.directPlan("3D Gaussian Splatting for Real-Time Radiance Field Rendering"), dp3 = Finder.directPlan("帮我找近三年关于算法可见性的实证论文"), dp4 = Finder.directPlan("从事实纠偏到信任重构：平台打假行动者的修辞实践与权力边界")
+        check("找论文：链接按编号直接取，标题直接查，描述要求的才交给模型规划", dp1?.queries.contains { $0.source == "arxiv" && $0.q == "id:2308.04079" } == true && dp2?.direct == true && dp2?.queries.contains { $0.source == "arxiv" && $0.q.hasPrefix("ti:") } == true && dp3 == nil && dp4?.direct == true)
+        check("标题相似度：同一标题最像", Finder.similarity("3D Gaussian Splatting for Real-Time Radiance Field Rendering", "3d gaussian splatting for real-time radiance field rendering") == 1 && Finder.similarity("Attention Is All You Need", "3D Gaussian Splatting") == 0)
+
+        let m4 = ModelCaps.builtin("MiniMax-M4")
+        check("MiniMax-M4：五档思考强度，默认 max，不能关闭思考，能看图", m4?.efforts == ["low", "medium", "high", "xhigh", "max"] && m4?.defaultEffort == "max" && m4?.canDisable == false && m4?.vision == true)
+
         section("API Key 存在本机配置文件")
         do {
             let su = dir.appendingPathComponent("cfg/secrets.json")

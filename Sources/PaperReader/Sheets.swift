@@ -18,7 +18,9 @@ struct SheetFrame<Content: View>: View {
                 Button("关闭") { state.sheet = nil }.keyboardShortcut(.cancelAction)
             }
             content
-        }.padding(18).frame(width: width, height: height)
+        }.padding(18)
+        // 可以拖动边角缩放：给出最小尺寸和理想尺寸，不写死
+        .frame(minWidth: min(width, 520), idealWidth: width, maxWidth: .infinity, minHeight: height.map { min($0, 360) }, idealHeight: height, maxHeight: .infinity)
     }
 }
 
@@ -308,7 +310,7 @@ struct JobsPopover: View {
                     ForEach(state.engine.runs.prefix(40)) { JobRow(run: $0) }
                 }
             }
-        }.padding(12).frame(width: 420, height: 380)
+        }.padding(12).frame(minWidth: 360, idealWidth: 420, maxWidth: .infinity, minHeight: 260, idealHeight: 380, maxHeight: .infinity)
     }
 }
 
@@ -452,7 +454,7 @@ struct DiscoverSheet: View {
     @ViewBuilder var finder: some View {
         let running = run?.isActive == true && run?.kind == "find"
         HStack(alignment: .top) {
-            TextField("用一段话描述要找的论文。例如：近三年研究短视频平台的算法可见性怎样影响内容创作者的实证论文，最好用了访谈或问卷", text: $requirement, axis: .vertical)
+            TextField("三种都可以：① 论文标题；② 链接、DOI 或 arXiv 编号；③ 用一段话描述要找什么，例如「近三年研究短视频平台算法可见性对创作者影响的实证论文，最好用了访谈或问卷」", text: $requirement, axis: .vertical)
                 .lineLimit(2...4).textFieldStyle(.roundedBorder)
             Button(running ? "查找中…" : "找论文") { find(nil) }.keyboardShortcut(.defaultAction)
                 .disabled(running || requirement.trimmingCharacters(in: .whitespacesAndNewlines).count < 4)

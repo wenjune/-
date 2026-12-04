@@ -44,6 +44,10 @@ public struct ModelCaps: Codable, Hashable, Sendable {
     /// 内置的官方文档摘录。服务商的模型列表接口没有给出思考强度时用这里的
     public static func builtin(_ model: String) -> ModelCaps? {
         let m = model.lowercased()
+        if m.hasPrefix("minimax-m4") {
+            // MiniMax 文档（2026-12）：M4 和 M3.1-Flash 一样，output_config.effort / reasoning_effort 可取 low、medium、high、xhigh、max，省略时为 max；始终思考，不能关闭（disabled 返回 400）；支持图像输入
+            return ModelCaps(efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "max", vision: true, source: "MiniMax 官方文档")
+        }
         if m.hasPrefix("minimax-m3.1") {
             // MiniMax 文档：output_config.effort / reasoning_effort 可取 low、medium、high、xhigh、max，省略时为 max；不能关闭思考
             return ModelCaps(efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "max", vision: true, source: "MiniMax 官方文档")

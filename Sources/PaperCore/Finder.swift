@@ -36,6 +36,8 @@ public struct FindPlan: Codable, Hashable, Sendable {
     public var note = ""
     /// 检索结束后模型写的检索报告：分主题梳理、推荐阅读顺序、还缺什么
     public var report = ""
+    /// 按标题或链接直接查：不补搜、不按标准打分，按和输入的相似程度排序
+    public var direct = false
     public init() {}
 }
 
@@ -65,6 +67,47 @@ public enum Finder {
     }
 
     /// 没有配置模型、或者模型没给出可用的计划时：直接拿原话当检索词
+    /// 输入是链接、DOI、arXiv 编号或者一个论文标题时，直接查，不用模型拟检索式
+    public static func directPlan(_ input: String) -> FindPlan? {
+        let t = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, !t.contains("\n") else { return nil }
+        var p = FindPlan()
+        p.direct = true
+        p.criteria = ["和输入的标题或链接对应的论文"]
+        let low = t.lowercased()
+        if low.hasPrefix("http") || low.hasPrefix("www.") || low.hasPrefix("doi:") || t.range(of: #"^10\.\d{4,9}/\S+$"#, options: .regularExpression) != nil
+            || t.range(of: #"^(arxiv:)?\d{4}\.\d{4,5}(v\d+)?$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+            p.understanding = "按链接或编号直接查找"
+            let id = t.replacingOccurrences(of: "arxiv:", with: "", options: .caseInsensitive)
+            if let g = arxivIDRx.groups(t), let ax = g[1] ?? g[2] { p.queries.append(FindQuery(source: "arxiv", q: "id:" + ax)) }
+            else if id.range(of: #"^\d{4}\.\d{4,5}"#, options: .regularExpression) != nil { p.queries.append(FindQuery(source: "arxiv", q: "id:" + id)) }
+            if let d = t.range(of: #"10\.\d{4,9}/[^\s?#]+"#, options: .regularExpression) { p.queries.append(FindQuery(source: "openalex", q: String(t[d]))) }
+            p.queries.append(FindQuery(source: "web", q: String(t.prefix(120))))
+            return p
+        }
+        // 像一个标题：不长、没有"找/关于/近几年"这类描述要求的词
+        let wantWords = ["找", "关于", "有关", "相关的", "近年", "近几年", "近三年", "近五年", "近十年", "最近", "推荐", "哪些", "帮我", "要求", "最好", "综述类", "方面的", "论文", "文献", "有没有"]
+        let ascii = t.unicodeScalars.allSatisfy { $0.isASCII }
+        let looksTitle = ascii ? (t.split(separator: " ").count >= 3 && t.count <= 250 && !["papers", "find ", "studies on", "work on", "recent ", "that use", "looking for", "related to", "in the last"].contains { low.contains($0) }) : (t.count <= 80 && !wantWords.contains { t.contains($0) })
+        guard looksTitle else { return nil }
+        p.understanding = "按标题查找（也会列出标题相近的论文）"
+        p.queries = [FindQuery(source: "openalex", q: String(t.prefix(200))), FindQuery(source: "web", q: "\"" + String(t.prefix(110)) + "\"")]
+        if ascii { p.queries.append(FindQuery(source: "arxiv", q: "ti:\"" + t.replacingOccurrences(of: "\"", with: "") + "\"")) }
+        return p
+    }
+
+    /// 标题和输入有多像（0–1），按词重合
+    public static func similarity(_ a: String, _ b: String) -> Double {
+        func toks(_ s: String) -> Set<String> {
+            let l = s.lowercased()
+            if l.unicodeScalars.contains(where: { $0.value > 0x2E80 }) { return Set(l.map(String.init).filter { $0.trimmingCharacters(in: .punctuationCharacters.union(.whitespaces)).count > 0 }) }
+            return Set(l.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        }
+        let x = toks(a), y = toks(b)
+        guard !x.isEmpty, !y.isEmpty else { return 0 }
+        return Double(x.intersection(y).count) / Double(max(x.count, y.count))
+    }
+
     public static func fallbackPlan(_ requirement: String) -> FindPlan {
         var p = FindPlan()
         let q = requirement.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
@@ -161,6 +204,14 @@ public enum Finder {
     }
 
     static func arxiv(_ q: FindQuery, session: URLSession) async throws -> [FeedItem] {
+        if q.q.hasPrefix("id:") {
+            // 按编号直接取
+            var c = URLComponents(string: "https://export.arxiv.org/api/query")!
+            c.queryItems = [URLQueryItem(name: "id_list", value: String(q.q.dropFirst(3)))]
+            let (data, resp) = try await session.data(from: c.url!)
+            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw FetchError.failed("arXiv 返回 HTTP \((resp as? HTTPURLResponse)?.statusCode ?? -1)") }
+            return Discover.parseArxiv(String(decoding: data, as: UTF8.self))
+        }
         var query = q.q
         if let c = q.cat, !query.contains("cat:") { query = "(\(query)) AND cat:\(c)" }
         var items = try await Discover.arxivQuery(query, max: 25, session: session, sortBy: q.sort == "recent" ? "submittedDate" : "relevance")
@@ -275,8 +326,10 @@ extension Engine {
                      onPlan: @escaping @MainActor (FindPlan) -> Void, onItems: @escaping @MainActor ([FeedItem]) -> Void) -> LiveRun {
         start(kind: "find", pid: nil, title: "找论文", key: "find") { [unowned self] run in
             run.total = 3
-            var plan = given ?? Finder.fallbackPlan(requirement)
-            if given == nil, self.config.isConfigured {
+            let direct = given == nil ? Finder.directPlan(requirement) : nil
+            var plan = given ?? direct ?? Finder.fallbackPlan(requirement)
+            if direct != nil { run.addLog(plan.understanding) }
+            if given == nil, direct == nil, self.config.isConfigured {
                 run.addLog("理解要求，拟定检索式…")
                 let f = DateFormatter()
                 f.dateFormat = "yyyy-MM-dd"
@@ -320,7 +373,7 @@ extension Engine {
             var items = Finder.merge(lists)
 
             // 之后几轮：让模型看已经找到了什么、缺了什么，再补检索式或顺着引用找（像人检索时那样边看结果边调整），最多 3 轮
-            if self.config.isConfigured, given == nil {
+            if self.config.isConfigured, given == nil, !plan.direct {
                 var notes: [String] = []
                 for round in 2...4 {
                     try Task.checkCancellation()
@@ -353,6 +406,13 @@ extension Engine {
             onItems(items)
             run.done = 2
             run.addLog("检索到 \(lists.reduce(0) { $0 + $1.count }) 条，去重后 \(items.count) 篇")
+            if plan.direct {
+                // 直接查：按和输入的相似程度排序，最像的放最前面，不再打分
+                items = items.sorted { Finder.similarity($0.title, requirement) > Finder.similarity($1.title, requirement) }
+                onItems(items)
+                run.done = 3
+                return
+            }
             guard self.config.isConfigured else { run.done = 3; return }
 
             // 按入选标准逐篇打分：只看前 60 篇，控制调用次数

@@ -52,8 +52,10 @@ struct SidebarView: View {
                         ForEach([5, 4, 3, 2], id: \.self) { Text("\($0) 分及以上").tag($0) }
                     }
                     Picker("排序", selection: $state.sortKey) {
+                        Text("导入时间（新→旧）").tag("newest")
+                        Text("发表年份（新→旧）").tag("published")
                         Text("重要程度").tag("importance")
-                        Text("导入顺序").tag("added")
+                        Text("导入时间（旧→新）").tag("added")
                         Text("标题").tag("title")
                         Text("评分").tag("score")
                         Text("最近打开").tag("recent")
@@ -365,7 +367,7 @@ struct TagsSheet: View {
             }
             HStack { Text("点标签可以加上或去掉；✓ 表示都有，– 表示部分有").font(.caption).foregroundStyle(.secondary); Spacer(); Button("完成") { state.sheet = nil }.keyboardShortcut(.defaultAction) }
         }
-        .padding(18).frame(width: 460)
+        .padding(18).frame(minWidth: 400, idealWidth: 460, maxWidth: .infinity)
         .onAppear { focused = true }
     }
 }

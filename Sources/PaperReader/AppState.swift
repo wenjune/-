@@ -88,7 +88,8 @@ final class AppState: ObservableObject {
     @Published var collections: [PaperCollection] = []
     /// 打标签窗口作用的论文
     var tagTargets: [String] = []
-    @Published var sortKey = "added"
+    /// 列表排序，默认按导入时间（新的在前），选择会记住
+    @Published var sortKey = UserDefaults.standard.string(forKey: "sortKey") ?? "newest" { didSet { UserDefaults.standard.set(sortKey, forKey: "sortKey") } }
     @Published var sheet: SheetKind?
     @Published var toast: String?
     @Published var quote = ""
@@ -201,6 +202,8 @@ final class AppState: ObservableObject {
             return q.isEmpty || r.meta.title.lowercased().contains(q) || r.meta.tags.joined(separator: " ").lowercased().contains(q)
         }
         switch sortKey {
+        case "newest": out.sort { $0.meta.added > $1.meta.added }
+        case "published": out.sort { ($0.meta.venueInfo?.year ?? $0.meta.extra["year"] ?? "") > ($1.meta.venueInfo?.year ?? $1.meta.extra["year"] ?? "") }
         case "title": out.sort { $0.meta.title.localizedCompare($1.meta.title) == .orderedAscending }
         case "score": out.sort { $0.meta.score > $1.meta.score }
         case "importance": out.sort { ($0.meta.importance ?? 0) > ($1.meta.importance ?? 0) }

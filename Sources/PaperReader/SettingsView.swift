@@ -14,7 +14,7 @@ struct SettingsView: View {
             PromptSettings().tabItem { Label("提示词", systemImage: "text.quote") }.tag("prompts")
             StorageSettings().tabItem { Label("存储", systemImage: "externaldrive") }.tag("storage")
         }
-        .frame(width: 760, height: 620)
+        .frame(minWidth: 680, idealWidth: 760, maxWidth: .infinity, minHeight: 480, idealHeight: 620, maxHeight: .infinity)
     }
 }
 

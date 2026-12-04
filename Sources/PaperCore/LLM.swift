@@ -15,10 +15,10 @@ public struct ProviderPreset: Identifiable, Hashable {
 public enum Presets {
     public static let all: [ProviderPreset] = [
         ProviderPreset(id: "minimax-cn", name: "MiniMax 订阅 Plan（国内）", kind: "anthropic", baseURL: "https://api.minimax.cn/anthropic",
-                       models: ["MiniMax-M3.1-Flash", "MiniMax-M3"],
+                       models: ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"],
                        hint: "填订阅 Key（sk-cp- 开头，在 platform.minimax.cn 的套餐页获取）。按量付费的 sk-api- Key 也可以用。"),
         ProviderPreset(id: "minimax-global", name: "MiniMax Plan（海外）", kind: "anthropic", baseURL: "https://api.minimax.io/anthropic",
-                       models: ["MiniMax-M3.1-Flash", "MiniMax-M3"],
+                       models: ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"],
                        hint: "海外站 platform.minimax.io 的 Key，和国内站不通用。"),
         ProviderPreset(id: "openai", name: "OpenAI", kind: "openai", baseURL: "https://api.openai.com/v1"),
         ProviderPreset(id: "anthropic", name: "Anthropic Claude", kind: "anthropic", baseURL: "https://api.anthropic.com"),

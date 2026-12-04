@@ -441,7 +441,7 @@ struct PDFPane: View {
                     region = nil
                 }.keyboardShortcut(.defaultAction)
             }
-        }.padding(18).frame(width: 560)
+        }.padding(18).frame(minWidth: 460, idealWidth: 560, maxWidth: .infinity)
     }
 }
 
