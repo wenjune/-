@@ -185,7 +185,9 @@ struct SidebarView: View {
         let a = NSAlert()
         a.alertStyle = .warning
         a.messageText = ids.count == 1 ? "删除这篇论文？" : "删除 \(ids.count) 篇论文？"
-        a.informativeText = "本地的 PDF、分析、笔记和问答记录都会被删除。已经上传到云存储的副本会保留在云端（papers 文件夹里），需要时可以手动找回。"
+        a.informativeText = state.engine.archiveBackend() == nil
+            ? "论文的 PDF、分析、笔记、批注和问答记录都会被删除，不能恢复。"
+            : "本地和云端的副本会一起删除：PDF、分析、笔记、批注和问答记录，不能恢复。"
         a.addButton(withTitle: "删除")
         a.addButton(withTitle: "取消")
         if a.runModal() == .alertFirstButtonReturn { state.delete(ids) }

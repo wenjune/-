@@ -186,8 +186,14 @@ extension Checks {
             var restoreErr = ""
             do { _ = try await ceng.restoreFromCloud() } catch { restoreErr = error.localizedDescription }
             check("本地资料库不为空时拒绝恢复，以免覆盖", restoreErr.contains("不是空的"))
+            let folderB = cstore.paperDir("p_b").lastPathComponent
+            check("删除前云端有这篇", MockLLM.files.keys.contains { $0.hasPrefix("/root/papers/\(folderB)/") })
+            let rm = ceng.deleteRemote(["p_b"])
+            cstore.deletePaper("p_b")
             ceng.forgetSync("p_b")
-            check("删除论文时去掉同步记录", ceng.syncState().files["p_b"] == nil)
+            await rm()
+            check("删除论文：本地和云端一起删，云端的论文列表也更新，同步记录去掉", !MockLLM.files.keys.contains { $0.hasPrefix("/root/papers/\(folderB)/") } && MockLLM.files.keys.contains { $0.hasPrefix("/root/papers/") }
+                  && !(String(data: MockLLM.files["/root/library.json"] ?? Data(), encoding: .utf8) ?? "").contains("p_b") && ceng.syncState().files["p_b"] == nil)
             MockLLM.files = [:]
         }
 

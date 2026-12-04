@@ -83,7 +83,11 @@ final class MockLLM: URLProtocol {
             MockLLM.files[path] = raw
             return data(201, Data())
         }
-        if method == "DELETE" { MockLLM.files[path] = nil; return data(204, Data()) }
+        if method == "DELETE" {
+            // 删除目录时连同里面的文件一起删（和 WebDAV 服务器一样）
+            for k in MockLLM.files.keys where k == path || k.hasPrefix(path.hasSuffix("/") ? path : path + "/") { MockLLM.files[k] = nil }
+            return data(204, Data())
+        }
         if method == "GET", (request.url?.host ?? "").hasPrefix("dav."), let f = MockLLM.files[path] { return data(200, f) }
         if method == "HEAD" || (method == "GET" && (path.hasSuffix(".pdf") || path.hasPrefix("/pdf/"))) {
             guard let f = MockLLM.files[path] else { return data(404, Data()) }

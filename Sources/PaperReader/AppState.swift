@@ -424,7 +424,10 @@ final class AppState: ObservableObject {
     }
 
     func delete(_ ids: [String]) {
-        for id in ids where !engine.isBusy(id) { store.deletePaper(id); engine.forgetSync(id) }
+        let ids = ids.filter { !engine.isBusy($0) }
+        let remote = engine.deleteRemote(ids)
+        for id in ids { store.deletePaper(id); engine.forgetSync(id) }
+        Task { await remote() }
         openTabs.removeAll { ids.contains($0) }
         if let c = currentID, ids.contains(c) { currentID = nil; detail = nil }
         selection.subtract(ids)

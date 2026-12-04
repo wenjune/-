@@ -251,7 +251,22 @@ extension Engine {
         }
     }
 
-    /// 删除论文时去掉它的同步记录（云端的文件保留，作为备份）
+    /// 删除论文时一并删除云端的副本：整篇论文的文件夹，以及以前单独归档的 PDF。要在删除本地之前调用（需要论文的文件夹名）
+    public func deleteRemote(_ ids: [String]) -> () async -> Void {
+        guard let backend = archiveBackend() else { return {} }
+        let targets = ids.flatMap { pid -> [String] in
+            var t = [remoteDir(pid) + "/"]
+            if let a = store.meta(pid)?.archiveName, !a.hasPrefix("papers/") { t.append(a) }
+            return t
+        }
+        return { [weak self] in
+            for t in targets { try? await backend.delete(t) }
+            // 论文列表也传一次，云端的列表和本地保持一致
+            try? await self?.syncShared()
+        }
+    }
+
+    /// 删除论文时去掉它的同步记录
     public func forgetSync(_ pid: String) {
         var st = syncState()
         st.files[pid] = nil
