@@ -659,6 +659,24 @@ extension Checks {
         dcfg.providers.append(Provider(id: "ds", name: "DeepSeek", kind: "openai", baseURL: "https://ds.mock.test/v1", preset: "deepseek"))
         let deng = Engine(store: store, secrets: MemorySecrets(["ds": "dk"]), client: client, fetcher: Fetcher(session: MockLLM.session()))
         deng.config = dcfg
+        // 获取全文：原始链接失效时找其他开放获取的位置
+        let fhtml = #"<html><head><meta content="/files/full.pdf" name="citation_pdf_url"></head><body><a href="terms.pdf">t</a> <a href="/bitstream/1/paper.pdf?x=1">pdf</a></body></html>"#
+        let flinks = Fetcher.pdfLinks(html: fhtml, base: URL(string: "https://repo.mock.test/item/9")!)
+        check("从论文的条目页里找 PDF 链接：先认 citation_pdf_url，再看指向 PDF 的链接；相对地址补全，无关的文件跳过",
+              flinks.map(\.url) == ["https://repo.mock.test/files/full.pdf", "https://repo.mock.test/bitstream/1/paper.pdf?x=1"] && flinks.first?.cited == true && flinks.last?.cited == false, "\(flinks.map(\.url))")
+        check("从链接里取出 DOI", Fetcher.doi(in: "https://doi.org/10.1145/3130800.3130823.") == "10.1145/3130800.3130823" && Fetcher.doi(in: "没有") == nil)
+        if let pdf = try? Data(contentsOf: fixtures.appendingPathComponent("1706.03762.pdf")) {
+            MockLLM.files["/files/full.pdf"] = pdf
+            var ftMeta = PaperMeta(id: "p_ft", title: "Attention Is All You Need")
+            ftMeta.url = "https://doi.org/10.9999/fulltext"
+            ftMeta.pdfURL = "https://repo.mock.test/gone.pdf"
+            store.upsert([ftMeta])
+            let fr = deng.fetchText("p_ft")
+            await fr.wait()
+            check("获取全文：原始链接失效时，向 OpenAlex 查其他开放获取的位置，从条目页里找到 PDF 下载下来",
+                  fr.status == .done && store.hasText("p_ft") && store.hasPDF("p_ft") && fr.log.contains { $0.contains("其他开放获取") } && MockLLM.seen.contains { $0.path.hasPrefix("/landing/") }, fr.error + " | " + fr.log.joined(separator: " | "))
+            check("下载到的 PDF 要和标题对得上才算这篇论文", Engine.isPaper(pdf, title: "Attention Is All You Need") && !Engine.isPaper(pdf, title: "3D Gaussian Splatting for Real-Time Radiance Field Rendering"))
+        }
         check("从已配置的服务商里找到网络搜索", Finder.webSearch(dcfg, secrets: MemorySecrets(["ds": "dk"]))?.endpoint.absoluteString == "https://ds.mock.test/v1/tools/search" && Finder.webSearch(cfg, secrets: MemorySecrets()) == nil)
         var wplan = FindPlan(), witems: [FeedItem] = []
         MockLLM.reset()

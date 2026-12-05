@@ -21,3 +21,6 @@
 - 选中文字的操作条是 `FloatingBar`（自己的 NSPanel，屏幕坐标定位）。自检：`PAPER_TEST_ANNOT=drag` 用真实的事件流程模拟拖选并打印面板位置（自检不要移动窗口：窗口位置和用户正在用的 App 共用记录）。
 - AI 整理和拖入 PDF 的识别在 `Sources/PaperCore/Organize.swift`：建议记在 `PaperMeta.suggest`，接受时才移动（`Store.acceptSuggestion`）；改名建议在 `Library.renames`。`Engine.classifyAttachment` 判断拖到条目上的 PDF 是原文、译文还是别的论文。
 - 列表里每篇论文的状态文字来自 `Engine.activity(pid)`（Organize.swift）。界面自检可以加 `PAPER_TEST_ACTION=organize` 让 App 启动后点一次"AI 整理"；要看真实流程，把演示库 config.json 里服务商的 baseURL 指到本机的一个假模型服务（返回 OpenAI 流式格式）。
+- 窗口最小高度：系统按内容的最小宽度计算窗口的最小高度。侧边栏、原文栏里不在滚动区域内的文字不要用 `fixedSize(horizontal: false, vertical: true)`，要给 `lineLimit`，否则文字按极窄的宽度折行，窗口的最小高度会超过屏幕。排查用 `PAPER_TEST_LAYOUT=1`（打印窗口的最小内容尺寸和每一栏想要的高度），配合 `PAPER_TEST_FALLBACK=1`（显示备用模型提示）、`PAPER_TEST_FULLSCREEN=1|exit`、`PAPER_TEST_ZOOM=1`、`PAPER_TEST_OVERSIZE=1`。自检退出时会把窗口位置的偏好设置原样写回（`SelfTest`），不改动研究者自己的窗口。
+- 用真实配置排查：`PAPER_DATA_DIR=<资料库副本> devtool --organize [论文id]` 跑一次 AI 整理并打印模型的原始回复；`devtool --fetch <论文id>` 试一次获取全文并打印每一步。会改动 PAPER_DATA_DIR 指向的资料库，所以要指向副本。
+- 获取全文的顺序（`Engine.ensureText`）：原始链接 → arXiv 同名预印本 → OpenAlex 的其他开放获取位置（`Fetcher.openAlexLocations`）和论文自己的介绍页 → 联网搜索。`Fetcher.resolvePDF` 遇到网页会从里面找 PDF（citation_pdf_url、普通链接、DSpace 接口）。

@@ -58,6 +58,16 @@ if args.first == "--layout-demo", args.count > 2 {
     }
     exit(0)
 }
+if args.first == "--organize" {
+    // 用真实配置对资料库（PAPER_DATA_DIR，建议指向副本）跑一次 AI 整理，打印模型的原始回复和得到的建议
+    await Checks.liveOrganize(Array(args.dropFirst()))
+    exit(0)
+}
+if args.first == "--fetch", args.count >= 2 {
+    // 用真实配置试一次获取全文（PAPER_DATA_DIR 建议指向副本）
+    await Checks.liveFetch(args[1])
+    exit(0)
+}
 if args.first == "--quota" {
     await Checks.liveQuota()
     exit(0)

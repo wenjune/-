@@ -82,7 +82,37 @@ extension Checks {
 
     /// 用真实配置和真实的检索接口按要求找论文（用法：--find 要求）。不改动资料库
     @MainActor
-    static func liveFind(_ requirement: String) async {
+    static func liveOrganize(_ ids: [String]) async {
+        let store = Store()
+        let eng = Engine(store: store, secrets: FileSecrets())
+        let lib = store.library()
+        let targets = ids.isEmpty ? lib.order.filter { (lib.papers[$0]?.collections ?? []).isEmpty } : ids
+        print("文件夹：\(store.collections().map(\.name).joined(separator: "、"))\n整理：\(targets.map { lib.papers[$0]?.title.prefix(40) ?? "?" })")
+        var kept = -1
+        let t0 = Date()
+        let run = eng.organize(targets, manual: true) { kept = $0 }
+        await run.wait()
+        print(String(format: "状态：%@　耗时 %.0f 秒　日志：%@", run.status == .done ? "完成" : "失败 " + run.error, Date().timeIntervalSince(t0), run.log.joined(separator: " | ")))
+        print("—— 模型的原始回复 ——\n\(eng.lastOrganizeReply)\n——")
+        print("没有给出新建议的篇数：\(kept)")
+        for id in targets { print("\(store.meta(id)?.title.prefix(50) ?? "") → \(store.meta(id)?.suggest.map { "\($0.folder)\($0.isNew ? "（新建）" : "")：\($0.reason)" } ?? "（没有建议）")") }
+        print("改名建议：\(store.renames().map { "\($0.from) → \($0.to)" })")
+    }
+
+    @MainActor static func liveFetch(_ pid: String) async {
+        let store = Store()
+        let eng = Engine(store: store, secrets: FileSecrets())
+        guard let m = store.meta(pid) else { print("没有这篇论文"); return }
+        print("论文：\(m.title)\n链接：\(m.url)　PDF：\(m.pdfURL)")
+        let t0 = Date()
+        let run = eng.fetchText(pid)
+        await run.wait()
+        print(String(format: "状态：%@　耗时 %.0f 秒", run.status == .done ? "完成" : "失败 " + run.error, Date().timeIntervalSince(t0)))
+        for l in run.log { print("  · \(l)") }
+        print("有全文：\(store.hasText(pid))　有 PDF：\(store.hasPDF(pid))")
+    }
+
+    @MainActor static func liveFind(_ requirement: String) async {
         let store = Store()
         let eng = Engine(store: store, secrets: FileSecrets())
         var plan = FindPlan(), items: [FeedItem] = []

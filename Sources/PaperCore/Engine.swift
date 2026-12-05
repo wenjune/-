@@ -52,6 +52,10 @@ public final class Engine: ObservableObject {
     var triedTextLayer = Set<String>()
     /// 这次运行里已经让模型整理过的论文（避免导入后反复问）
     var organized = Set<String>()
+    /// 最近一次整理里没有给出新建议的论文：模型的说法
+    public internal(set) var organizeNotes: [String: String] = [:]
+    /// 最近一次 AI 整理时模型的原始回复（排查用）
+    public internal(set) var lastOrganizeReply = ""
     /// 正在让模型分类的论文（变化时界面跟着刷新）
     @Published public internal(set) var organizing = Set<String>()
     var pendingSync = Set<String>()
@@ -257,45 +261,74 @@ public final class Engine: ObservableObject {
         } catch {
             if Task.isCancelled { throw CancellationError() }
             errors.append(error.localizedDescription)
-            // 常规途径拿不到：让模型联网搜索这篇论文的全文并下载
-            if let (data, src) = await searchFullText(meta, run), let info = try? await ingest(pid, data: data, source: src) {
-                run.addLog("全文就绪：\(info.nPages) 页（来自 \(src)）")
-                return
+            // 原始链接和 arXiv 都拿不到：先试这篇论文其他开放获取的存放位置（机构知识库、作者存档），再让模型联网搜索
+            for find in [fetchFromLocations, searchFullText] {
+                if Task.isCancelled { throw CancellationError() }
+                if let (data, src) = await find(meta, run), let info = try? await ingest(pid, data: data, source: src) {
+                    run.addLog("全文就绪：\(info.nPages) 页（来自 \(URL(string: src)?.host ?? src)）")
+                    return
+                }
             }
-            throw FetchError.failed(errors.joined(separator: "；") + "；联网搜索也没有找到可以直接下载的全文")
+            throw FetchError.failed(errors.joined(separator: "；") + "；其他开放获取的位置和联网搜索也没有找到能直接下载的全文。可以在浏览器里下载 PDF，再拖到这篇论文上")
         }
     }
 
-    /// 联网搜索这篇论文的全文：搜索 → 模型从结果里挑出最可能的 PDF 链接 → 逐个下载，核对首页和标题对得上才算
+    /// 下载到的 PDF 是不是这篇论文：前两页的文字要能对上标题
+    public nonisolated static func isPaper(_ data: Data, title: String) -> Bool {
+        guard let doc = PDFDocument(data: data) else { return false }
+        return titleMatches(title, (0..<min(2, doc.pageCount)).compactMap { doc.page(at: $0)?.string }.joined(separator: "\n"))
+    }
+
+    /// 这篇论文其他开放获取的存放位置（向 OpenAlex 查），以及它自己的介绍页：逐个尝试，介绍页会从里面找 PDF 链接
+    func fetchFromLocations(_ meta: PaperMeta, _ run: LiveRun) async -> (Data, String)? {
+        run.addLog("查找其他开放获取的存放位置…")
+        var cands = await fetcher.openAlexLocations(doi: Fetcher.doi(in: meta.url) ?? Fetcher.doi(in: meta.pdfURL), title: meta.title, apiKey: secrets.key(for: "openalex"))
+        if meta.url.hasPrefix("http"), !["arxiv.org", "openreview.net", "cnki"].contains(where: { meta.url.contains($0) }), !cands.contains(where: { $0.url == meta.url }) {
+            cands.append(Fetcher.Candidate(url: meta.url, trusted: false))
+        }
+        for c in cands.filter({ $0.url != meta.pdfURL }).prefix(8) {
+            if Task.isCancelled { return nil }
+            run.addLog("尝试 \(URL(string: c.url)?.host ?? String(c.url.prefix(60)))")
+            do {
+                let r = try await fetcher.resolvePDF(c.url)
+                if (c.trusted && r.viaMeta) || Engine.isPaper(r.data, title: meta.title) { return (r.data, r.url) }
+                run.addLog("下载到的不是这篇论文，跳过")
+            } catch { run.addLog("没有拿到：\(error.localizedDescription)") }
+        }
+        return nil
+    }
+
+    /// 联网搜索这篇论文的全文：搜索 → 模型从结果里挑出最可能的链接 → 逐个下载（网页会从里面找 PDF 链接），前两页和标题对得上才算
     func searchFullText(_ meta: PaperMeta, _ run: LiveRun) async -> (Data, String)? {
         guard config.isConfigured, let web = Finder.webSearch(config, secrets: secrets), meta.title.count > 6, !meta.title.hasPrefix("http") else { return nil }
         run.addLog("联网搜索全文…")
         var hits: [FeedItem] = []
-        for q in ["\"\(meta.title.prefix(100))\" pdf", "\(meta.title.prefix(100)) arxiv OR openreview OR 全文"] {
+        for q in ["\"\(meta.title.prefix(100))\" pdf", "\(meta.title.prefix(100)) paper full text pdf download"] {
             hits += (try? await Finder.web(FindQuery(source: "web", q: q), web, question: "", session: fetcher.session)) ?? []
         }
-        guard !hits.isEmpty else { return nil }
-        let list = hits.prefix(16).map { "- \($0.title)\n  \($0.pdfURL.isEmpty ? $0.url : $0.pdfURL)\n  \($0.abstract.prefix(120))" }.joined(separator: "\n")
+        guard !hits.isEmpty else { run.addLog("联网搜索没有结果"); return nil }
+        let list = hits.prefix(20).map { "- \($0.title)\n  \($0.pdfURL.isEmpty ? $0.url : $0.pdfURL)\n  \($0.abstract.prefix(120))" }.joined(separator: "\n")
         guard let c = try? await call(run, role: "fast", messages: [LLMMessage(role: "system", text: prompts.text("_fulltext.md")),
                                                                     LLMMessage(role: "user", text: "要找的论文：\(meta.title)\n\n搜索结果：\n\(list)")]),
               let a = c.result.text.firstIndex(of: "{"), let b = c.result.text.lastIndex(of: "}"), a < b,
               let d = try? JSONSerialization.jsonObject(with: Data(c.result.text[a...b].utf8)) as? [String: Any], let urls = d["urls"] as? [String] else { return nil }
-        for u in urls.prefix(5) {
+        for u in urls.prefix(6) {
             if Task.isCancelled { return nil }
-            run.addLog("尝试下载 \(u.prefix(80))")
             var link = u
             if let g = Finder.arxivIDRx.groups(u), let ax = g[1] ?? g[2] { link = "https://arxiv.org/pdf/\(ax)" }
-            guard let data = try? await fetcher.downloadPDF(link), let doc = PDFDocument(data: data), let head = doc.page(at: 0)?.string else { continue }
-            // 首页要能对上标题，免得下到别的论文
-            if Finder.similarity(meta.title, String(head.prefix(900))) >= 0.0, Engine.titleMatches(meta.title, head) { return (data, link) }
-            run.addLog("这个链接下载到的不是这篇论文，跳过")
+            run.addLog("尝试 \(URL(string: link)?.host ?? String(link.prefix(60)))")
+            do {
+                let r = try await fetcher.resolvePDF(link)
+                if Engine.isPaper(r.data, title: meta.title) { return (r.data, r.url) }
+                run.addLog("下载到的不是这篇论文，跳过")
+            } catch { run.addLog("没有拿到：\(error.localizedDescription)") }
         }
         return nil
     }
 
     /// 标题里的词大部分都出现在首页开头
     nonisolated static func titleMatches(_ title: String, _ head: String) -> Bool {
-        let h = head.prefix(1500).lowercased()
+        let h = head.prefix(3000).lowercased()
         if title.unicodeScalars.contains(where: { $0.value >= 0x4E00 && $0.value <= 0x9FFF }) {
             let t = title.filter { !$0.isWhitespace && !$0.isPunctuation }
             return h.filter { !$0.isWhitespace }.contains(t.prefix(8).lowercased())

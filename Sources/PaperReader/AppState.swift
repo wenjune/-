@@ -669,7 +669,9 @@ final class AppState: ObservableObject {
         // 当成主动要求：每篇都重新判断，结束后说明结果
         engine.organize(ids, manual: true) { [weak self] kept in
             self?.reloadRows()
-            self?.show(kept == ids.count ? "整理完成：现在的分类都合适，没有新的建议" : "整理完成：\(ids.count - kept) 篇有新的建议，显示在论文下面")
+            guard let self else { return }
+            if ids.count == 1, kept == 1 { self.show(self.engine.organizeNotes[ids[0]] ?? "没有新的建议") }
+            else { self.show(kept == ids.count ? "整理完成：没有新的建议" : "整理完成：\(ids.count - kept) 篇有新的建议，显示在论文下面" + (kept > 0 ? "；\(kept) 篇没有新建议" : "")) }
         }
         syncBusy()
     }
@@ -683,7 +685,9 @@ final class AppState: ObservableObject {
         defer { syncBusy() }
         engine.organize(ids, manual: true) { [weak self] kept in
             self?.reloadRows()
-            self?.show(kept == ids.count ? (ids.count == 1 ? "当前类别合适，不需要调整" : "这 \(ids.count) 篇的类别都合适") : "新的建议显示在论文下面")
+            guard let self else { return }
+            if kept == ids.count { self.show(ids.count == 1 ? (self.engine.organizeNotes[ids[0]] ?? "当前类别合适，不需要调整") : "这 \(ids.count) 篇都没有新的建议") }
+            else { self.show("新的建议显示在论文下面") }
         }
     }
 

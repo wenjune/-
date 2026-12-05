@@ -89,10 +89,12 @@ struct SidebarView: View {
             if !state.fallbackLine.isEmpty {
                 HStack(alignment: .top, spacing: 5) {
                     Image(systemName: "arrow.triangle.swap").foregroundStyle(.orange)
-                    Text(state.fallbackLine).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    // 最多两行。不能用"高度随内容撑开"：系统按侧边栏最窄的宽度算窗口的最小高度，一句话会被折成几十行，
+                    // 窗口的最小高度就超过了屏幕，底部被挤到屏幕外面，而且缩不回来
+                    Text(state.fallbackLine).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                     Spacer(minLength: 0)
                     Button("Try Now") { state.engine.expireFallbacks() }.controlSize(.small).help("下一次调用先试主模型；额度还没恢复的话会再切回备用模型")
-                }.padding(.horizontal, 10).padding(.top, 6).help("主模型的额度恢复后会自动切回，不需要手动操作")
+                }.padding(.horizontal, 10).padding(.top, 6).help(state.fallbackLine + "\n主模型的额度恢复后会自动切回，不需要手动操作")
             }
             HStack(spacing: 6) {
                 Text(footer).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(state.syncLine.isEmpty ? footer : state.syncLine)
@@ -101,6 +103,8 @@ struct SidebarView: View {
                 Button { state.sheet = .storage } label: { Image(systemName: "externaldrive") }.buttonStyle(.borderless).help("存储管理")
             }.padding(.horizontal, 10).padding(.vertical, 6)
         }
+        // 系统按内容的最小宽度来算窗口的最小高度：给侧边栏一个正常的最小宽度，文字才不会按"几十像素宽"去折行、把窗口的最小高度撑得比屏幕还高
+        .frame(minWidth: 230)
     }
 
     var footer: String {

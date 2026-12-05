@@ -38,7 +38,7 @@ final class MockLLM: URLProtocol {
         return URLSession(configuration: c)
     }
 
-    override class func canInit(with request: URLRequest) -> Bool { (request.url?.host ?? "").hasSuffix("mock.test") || request.url?.host == "arxiv.org" }
+    override class func canInit(with request: URLRequest) -> Bool { (request.url?.host ?? "").hasSuffix("mock.test") || request.url?.host == "arxiv.org" || request.url?.host == "export.arxiv.org" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
 
@@ -94,6 +94,17 @@ final class MockLLM: URLProtocol {
             return data(200, method == "HEAD" ? Data() : f, "application/pdf")
         }
 
+        // arXiv 按标题检索：自测里一律当作没有同名预印本，不访问真实网络
+        if request.url?.host == "export.arxiv.org" { return data(200, Data("<feed></feed>".utf8), "application/atom+xml") }
+        // 模拟 OpenAlex 按 DOI 查一篇论文的所有存放位置：第一个直链已经失效，第二个是机构知识库的条目页
+        if path.hasPrefix("/works/") {
+            return json(200, ["id": "https://openalex.org/W77", "title": "Attention Is All You Need", "locations": [
+                ["is_oa": false, "pdf_url": NSNull(), "landing_page_url": "https://doi.org/10.9999/fulltext"],
+                ["is_oa": true, "pdf_url": "https://repo.mock.test/gone.pdf", "landing_page_url": "https://repo.mock.test/landing/9"]]])
+        }
+        if path.hasPrefix("/landing/") {
+            return data(200, Data(#"<html><head><meta content="/files/full.pdf" name="citation_pdf_url"></head><body><a href="terms.pdf">条款</a></body></html>"#.utf8), "text/html")
+        }
         if path == "/v1/tools/search" {
             let q = body["query"] as? String ?? ""
             return json(200, ["results": [

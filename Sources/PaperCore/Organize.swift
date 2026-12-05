@@ -84,7 +84,6 @@ extension Engine {
             defer { self.organizing.subtract(tids) }
             // 研究者主动要求重新推荐：以前忽略过的不再屏蔽
             if manual { targets.forEach { m in self.store.updateMeta(m.id) { $0.ignoredSuggest = nil; $0.suggest = nil } } }
-            var kept = 0
             let cols = self.store.collections()
             func names(_ m: PaperMeta) -> String { (m.collections ?? []).compactMap { id in cols.first { $0.id == id }?.name }.joined(separator: "、") }
             let folders = cols.map { c in
@@ -108,13 +107,16 @@ extension Engine {
                 let user = "已有的文件夹：\n\(folders.isEmpty ? "（还没有文件夹）" : folders)" + (proposed.isEmpty ? "" : "\n\n这一轮已经提出的新文件夹（合适就继续用，不要再造相近的）：\(proposed.joined(separator: "、"))")
                     + (self.config.focus.isEmpty ? "" : "\n\n研究者的方向：\(self.config.focus)") + (manual ? "\n\n研究者主动要求重新判断这些论文的类别：请给出最合适的文件夹，可以和现在的一样（一样时 folder 写现在的文件夹名）。" : "") + "\n\n待整理的论文：\n\n" + items
                 let c = try await self.call(run, role: "strong", messages: [LLMMessage(role: "system", text: self.prompts.text("_organize.md")), LLMMessage(role: "user", text: user)])
+                self.lastOrganizeReply = c.result.text
                 let out = Engine.parseOrganize(c.result.text)
                 for p in out.papers where batch.contains(where: { $0.id == p.id }) {
                     guard let m = self.store.meta(p.id), !p.folder.isEmpty, names(m) != p.folder, manual || m.ignoredSuggest != p.folder else {
                         if self.store.meta(p.id)?.suggest != nil, !onlyNew { self.store.updateMeta(p.id) { $0.suggest = nil } }
-                        kept += 1
+                        // 没给新建议的，记下模型的说法，界面上能告诉研究者为什么
+                        self.organizeNotes[p.id] = p.folder.isEmpty ? "没有给出文件夹：\(p.reason)" : "当前类别「\(p.folder)」合适：\(p.reason)"
                         continue
                     }
+                    self.organizeNotes[p.id] = nil
                     let exists = cols.contains { $0.name == p.folder }
                     if !exists, !proposed.contains(p.folder) { proposed.append(p.folder) }
                     self.store.updateMeta(p.id) { $0.suggest = FolderSuggestion(folder: p.folder, isNew: !exists, reason: p.reason) }
@@ -128,7 +130,10 @@ extension Engine {
             }
             self.store.setRenames(renames)
             self.onPaperChanged?(targets[0].id)
-            onKept?(kept)
+            // 模型的回复里漏掉的论文也算没有建议
+            let missed = targets.filter { self.store.meta($0.id)?.suggest == nil && self.organizeNotes[$0.id] == nil }
+            missed.forEach { self.organizeNotes[$0.id] = "模型没有给出这篇的结果，可以再试一次" }
+            onKept?(targets.filter { self.store.meta($0.id)?.suggest == nil }.count)
         }
     }
 

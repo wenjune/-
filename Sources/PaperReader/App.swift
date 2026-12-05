@@ -8,6 +8,13 @@ struct PaperReaderApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var state = AppState(secrets: ProcessInfo.processInfo.environment["PAPER_NO_KEYCHAIN"] == nil ? FileSecrets() : MemorySecrets())
 
+    init() {
+        // 自检用的是和正式 App 同一份偏好设置：在窗口创建之前记下窗口位置，退出时原样写回，不改动研究者自己的窗口大小和位置
+        if ProcessInfo.processInfo.environment["PAPER_SNAPSHOT"] != nil {
+            SelfTest.savedFrames = UserDefaults.standard.dictionaryRepresentation().filter { $0.key.hasPrefix("NSWindow Frame") || $0.key.hasPrefix("NSSplitView") }
+        }
+    }
+
     var body: some Scene {
         Window("论文带读助手", id: "main") {
             RootView().environmentObject(state)
@@ -50,8 +57,83 @@ struct PaperReaderApp: App {
     }
 }
 
+enum SelfTest {
+    nonisolated(unsafe) static var savedFrames: [String: Any] = [:]
+    static func restoreFrames() {
+        for (k, v) in savedFrames { UserDefaults.standard.set(v, forKey: k) }
+        UserDefaults.standard.synchronize()
+    }
+}
+
+/// 主窗口不应该比所在屏幕的可用区域还大（系统全屏除外）。
+/// 换显示器或分辨率、退出全屏、系统的窗口吸附都可能让窗口留在比屏幕高的尺寸上：底部的输入框和状态栏跑到屏幕外面，而且拖不回来。
+/// 发现这种情况就把窗口收回到屏幕里，并在本机记一行日志方便排查。
+@MainActor final class WindowGuard {
+    static let shared = WindowGuard()
+    private var transitioning = Set<Int>()
+    private var fitting = false
+    private var lastLog = ""
+
+    func install() {
+        let nc = NotificationCenter.default
+        func on(_ n: Notification.Name, _ f: @escaping @MainActor (NSWindow) -> Void) {
+            nc.addObserver(forName: n, object: nil, queue: .main) { note in
+                guard let w = note.object as? NSWindow else { return }
+                Task { @MainActor in f(w) }
+            }
+        }
+        on(NSWindow.willEnterFullScreenNotification) { self.transitioning.insert($0.windowNumber) }
+        on(NSWindow.didEnterFullScreenNotification) { self.transitioning.remove($0.windowNumber) }
+        on(NSWindow.willExitFullScreenNotification) { self.transitioning.insert($0.windowNumber) }
+        on(NSWindow.didExitFullScreenNotification) { self.transitioning.remove($0.windowNumber); self.schedule($0) }
+        for n in [NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification, NSWindow.didChangeScreenNotification, NSWindow.didBecomeMainNotification, NSWindow.didMoveNotification] {
+            on(n) { self.schedule($0) }
+        }
+        nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in NSApp.windows.forEach { self.schedule($0) } }
+        }
+    }
+
+    private func schedule(_ w: NSWindow) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self, weak w] in if let w { self?.fit(w) } }
+    }
+
+    func fit(_ w: NSWindow) {
+        guard !fitting, w.isVisible, !(w is NSPanel), w.styleMask.contains(.titled), w.styleMask.contains(.resizable), !w.styleMask.contains(.fullScreen),
+              !transitioning.contains(w.windowNumber), !w.inLiveResize, NSEvent.pressedMouseButtons == 0, let vis = (w.screen ?? NSScreen.main)?.visibleFrame else { return }
+        var f = w.frame
+        guard f.height > vis.height + 1 || f.width > vis.width + 1 else { return }
+        // 界面要求的最小尺寸本身就比屏幕大时收不回来（这是界面布局的问题）：只记一次日志，不反复尝试
+        let minTooBig = w.contentMinSize.height > vis.height || w.contentMinSize.width > vis.width
+        let line = "窗口比屏幕大：frame=\(f) 屏幕可用区域=\(vis) 最小内容尺寸=\(w.contentMinSize)" + (minTooBig ? "（界面要求的最小尺寸超过了屏幕）" : "，已收回到屏幕内")
+        if line != lastLog { lastLog = line; Self.log(line) }
+        guard !minTooBig else { return }
+        f.size.width = min(f.width, vis.width)
+        f.size.height = min(f.height, vis.height)
+        f.origin.x = min(max(f.minX, vis.minX), vis.maxX - f.width)
+        f.origin.y = min(max(f.minY, vis.minY), vis.maxY - f.height)
+        fitting = true
+        w.setFrame(f, display: true, animate: false)
+        fitting = false
+    }
+
+    /// 本机的小日志（最多保留 200 行），只记窗口异常，方便以后排查
+    static func log(_ line: String) {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("com.wenjune.paperreader")
+        let url = dir.appendingPathComponent("window.log")
+        var lines = ((try? String(contentsOf: url, encoding: .utf8)) ?? "").split(separator: "\n").suffix(199).map(String.init)
+        lines.append(ISO8601DateFormatter().string(from: Date()) + " " + line)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var state: AppState?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Task { @MainActor in WindowGuard.shared.install() }
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
@@ -74,6 +156,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if env["PAPER_SHEET"] == "discover" { state?.sheet = .discover }
+        // 自检：模拟"主模型额度用尽、暂用备用模型"时侧边栏底部的提示
+        if env["PAPER_TEST_FALLBACK"] != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak state] in state?.fallbackLine = "MiniMax-M4 额度用尽，暂用 deepseek-flash，12 月 12 日 02:27 后自动切回" } }
         // 自检：启动后相当于点一次"AI 整理"
         if env["PAPER_TEST_ACTION"] == "organize" { DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak state] in state?.organize() } }
         if env["PAPER_SHOW_SETTINGS"] != nil {
@@ -87,6 +171,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if let dir = env["PAPER_SNAPSHOT"] {
+            NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in SelfTest.restoreFrames() }
+            // PAPER_TEST_OVERSIZE：把窗口设成比屏幕高（底部在屏幕外），看能不能自动收回来
+            if env["PAPER_TEST_OVERSIZE"] != nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                    guard let w = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil && $0.styleMask.contains(.titled) }), let vis = w.screen?.visibleFrame else { return }
+                    w.setFrame(NSRect(x: vis.minX, y: vis.minY - 109, width: vis.width, height: vis.height + 109), display: true)
+                    FileHandle.standardError.write(Data("OVERSIZE set=\(w.frame)\n".utf8))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { FileHandle.standardError.write(Data("OVERSIZE after=\(w.frame) visible=\(vis)\n".utf8)) }
+                }
+            }
+            // PAPER_TEST_LAYOUT：打印窗口大小、最小内容尺寸和每一栏想要的高度，查窗口为什么会比屏幕高
+            if env["PAPER_TEST_LAYOUT"] != nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + (Double(env["PAPER_SNAPSHOT_DELAY"] ?? "") ?? 2.5) - 0.3) {
+                    guard let w = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }) else { return }
+                    var out = "FULLSCREEN=\(w.styleMask.contains(.fullScreen)) contentLayoutRect=\(w.contentLayoutRect) screen=\(w.screen?.frame ?? .zero) contentView=\(w.contentView?.frame ?? .zero)\n"
+                    out += "WINDOW frame=\(w.frame) contentMin=\(w.contentMinSize) min=\(w.minSize) screenVisible=\(w.screen?.visibleFrame ?? .zero)\n"
+                    func walk(_ v: NSView, _ depth: Int) {
+                        let name = String(describing: type(of: v))
+                        if depth <= 7, name.contains("Hosting") || name.contains("Split") || depth <= 1 {
+                            out += String(repeating: "  ", count: depth) + "\(name.prefix(60)) frame=\(v.frame.size) fitting=\(v.fittingSize)\n"
+                        }
+                        v.subviews.forEach { walk($0, depth + 1) }
+                    }
+                    if let c = w.contentView { walk(c, 0) }
+                    FileHandle.standardError.write(Data(out.utf8))
+                }
+            }
+            // PAPER_TEST_ZOOM：相当于双击标题栏或点"缩放"
+            if env["PAPER_TEST_ZOOM"] != nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    guard let w = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }) else { return }
+                    w.setFrame(NSRect(x: 200, y: 150, width: 1300, height: 800), display: true)
+                    FileHandle.standardError.write(Data("ZOOM before=\(w.frame) contentMax=\(w.contentMaxSize) isZoomed=\(w.isZoomed)\n".utf8))
+                    w.zoom(nil)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { FileHandle.standardError.write(Data("ZOOM after=\(w.frame) isZoomed=\(w.isZoomed)\n".utf8)) }
+                }
+            }
+            // PAPER_TEST_FULLSCREEN：进入系统全屏后再检查
+            if env["PAPER_TEST_FULLSCREEN"] != nil {
+                func mainWin() -> NSWindow? { NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil && $0.styleMask.contains(.titled) }) }
+                func note(_ tag: String) { if let w = mainWin() { FileHandle.standardError.write(Data("FS \(tag) frame=\(w.frame) fullscreen=\(w.styleMask.contains(.fullScreen)) screen=\(w.screen?.frame ?? .zero) contentMin=\(w.contentMinSize)\n".utf8)) } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if env["PAPER_TEST_SCREEN0"] != nil, let s = NSScreen.screens.first { mainWin()?.setFrame(s.visibleFrame, display: true) } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { NSApp.activate(ignoringOtherApps: true); note("before"); mainWin()?.toggleFullScreen(nil) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { note("in") }
+                if env["PAPER_TEST_FULLSCREEN"] == "exit" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { mainWin()?.toggleFullScreen(nil) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 7.0) { note("after-exit") }
+                }
+            }
             // 界面自检：PAPER_WINDOW_SIZE=宽x高 把主窗口调到指定大小，检查小窗口下有没有挤出、截断
             if let sz = env["PAPER_WINDOW_SIZE"]?.split(separator: "x").compactMap({ Double($0) }), sz.count == 2 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -115,7 +248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let hl = pv.highlightedSelections?.first?.string ?? ""
                     try? "pdf_pages=\(doc.pageCount) current_page=\(page) highlight=\(hl.prefix(60))\n".write(to: URL(fileURLWithPath: dir).appendingPathComponent("pdf.txt"), atomically: true, encoding: .utf8)
                 }
-                if self.state?.sheet != nil { exit(0) }   // 开着弹窗时正常退出会被拦住
+                if self.state?.sheet != nil { SelfTest.restoreFrames(); exit(0) }   // 开着弹窗时正常退出会被拦住
                 NSApp.terminate(nil)
             }
         }

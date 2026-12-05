@@ -31,6 +31,132 @@ public struct Fetcher: Sendable {
         return data
     }
 
+    /// 从一段文字里取出 DOI
+    public static func doi(in s: String) -> String? {
+        guard let r = s.range(of: #"10\.\d{4,9}/[^\s?#"<>]+"#, options: .regularExpression) else { return nil }
+        return String(s[r]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;)"))
+    }
+
+    /// 从网页里找可能是全文 PDF 的链接：先看学术网站通用的 citation_pdf_url 标记（可信），再看指向 PDF 的普通链接
+    public static func pdfLinks(html: String, base: URL) -> [(url: String, cited: Bool)] {
+        var out: [(String, Bool)] = []
+        func add(_ raw: String, _ cited: Bool) {
+            let t = raw.replacingOccurrences(of: "&amp;", with: "&").trimmingCharacters(in: .whitespaces)
+            guard !t.isEmpty, let u = URL(string: t, relativeTo: base)?.absoluteURL, ["http", "https"].contains(u.scheme ?? ""), !out.contains(where: { $0.0 == u.absoluteString }) else { return }
+            out.append((u.absoluteString, cited))
+        }
+        for rx in [#"<meta[^>]+name=["']citation_pdf_url["'][^>]+content=["']([^"']+)["']"#, #"<meta[^>]+content=["']([^"']+)["'][^>]+name=["']citation_pdf_url["']"#] {
+            for m in Rx(rx, [.caseInsensitive]).all(html) { if let r = Range(m.range(at: 1), in: html) { add(String(html[r]), true) } }
+        }
+        let skip = ["policy", "terms", "guide", "help", "license", "licence", "coversheet", "privacy", "cv.pdf", "resume", "slides", "poster", "supp"]
+        for m in Rx(#"href=["']([^"'#]+)["']"#, [.caseInsensitive]).all(html) {
+            guard let r = Range(m.range(at: 1), in: html) else { continue }
+            let h = String(html[r]), low = h.lowercased()
+            let looksPDF = low.range(of: #"\.pdf($|\?)"#, options: .regularExpression) != nil || low.contains("/bitstream") || low.hasSuffix("/document") || low.contains("/retrieve/") || low.hasSuffix("/content")
+            if looksPDF, !skip.contains(where: { low.contains($0) }) { add(h, false) }
+            if out.count >= 6 { break }
+        }
+        return out
+    }
+
+    func get(_ url: String, referer: String?) async throws -> (Data, HTTPURLResponse) {
+        guard let u = URL(string: url) ?? url.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed).flatMap(URL.init(string:)) else { throw FetchError.failed("链接无效") }
+        var req = URLRequest(url: u)
+        req.timeoutInterval = 40
+        req.setValue("application/pdf,text/html;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        if let referer { req.setValue(referer, forHTTPHeaderField: "Referer") }
+        do {
+            let (d, r) = try await session.data(for: req)
+            guard let h = r as? HTTPURLResponse else { throw FetchError.failed("没有响应") }
+            return (d, h)
+        } catch let e as FetchError { throw e } catch { throw FetchError.failed(error.localizedDescription) }
+    }
+
+    /// 下载一个链接：是 PDF 就返回；是网页（论文的介绍页、机构知识库的条目页）就从里面找 PDF 链接再下载。
+    /// viaMeta 表示 PDF 是直接给的，或者来自网页的 citation_pdf_url 标记（可以认为就是这篇论文）
+    public func resolvePDF(_ url: String, referer: String? = nil, depth: Int = 0) async throws -> (data: Data, url: String, viaMeta: Bool) {
+        var (data, resp) = try await get(url, referer: referer)
+        if [401, 403].contains(resp.statusCode), referer == nil, let u = URL(string: url), let host = u.host {
+            // 有的站点要求带来源页
+            (data, resp) = try await get(url, referer: "\(u.scheme ?? "https")://\(host)/")
+        }
+        guard (200..<300).contains(resp.statusCode) else {
+            throw FetchError.failed("HTTP \(resp.statusCode)" + ([401, 403].contains(resp.statusCode) ? "（需要登录，或者站点拦截了自动下载）" : ""))
+        }
+        if data.prefix(1024).range(of: Data("%PDF".utf8)) != nil { return (data, resp.url?.absoluteString ?? url, true) }
+        guard depth < 1, data.count < 3_000_000, let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1), html.contains("<") else {
+            throw FetchError.failed("返回的不是 PDF（可能需要登录或人机验证）")
+        }
+        let base = resp.url ?? URL(string: url)!
+        var last = "网页里没有找到可以下载的 PDF"
+        var links = Fetcher.pdfLinks(html: html, base: base)
+        if !links.contains(where: { $0.cited }) { links = (await dspaceFiles(base)).map { ($0, true) } + links }
+        for l in links.prefix(4) {
+            do {
+                let r = try await resolvePDF(l.url, referer: base.absoluteString, depth: depth + 1)
+                return (r.data, r.url, l.cited)
+            } catch { last = error.localizedDescription }
+        }
+        throw FetchError.failed(last)
+    }
+
+    /// 很多机构知识库用 DSpace（7 以上），条目页是脚本渲染的，网页源码里没有文件链接：改用它的接口查这个条目下的 PDF
+    func dspaceFiles(_ page: URL) async -> [String] {
+        guard let host = page.host else { return [] }
+        let origin = "\(page.scheme ?? "https")://\(host)", path = page.path
+        var item: String?
+        if let h = Rx(#"/handle/([^/]+/[^/?#]+)"#).groups(path)?[1] { item = origin + "/server/api/pid/find?id=" + h }
+        else if let u = Rx(#"/(?:items|entities/[^/]+)/([0-9a-fA-F-]{36})"#).groups(path)?[1] { item = origin + "/server/api/core/items/" + u }
+        func json(_ u: String) async -> [String: Any]? {
+            guard let (d, r) = try? await get(u, referer: nil), r.statusCode == 200 else { return nil }
+            return try? JSONSerialization.jsonObject(with: d) as? [String: Any]
+        }
+        guard let item, let obj = await json(item), let uuid = obj["uuid"] as? String,
+              let bundles = (await json(origin + "/server/api/core/items/\(uuid)/bundles")?["_embedded"] as? [String: Any])?["bundles"] as? [[String: Any]],
+              let orig = bundles.first(where: { $0["name"] as? String == "ORIGINAL" }),
+              let bl = ((orig["_links"] as? [String: Any])?["bitstreams"] as? [String: Any])?["href"] as? String,
+              let bits = (await json(bl)?["_embedded"] as? [String: Any])?["bitstreams"] as? [[String: Any]] else { return [] }
+        return bits.filter { ($0["name"] as? String ?? "").lowercased().hasSuffix(".pdf") }
+            .compactMap { (($0["_links"] as? [String: Any])?["content"] as? [String: Any])?["href"] as? String }
+    }
+
+    public struct Candidate: Sendable, Equatable {
+        public var url: String
+        /// 是按 DOI 对上的那篇论文的开放获取副本
+        public var trusted: Bool
+    }
+
+    /// 向 OpenAlex 查这篇论文的所有存放位置（出版社、机构知识库、预印本站点）：先是开放获取的 PDF 直链，再是开放获取的条目页，最后是其他条目页
+    public func openAlexLocations(doi: String?, title: String, apiKey: String) async -> [Candidate] {
+        var work: [String: Any]?
+        func load(_ path: String, _ items: [URLQueryItem]) async -> [String: Any]? {
+            guard var c = URLComponents(string: Finder.openAlexBase + path) else { return nil }
+            c.queryItems = items + (apiKey.isEmpty ? [] : [URLQueryItem(name: "api_key", value: apiKey)])
+            guard let u = c.url, let (d, r) = try? await session.data(from: u), (r as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            return try? JSONSerialization.jsonObject(with: d) as? [String: Any]
+        }
+        if let doi { work = await load("/works/https://doi.org/\(doi)", [URLQueryItem(name: "select", value: "id,title,locations")]) }
+        var byDOI = work != nil
+        if work == nil, title.count > 8, !title.hasPrefix("http") {
+            let res = await load("/works", [URLQueryItem(name: "search", value: title), URLQueryItem(name: "per-page", value: "5"), URLQueryItem(name: "select", value: "id,title,locations")])
+            let want = Fetcher.norm(title)
+            work = (res?["results"] as? [[String: Any]] ?? []).first { Fetcher.similarity(Fetcher.norm($0["title"] as? String ?? ""), want) >= 0.9 }
+            byDOI = false
+        }
+        let locs = work?["locations"] as? [[String: Any]] ?? []
+        var out: [Candidate] = []
+        func add(_ u: String?, _ trusted: Bool) {
+            guard let u, u.hasPrefix("http"), !out.contains(where: { $0.url == u }), !u.contains("citeseerx"), !u.contains("ci.nii.ac.jp") else { return }
+            out.append(Candidate(url: u, trusted: trusted))
+        }
+        let oa = locs.filter { $0["is_oa"] as? Bool == true }, closed = locs.filter { $0["is_oa"] as? Bool != true }
+        oa.forEach { add($0["pdf_url"] as? String, true) }
+        oa.forEach { add($0["landing_page_url"] as? String, true) }
+        closed.forEach { l in if let u = l["landing_page_url"] as? String, !u.contains("doi.org/") { add(u, false) } }
+        _ = byDOI
+        return out
+    }
+
     static func norm(_ s: String) -> String {
         Rx(#"[^a-z0-9]+"#).replace(s.lowercased(), " ").trimmingCharacters(in: .whitespaces)
     }
@@ -88,7 +214,7 @@ public struct Fetcher: Sendable {
         var tried: [String] = []
         if !meta.pdfURL.isEmpty {
             log("下载 \(meta.pdfURL)")
-            do { return (try await downloadPDF(meta.pdfURL), meta.pdfURL) } catch {
+            do { let r = try await resolvePDF(meta.pdfURL); return (r.data, r.url) } catch {
                 tried.append("原始链接：\(error.localizedDescription)")
                 log("失败：\(error.localizedDescription)")
             }
