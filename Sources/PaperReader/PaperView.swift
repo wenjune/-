@@ -18,8 +18,8 @@ struct PaperView: View {
                     ChatDock(total: geo.size.height)
                 }
             }
-            .frame(minWidth: 420)
-            if state.showPDF { PDFPane().frame(minWidth: 340, idealWidth: 560) }
+            .frame(minWidth: 380)
+            if state.showPDF { PDFPane().frame(minWidth: 360, idealWidth: 560) }
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             _ = providers.first?.loadObject(ofClass: URL.self) { url, _ in
@@ -43,7 +43,8 @@ struct Chip: View {
     var text: String
     var color: Color = .secondary
     var body: some View {
-        Text(text).font(.caption).padding(.horizontal, 7).padding(.vertical, 2)
+        // 不换行：窄窗口下整颗标签换到下一行，而不是被压成一列一个字
+        Text(text).font(.caption).lineLimit(1).fixedSize().padding(.horizontal, 7).padding(.vertical, 2)
             .background(color.opacity(0.13), in: Capsule()).foregroundStyle(color)
     }
 }
@@ -61,7 +62,7 @@ struct HeaderView: View {
                     Button { state.toggleStar(pid) } label: { Image(systemName: d.meta.starred == true ? "star.fill" : "star") }
                         .buttonStyle(.borderless).foregroundStyle(d.meta.starred == true ? .yellow : .secondary).help("星标")
                 }
-                HStack(spacing: 6) {
+                FlowLayout(spacing: 6) {
                     if d.hasText {
                         Chip(text: "全文 \(d.nPages) 页", color: .green)
                         if d.isPDF, d.pdfState != "local" { Chip(text: d.pdfState == "archived" ? "PDF 在云端" : d.pdfState == "released" ? "PDF 已释放" : "无 PDF", color: .blue) }
@@ -73,7 +74,6 @@ struct HeaderView: View {
                     Button { state.openTags([pid]) } label: { Image(systemName: "tag").font(.caption) }.buttonStyle(.borderless).help("打标签（⌘T）")
                     if d.usage.input + d.usage.output > 0 { Chip(text: "\(kilo(d.usage.input)) / \(kilo(d.usage.output)) tok").help("已用 token（输入 / 输出）") }
                     if !d.meta.url.isEmpty, let u = URL(string: d.meta.url) { Link("原始链接", destination: u).font(.caption) }
-                    Spacer()
                 }
                 if d.hasText { PersonaLine(pid: pid, persona: d.persona) }
                 if let run = state.engine.activeRun(pid, "pipeline") { PipelineLine(run: run) }
@@ -267,7 +267,7 @@ struct ModuleTab: View {
                 Text(metaLine(r)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 if let st = state.pages?.stats(CiteParser.extract(r.text).cites), st.total > 0 {
                     Text("引文 \(st.total)：核对到 \(st.exact)" + (st.approx > 0 ? "，相近 \(st.approx)" : "") + (st.missing > 0 ? "，未找到 \(st.missing)" : ""))
-                        .font(.caption).foregroundStyle(st.missing > 0 ? .orange : .secondary)
+                        .font(.caption).foregroundStyle(st.missing > 0 ? .orange : .secondary).lineLimit(1).layoutPriority(1)
                         .help("绿色标签：原文中核对到了这句话。橙色：有相近的句子。红色：没有找到，可能是模型编造或改写的。点击标签跳到原文。")
                 }
                 if stale { Text("前置模块已更新，建议重新生成").font(.caption).foregroundStyle(.orange) }

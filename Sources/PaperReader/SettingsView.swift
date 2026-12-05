@@ -279,11 +279,12 @@ struct ReadingSettings: View {
 
 struct PromptSettings: View {
     @EnvironmentObject var state: AppState
-    @State private var sel = "m:brief"
+    // 界面自检时可以用环境变量指定选中哪一项、是否展开修改区
+    @State private var sel = ProcessInfo.processInfo.environment["PAPER_PROMPT_SEL"] ?? "m:brief"
     /// 每一项正在编辑、还没保存的内容（切换到别的项不会丢）
     @State private var drafts: [String: String] = [:]
     @State private var addDrafts: [String: String] = [:]
-    @State private var showEdit = false
+    @State private var showEdit = ProcessInfo.processInfo.environment["PAPER_PROMPT_EXPAND"] != nil
     @State private var version = 0
 
     var pl: PromptLibrary { state.engine.prompts }
@@ -336,6 +337,9 @@ struct PromptSettings: View {
                 promptBox(pl.raw(f))
             }
         } else if let it = items.first(where: { $0.id == sel }) {
+            // 内容放在可以滚动的区域里，操作按钮固定在底部：窗口再小也不会被挤出去
+            VStack(spacing: 0) {
+            ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(it.name).font(.headline)
@@ -347,7 +351,7 @@ struct PromptSettings: View {
                     Text("补充要求").font(.callout.weight(.semibold))
                     Text("写下你额外的要求，会接在提示词后面一起发给模型，App 更新后照样生效。例如：「术语给出中英文对照」「多举传播学的例子」「方法部分重点讲可复现的细节」。")
                         .font(.caption).foregroundStyle(.secondary)
-                    TextEditor(text: addition(it.id)).font(.system(size: 13)).frame(minHeight: 70, maxHeight: 130)
+                    TextEditor(text: addition(it.id)).font(.system(size: 13)).frame(height: 72)
                         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(addDrafts[it.id] == nil ? 0.15 : 0.6)))
                 }
                 if it.id != "all" {
@@ -358,22 +362,15 @@ struct PromptSettings: View {
                         }
                     }
                     DisclosureGroup(isExpanded: $showEdit) {
-                        VSplitView {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("默认提示词（只读，没改过时会随 App 更新自动用最新版）").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                                promptBox(pl.defaultText(it.id))
-                            }.frame(minHeight: 100).padding(.bottom, 4)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("当前提示词（直接修改）").font(.caption.weight(.semibold))
-                                TextEditor(text: current(it.id)).font(.system(size: 12, design: .monospaced))
-                                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(drafts[it.id] == nil ? 0.15 : 0.6)))
-                            }.frame(minHeight: 140).padding(.top, 4)
-                        }.frame(minHeight: 280)
-                        HStack {
-                            Button("恢复默认…") { confirmReset(it) }.disabled(!pl.isEdited(it.id) && drafts[it.id] == nil)
-                            Spacer()
-                            if it.id.hasPrefix("m:") { Text("每个 ## 标题是一节，会单独撰写和复核").font(.caption2).foregroundStyle(.tertiary) }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("默认提示词（只读，没改过时会随 App 更新自动用最新版）").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            promptBox(pl.defaultText(it.id)).frame(height: 120)
+                            Text("当前提示词（直接修改）").font(.caption.weight(.semibold)).padding(.top, 4)
+                            TextEditor(text: current(it.id)).font(.system(size: 12, design: .monospaced))
+                                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(drafts[it.id] == nil ? 0.15 : 0.6)))
+                                .frame(height: 240)
                         }
+                        if it.id.hasPrefix("m:") { Text("每个 ## 标题是一节，会单独撰写和复核").font(.caption2).foregroundStyle(.tertiary) }
                     } label: {
                         HStack {
                             Text("修改提示词本身").font(.callout.weight(.semibold))
@@ -381,8 +378,11 @@ struct PromptSettings: View {
                         }
                     }
                 }
-                Spacer(minLength: 0)
+            }.padding(.trailing, 6)
+            }
+                Divider().padding(.vertical, 6)
                 HStack {
+                    if it.id != "all" { Button("恢复默认…") { confirmReset(it) }.disabled(!pl.isEdited(it.id) && drafts[it.id] == nil).help("只恢复这一项的提示词本身，补充要求保留") }
                     if dirty(it.id) { Button("撤销未保存的修改") { drafts[it.id] = nil; addDrafts[it.id] = nil } }
                     Spacer()
                     Button("保存") { save(it.id) }.disabled(!dirty(it.id)).keyboardShortcut("s")

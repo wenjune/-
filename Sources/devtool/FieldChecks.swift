@@ -16,7 +16,7 @@ extension Checks {
         let mods = pl.modules()
         check("一套提示词，5 个模块，不再分学科", mods.map(\.id) == ["brief", "core", "method", "review", "realreview"] && mods.first { $0.id == "method" }?.title == "方法与论证" && mods.first { $0.id == "core" }?.title == "核心思想"
               && !fm.fileExists(atPath: Resources.prompts.appendingPathComponent("cs").path) && !fm.fileExists(atPath: Resources.prompts.appendingPathComponent("comm").path), "\(mods.map(\.title))")
-        check("总原则不再写死身份，只留通用规则", pl.text("_system.md").contains("全面视角") && pl.text("_system.md").contains("〈身份〉") && !pl.text("_system.md").contains("你是一位资深") && !pl.text("_persona.md").isEmpty)
+        check("总原则不再写死身份，只留通用规则", pl.text("_system.md").contains("证据优先") && pl.text("_system.md").contains("〈身份〉") && !pl.text("_system.md").contains("你是一位资深") && !pl.text("_persona.md").isEmpty)
         do {
             let cs = Store(root: dir.appendingPathComponent("custom"))
             let ce = Engine(store: cs, secrets: MemorySecrets())
@@ -85,7 +85,7 @@ extension Checks {
             check("身份设定存在论文文件夹里", eng.persona(m.id).hasPrefix("**身份**：你是序列建模方向的审稿人") && fm.fileExists(atPath: store.paperDir(m.id).appendingPathComponent("persona.md").path), eng.persona(m.id))
             let req = MockLLM.seen.first { MockLLM.userText($0).contains("<任务：方法与论证>") }
             let sys = sysOf(req)
-            check("之后的调用以这份身份开头，再接通用规则和读者", sys.hasPrefix("<身份>\n**身份**：你是序列建模方向的审稿人") && sys.contains("- 消融是否覆盖每个核心设计") && sys.contains("全面视角") && sys.contains("<读者>") && sys.contains("这次读这篇论文的目的：快速阅读") && !sys.contains("学科："), String(sys.prefix(120)))
+            check("之后的调用以这份身份开头，再接通用规则和读者", sys.hasPrefix("<身份>\n**身份**：你是序列建模方向的审稿人") && sys.contains("- 消融是否覆盖每个核心设计") && sys.contains("证据优先") && sys.contains("<读者>") && sys.contains("这次读这篇论文的目的：快速阅读") && !sys.contains("学科："), String(sys.prefix(120)))
             store.updateMeta(m.id) { $0.purpose = "use" }
             cfg.focus = "平台治理与数字劳动"
             eng.config = cfg
@@ -324,7 +324,7 @@ extension Checks {
 
         let tq = Engine(store: Store(root: dir.appendingPathComponent("tp")), secrets: MemorySecrets())
         let bm = tq.modules().first { $0.id == "brief" }!
-        check("阅读目的决定详略：快速阅读概括、学习偏讲解、评审偏批判，复核照常", tq.taskPrompt(bm, title: "T", purpose: "triage").contains("表达概括") && tq.taskPrompt(bm, title: "T", purpose: "learn").contains("偏讲解") && tq.taskPrompt(bm, title: "T", purpose: "review").contains("偏批判"))
+        check("阅读目的决定详略：快速阅读概括、学习偏讲解、评审偏批判，复核照常", tq.taskPrompt(bm, title: "T", purpose: "triage").contains("写法：凝练") && tq.taskPrompt(bm, title: "T", purpose: "learn").contains("讲解式") && tq.taskPrompt(bm, title: "T", purpose: "review").contains("批判式"))
 
         section("API Key 存在本机配置文件")
         do {

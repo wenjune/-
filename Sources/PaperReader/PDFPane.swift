@@ -351,20 +351,32 @@ struct PDFPane: View {
     @State private var tool: String?
     @State private var editing: String?
 
+    var findField: some View {
+        HStack(spacing: 6) {
+            TextField("在原文中查找", text: $find).textFieldStyle(.roundedBorder).frame(minWidth: 90, maxWidth: 150).onSubmit { findToken += 1 }
+            if found >= 0, !find.isEmpty { Text(found == 0 ? "没有找到" : "\(found) 处").font(.caption).foregroundStyle(.secondary).fixedSize() }
+        }
+    }
+
+    var toolButtons: some View {
+        HStack(spacing: 6) {
+            Toggle(isOn: $showNotes) { Label("\(state.detail?.notesList.count ?? 0)", systemImage: "list.bullet.rectangle") }
+                .toggleStyle(.button).help("批注列表：写批注内容、让 AI 总结、存入笔记")
+            Toggle(isOn: $state.regionMode) { Image(systemName: "rectangle.dashed") }.toggleStyle(.button)
+                .help("框选提问：在页面上拖出一块区域（图、表、公式），让模型讲解")
+            Button { state.showPDF = false } label: { Image(systemName: "sidebar.right") }.help("收起原文")
+        }.fixedSize()
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                TextField("在原文中查找", text: $find)
-                    .textFieldStyle(.roundedBorder).frame(maxWidth: 150)
-                    .onSubmit { findToken += 1 }
-                if found >= 0, !find.isEmpty { Text(found == 0 ? "没有找到" : "\(found) 处").font(.caption).foregroundStyle(.secondary) }
-                Spacer()
-                AnnotTools(tool: $tool)
-                Toggle(isOn: $showNotes) { Label("\(state.detail?.notesList.count ?? 0)", systemImage: "list.bullet.rectangle") }
-                    .toggleStyle(.button).help("选中文字后右键可以高亮、下划线、删除线和写批注；这里列出所有批注，可以写内容、让 AI 总结")
-                Toggle(isOn: $state.regionMode) { Label("框选提问", systemImage: "rectangle.dashed") }
-                    .toggleStyle(.button).help("在页面上拖出一块区域（图、表、公式），让模型讲解")
-                Button { state.showPDF = false } label: { Image(systemName: "sidebar.right") }.help("收起原文")
+            // 原文栏宽时一行放下；窄时批注工具换到第二行，什么都不会被挤出去
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { findField; Spacer(minLength: 4); AnnotTools(tool: $tool); toolButtons }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) { findField; Spacer(minLength: 4); toolButtons }
+                    AnnotTools(tool: $tool)
+                }
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             Divider()

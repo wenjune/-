@@ -85,6 +85,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if let dir = env["PAPER_SNAPSHOT"] {
+            // 界面自检：PAPER_WINDOW_SIZE=宽x高 把主窗口调到指定大小，检查小窗口下有没有挤出、截断
+            if let sz = env["PAPER_WINDOW_SIZE"]?.split(separator: "x").compactMap({ Double($0) }), sz.count == 2 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    if let w = NSApp.windows.first(where: { $0.isVisible }) { w.setContentSize(NSSize(width: sz[0], height: sz[1])) }
+                }
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + (Double(env["PAPER_SNAPSHOT_DELAY"] ?? "") ?? 2.5)) {
                 for (i, w) in NSApp.windows.enumerated() where w.isVisible {
                     guard let v = w.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { continue }
