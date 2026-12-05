@@ -151,7 +151,8 @@ public final class Engine: ObservableObject {
     /// 辅助提示词：可以修改的用当前提示词，系统流程提示词始终用自带的
     public func promptText(_ name: String) -> String {
         guard PromptCustom.toolFiles.contains(where: { $0.file == name }) else { return prompts.text(name) }
-        return prompts.custom().edits[name]?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? prompts.text(name)
+        let c = prompts.custom()
+        return (c.edits[name]?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? prompts.text(name)) + PromptCustom.block([c.adds[name] ?? ""])
     }
     /// 正在生成身份设定的论文（见 Persona.swift）
     var personaTasks: [String: Task<Void, Never>] = [:]
@@ -414,8 +415,10 @@ public final class Engine: ObservableObject {
         let b = (body ?? m.body).replacingOccurrences(of: "{{focus}}", with: config.focus)
             .replacingOccurrences(of: "{{purpose}}", with: Purpose.get(purpose ?? config.purpose).ask).replacingOccurrences(of: "{{title}}", with: title)
         let pp = Purpose.get(purpose ?? config.purpose)
-        let style = pp.isCustom ? pp.style : (prompts.custom().edits["p:" + pp.id]?.text ?? pp.style)
+        let c = prompts.custom()
+        let style = pp.isCustom ? pp.style : (c.edits["p:" + pp.id]?.text ?? pp.style)
         return "<任务：\(m.title)>\n\(b)\n</任务>\n\n<写法：阅读目的「\(pp.name)」>\n\(style)\n</写法>"
+            + PromptCustom.block([c.adds["all"] ?? "", c.adds["m:" + m.id] ?? "", pp.isCustom ? "" : (c.adds["p:" + pp.id] ?? "")])
     }
 
     // MARK: 模型调用

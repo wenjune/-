@@ -282,6 +282,8 @@ struct PromptSettings: View {
     @State private var sel = "m:brief"
     /// 每一项正在编辑、还没保存的内容（切换到别的项不会丢）
     @State private var drafts: [String: String] = [:]
+    @State private var addDrafts: [String: String] = [:]
+    @State private var showEdit = false
     @State private var version = 0
 
     var pl: PromptLibrary { state.engine.prompts }
@@ -299,8 +301,9 @@ struct PromptSettings: View {
                             HStack(spacing: 4) {
                                 Text(it.name).lineLimit(1)
                                 Spacer()
-                                if drafts[it.id] != nil { Circle().fill(Color.accentColor).frame(width: 6, height: 6).help("有没保存的修改") }
-                                if pl.isEdited(it.id) { Text("已修改").font(.caption2).foregroundStyle(.orange) }
+                                if dirty(it.id) { Circle().fill(Color.accentColor).frame(width: 6, height: 6).help("有没保存的修改") }
+                                if !pl.addition(it.id).isEmpty { Text("有补充").font(.caption2).foregroundStyle(.blue) }
+                                if pl.isEdited(it.id) { Text(pl.defaultChanged(it.id) ? "已修改 · 有新默认" : "已修改").font(.caption2).foregroundStyle(.orange) }
                             }.tag(it.id)
                         }
                     }
@@ -318,43 +321,71 @@ struct PromptSettings: View {
         Binding(get: { drafts[id] ?? pl.currentText(id) }, set: { v in drafts[id] = v == pl.currentText(id) ? nil : v })
     }
 
+    func addition(_ id: String) -> Binding<String> {
+        Binding(get: { addDrafts[id] ?? pl.addition(id) }, set: { v in addDrafts[id] = v == pl.addition(id) ? nil : v })
+    }
+
+    func dirty(_ id: String) -> Bool { drafts[id] != nil || addDrafts[id] != nil }
+
     @ViewBuilder var detail: some View {
         if sel.hasPrefix("sys:") {
             let f = String(sel.dropFirst(4))
             VStack(alignment: .leading, spacing: 8) {
                 Text(Self.names[f] ?? f).font(.headline)
-                Text("系统流程提示词决定工作流程和输出格式，只读，会随 App 更新改进。").font(.caption).foregroundStyle(.secondary)
+                Text("系统流程提示词决定工作流程和输出格式，只读，会随 App 更新自动改进。").font(.caption).foregroundStyle(.secondary)
                 promptBox(pl.raw(f))
             }
         } else if let it = items.first(where: { $0.id == sel }) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline) {
                     Text(it.name).font(.headline)
                     Text(it.hint).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
-                    Text(pl.isEdited(it.id) ? "当前：已修改" : "当前：默认").font(.caption).foregroundStyle(pl.isEdited(it.id) ? .orange : .secondary)
                 }
-                if pl.defaultChanged(it.id) {
-                    Label("App 更新了这一项的默认提示词，你的当前提示词基于旧的默认。可以对照下面新的默认，决定是否恢复默认或手动合并。", systemImage: "exclamationmark.triangle")
-                        .font(.caption).foregroundStyle(.orange)
+                // 补充：最常用、最简单
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("补充要求").font(.callout.weight(.semibold))
+                    Text("写下你额外的要求，会接在提示词后面一起发给模型，App 更新后照样生效。例如：「术语给出中英文对照」「多举传播学的例子」「方法部分重点讲可复现的细节」。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    TextEditor(text: addition(it.id)).font(.system(size: 13)).frame(minHeight: 70, maxHeight: 130)
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(addDrafts[it.id] == nil ? 0.15 : 0.6)))
                 }
-                VSplitView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("默认提示词（只读）").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        promptBox(pl.defaultText(it.id))
-                    }.frame(minHeight: 110).padding(.bottom, 4)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("当前提示词（可以修改）").font(.caption.weight(.semibold))
-                        TextEditor(text: current(it.id)).font(.system(size: 12, design: .monospaced))
-                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(drafts[it.id] == nil ? 0.15 : 0.6)))
-                    }.frame(minHeight: 160).padding(.top, 4)
+                if it.id != "all" {
+                    if pl.defaultChanged(it.id) {
+                        HStack(alignment: .top) {
+                            Label("这一项有新的默认提示词。你改过这一项，所以仍在用你改的版本；可以展开下面对照新的默认，决定是否恢复默认。", systemImage: "sparkles")
+                                .font(.caption).foregroundStyle(.orange)
+                        }
+                    }
+                    DisclosureGroup(isExpanded: $showEdit) {
+                        VSplitView {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("默认提示词（只读，没改过时会随 App 更新自动用最新版）").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                promptBox(pl.defaultText(it.id))
+                            }.frame(minHeight: 100).padding(.bottom, 4)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("当前提示词（直接修改）").font(.caption.weight(.semibold))
+                                TextEditor(text: current(it.id)).font(.system(size: 12, design: .monospaced))
+                                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(drafts[it.id] == nil ? 0.15 : 0.6)))
+                            }.frame(minHeight: 140).padding(.top, 4)
+                        }.frame(minHeight: 280)
+                        HStack {
+                            Button("恢复默认…") { confirmReset(it) }.disabled(!pl.isEdited(it.id) && drafts[it.id] == nil)
+                            Spacer()
+                            if it.id.hasPrefix("m:") { Text("每个 ## 标题是一节，会单独撰写和复核").font(.caption2).foregroundStyle(.tertiary) }
+                        }
+                    } label: {
+                        HStack {
+                            Text("修改提示词本身").font(.callout.weight(.semibold))
+                            Text(pl.isEdited(it.id) ? "已修改" : "未修改，使用默认").font(.caption).foregroundStyle(pl.isEdited(it.id) ? .orange : .secondary)
+                        }
+                    }
                 }
+                Spacer(minLength: 0)
                 HStack {
-                    Button("恢复默认…") { confirmReset(it) }.disabled(!pl.isEdited(it.id) && drafts[it.id] == nil)
-                    if drafts[it.id] != nil { Button("撤销未保存的修改") { drafts[it.id] = nil } }
+                    if dirty(it.id) { Button("撤销未保存的修改") { drafts[it.id] = nil; addDrafts[it.id] = nil } }
                     Spacer()
-                    if it.id.hasPrefix("m:") { Text("保留 ## 小节标题：每个小节会单独撰写和复核").font(.caption2).foregroundStyle(.tertiary) }
-                    Button("保存") { save(it.id) }.disabled(drafts[it.id] == nil).keyboardShortcut("s")
+                    Button("保存") { save(it.id) }.disabled(!dirty(it.id)).keyboardShortcut("s")
                 }
             }
         }
@@ -366,9 +397,8 @@ struct PromptSettings: View {
     }
 
     func save(_ id: String) {
-        guard let t = drafts[id] else { return }
-        pl.saveEdit(id, t)
-        drafts[id] = nil
+        if let a = addDrafts[id] { pl.saveAddition(id, a); addDrafts[id] = nil }
+        if let t = drafts[id] { pl.saveEdit(id, t); drafts[id] = nil }
         version += 1
         state.reloadModules()
     }
@@ -378,7 +408,7 @@ struct PromptSettings: View {
         let a = NSAlert()
         a.alertStyle = .warning
         a.messageText = "放弃对「\(it.name)」的修改，恢复默认提示词？"
-        a.informativeText = "只影响这一项，其他项的修改不变。恢复后不能撤销。"
+        a.informativeText = "只影响这一项的提示词本身；这一项的补充要求和其他项都不变。恢复后不能撤销。"
         a.addButton(withTitle: "恢复默认")
         a.addButton(withTitle: "取消")
         guard a.runModal() == .alertFirstButtonReturn else { return }

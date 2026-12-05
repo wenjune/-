@@ -40,6 +40,15 @@ extension Checks {
             cc.edits["m:method"]?.base = "旧指纹"
             try? JSONEncoder().encode(cc).write(to: cs.userPromptsDir.appendingPathComponent("custom.json"))
             check("App 更新了默认提示词时能看出来", ce2.prompts.defaultChanged("m:method") && !ce2.prompts.defaultChanged("_chat.md"))
+            ce2.prompts.saveAddition("all", "术语给出中英文对照")
+            ce2.prompts.saveAddition("m:method", "重点讲可复现的细节")
+            ce2.prompts.saveAddition("_dig.md", "多举例子")
+            let e3 = Engine(store: Store(root: dir.appendingPathComponent("custom")), secrets: MemorySecrets())
+            let tm = e3.taskPrompt(e3.modules().first { $0.id == "method" }!, title: "T", purpose: "triage"), tb2 = e3.taskPrompt(e3.modules().first { $0.id == "brief" }!, title: "T", purpose: "triage")
+            check("补充：接在提示词后面，所有步骤的补充对每一步生效，单项的只对这一项", tm.contains("<研究者的补充要求") && tm.contains("术语给出中英文对照") && tm.contains("重点讲可复现的细节") && tb2.contains("术语给出中英文对照") && !tb2.contains("重点讲可复现的细节") && e3.promptText("_dig.md").hasSuffix("</研究者的补充要求>"))
+            e3.prompts.resetEdit("m:method")
+            check("修改和补充是两种操作：恢复默认只丢掉修改，补充保留", !e3.prompts.isEdited("m:method") && e3.prompts.addition("m:method") == "重点讲可复现的细节" && e3.modules().first { $0.id == "method" }!.body == e3.prompts.defaultText("m:method"))
+            check("没改过的项直接用最新的默认，不会提示", !e3.prompts.defaultChanged("_dig.md") && e3.prompts.currentText("_dig.md") == e3.prompts.text("_dig.md"))
             // 0.4.0 的补充要求合并成当前提示词
             let ms = Store(root: dir.appendingPathComponent("custom-old"))
             try? fm.createDirectory(at: ms.userPromptsDir, withIntermediateDirectories: true)

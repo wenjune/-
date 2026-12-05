@@ -22,7 +22,10 @@ public struct PromptItem: Identifiable, Hashable, Sendable {
 }
 
 public struct PromptCustom: Codable, Equatable, Sendable {
+    /// 修改：替换这一项的提示词
     public var edits: [String: PromptEdit] = [:]
+    /// 补充：接在这一项提示词（默认的或改过的）后面的额外要求；"all" 对所有带读步骤生效
+    public var adds: [String: String] = [:]
     public var updated: Double = 0
     // 0.4.0 的"补充要求"，读进来后合并成当前提示词
     public var global: String?
@@ -36,6 +39,7 @@ public struct PromptCustom: Codable, Equatable, Sendable {
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         edits = (try? c.decodeIfPresent([String: PromptEdit].self, forKey: .edits)) ?? [:]
+        adds = (try? c.decodeIfPresent([String: String].self, forKey: .adds)) ?? [:]
         updated = (try? c.decodeIfPresent(Double.self, forKey: .updated)) ?? 0
         global = try? c.decodeIfPresent(String.self, forKey: .global)
         modules = try? c.decodeIfPresent([String: String].self, forKey: .modules)
@@ -50,6 +54,12 @@ public struct PromptCustom: Codable, Equatable, Sendable {
     public static let toolFiles: [(file: String, name: String, hint: String)] = [
         ("_chat.md", "追问", "下方问答框里的回答"), ("_dig.md", "逐点深挖", "分析里每条后面 ⊕ 的展开"), ("_figure.md", "图表讲解", "在原文上框选图、表、公式后的讲解"),
         ("_annot.md", "批注总结", "单条批注的 AI 总结"), ("_annot_all.md", "整理全部批注", "把所有批注整理进笔记"), ("_compare.md", "多篇对比", "选几篇论文做横向对比")]
+
+    /// 补充要求接在提示词后面的写法
+    public static func block(_ items: [String]) -> String {
+        let t = items.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        return t.isEmpty ? "" : "\n\n<研究者的补充要求（和上面的格式、准确性要求冲突时以上面为准）>\n" + t.joined(separator: "\n") + "\n</研究者的补充要求>"
+    }
 
     static func fingerprint(_ s: String) -> String {
         var h: UInt64 = 1469598103934665603
@@ -71,7 +81,8 @@ extension PromptLibrary {
 
     /// 可以修改的项，按分组排好
     public func editableItems() -> [PromptItem] {
-        modules().map { PromptItem(id: "m:" + $0.id, name: $0.title, group: "带读步骤", hint: $0.desc) }
+        [PromptItem(id: "all", name: "所有带读步骤", group: "带读步骤", hint: "对每一步都生效的补充要求，例如「术语给出中英文对照」")]
+            + modules().map { PromptItem(id: "m:" + $0.id, name: $0.title, group: "带读步骤", hint: $0.desc) }
             + Purpose.all.map { PromptItem(id: "p:" + $0.id, name: $0.name, group: "阅读目的", hint: "这个阅读目的下各步骤的写法和详略") }
             + PromptCustom.toolFiles.map { PromptItem(id: $0.file, name: $0.name, group: "问答与工具", hint: $0.hint) }
     }
@@ -109,6 +120,15 @@ extension PromptLibrary {
         let d = defaultText(id)
         if text.trimmingCharacters(in: .whitespacesAndNewlines) == d.trimmingCharacters(in: .whitespacesAndNewlines) { c.edits[id] = nil }
         else { c.edits[id] = PromptEdit(text: text, base: PromptCustom.fingerprint(d), updated: Date().timeIntervalSince1970) }
+        saveCustomFile(c)
+    }
+
+    public func addition(_ id: String) -> String { custom().adds[id] ?? "" }
+
+    public func saveAddition(_ id: String, _ text: String) {
+        var c = custom()
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        c.adds[id] = t.isEmpty ? nil : t
         saveCustomFile(c)
     }
 
