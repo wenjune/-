@@ -97,8 +97,26 @@ public enum Updater {
         guard let app = apps.first, let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) else { throw FetchError.failed("安装包里没有找到 App") }
         guard info["CFBundleIdentifier"] as? String == Bundle.main.bundleIdentifier ?? "com.wenjune.paperreader" else { throw FetchError.failed("安装包不是这个 App，已停止更新") }
         guard info["CFBundleShortVersionString"] as? String == r.version else { throw FetchError.failed("安装包的版本号和发布说明对不上，已停止更新") }
+        // 当前 App 用固定证书签名时，新版本必须是同一个证书签的，防止被替换成别人的程序
+        if let mine = signer(Bundle.main.bundleURL), mine != "adhoc", signer(app) != mine {
+            throw FetchError.failed("安装包的签名和当前 App 不一致，已停止更新")
+        }
         progress(1)
         return app
+    }
+
+    /// 签名证书的名称；ad-hoc 签名返回 "adhoc"，没有签名返回 nil
+    public static func signer(_ app: URL) -> String? {
+        let p = Process(), pipe = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        p.arguments = ["-dvv", app.path]
+        p.standardError = pipe
+        p.standardOutput = pipe
+        guard (try? p.run()) != nil else { return nil }
+        p.waitUntilExit()
+        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        if let line = out.split(separator: "\n").first(where: { $0.hasPrefix("Authority=") }) { return String(line.dropFirst("Authority=".count)) }
+        return out.contains("Signature=adhoc") ? "adhoc" : nil
     }
 
     /// 生成替换脚本：等当前 App 退出后，用新版本替换原位置的 App 并重新打开。

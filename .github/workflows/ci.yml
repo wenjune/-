@@ -1,0 +1,42 @@
+# 每次推送和拉取请求：编译、跑全部自测、打一个发布构建，确认能打包
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 选用最新的 Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$X" ] && sudo xcode-select -s "$X"
+          xcodebuild -version
+          swift --version
+
+      - name: 测试用的论文 PDF（缓存）
+        uses: actions/cache@v4
+        with:
+          path: _tmp/fixtures
+          key: fixtures-v1
+
+      - name: 下载测试用的论文 PDF
+        run: |
+          mkdir -p _tmp/fixtures
+          for id in 1706.03762 2308.04079 2312.14132 2412.01506 2610.08156; do
+            f=_tmp/fixtures/$id.pdf
+            [ -s "$f" ] || curl -fsSL --retry 3 -o "$f" "https://arxiv.org/pdf/$id" || echo "下载 $id 失败"
+          done
+          ls -la _tmp/fixtures
+
+      - name: 自测
+        run: swift run devtool 2>&1 | tee /tmp/devtool.log | tail -40; grep -q "全部通过" /tmp/devtool.log
+
+      - name: 发布构建
+        run: ./build.sh

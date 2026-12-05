@@ -194,11 +194,13 @@ public final class LLMClient: @unchecked Sendable {
     public let session: URLSession
     /// 重试等待的倍率，自测时调成 0 以免真的等
     public var backoffScale: Double = 1
+    /// 超过这么久没有收到任何数据，就当作连接卡住
+    public static let idleLimit: TimeInterval = 180
 
     public init(session: URLSession? = nil) {
         if let session { self.session = session; return }
         let c = URLSessionConfiguration.ephemeral
-        c.timeoutIntervalForRequest = 300      // 两次数据之间最长等待（推理模型思考时可能很久没有输出）
+        c.timeoutIntervalForRequest = LLMClient.idleLimit   // 两次数据之间最长等待：流式输出时思考内容也会持续传回来，这么久没有任何数据就算卡住
         c.timeoutIntervalForResource = 3600
         c.urlCache = nil
         c.httpAdditionalHeaders = ["User-Agent": "PaperReader/1.0"]
@@ -297,8 +299,11 @@ public final class LLMClient: @unchecked Sendable {
             } catch {
                 if Task.isCancelled || (error as? URLError)?.code == .cancelled { throw CancellationError() }
                 if error is CancellationError { throw error }
+                // 卡住（长时间没有任何数据）只重试一次：再等一轮多半还是卡住，交给上层换备用模型
+                let stalled = (error as? URLError)?.code == .timedOut
+                if stalled, attempt >= 1 || started.value { throw LLMError.network("模型 \(Int(LLMClient.idleLimit)) 秒没有任何响应，可能是服务端繁忙或连接卡住") }
                 if !started.value, attempt < 3 {
-                    onEvent(.note("网络错误，\(Int(waits[attempt])) 秒后重试…"))
+                    onEvent(.note(stalled ? "模型 \(Int(LLMClient.idleLimit)) 秒没有响应，重新连接…" : "网络错误，\(Int(waits[attempt])) 秒后重试…"))
                     try await Task.sleep(nanoseconds: UInt64(waits[attempt] * backoffScale * 1e9))
                     attempt += 1
                     continue

@@ -47,8 +47,13 @@ fi
 
 # 没有 Developer ID 证书时用 ad-hoc 签名：只能在本机用；每次重新构建后，系统会要求重新确认一次钥匙串访问。
 # 想避免反复确认，可以在「钥匙串访问」里创建一个自签名的代码签名证书，然后 SIGN_IDENTITY="证书名" ./build.sh
+# 本机有"PaperReader Local Signing"证书时默认用它：每次构建的签名身份都一样，系统会一直把更新后的 App 认作同一个 App
+if [ -z "${SIGN_IDENTITY:-}" ] && security find-identity -p codesigning 2>/dev/null | grep -q "PaperReader Local Signing"; then
+    SIGN_IDENTITY="PaperReader Local Signing"
+fi
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
-codesign --force --deep --sign "$SIGN_IDENTITY" "$APP" >/dev/null 2>&1 || echo "  (签名失败)"
+codesign --force --deep --sign "$SIGN_IDENTITY" "$APP" >/dev/null 2>&1 || { echo "  (用 $SIGN_IDENTITY 签名失败，改用 ad-hoc)"; codesign --force --deep --sign - "$APP" >/dev/null 2>&1; }
+echo "    签名：$(codesign -dvv "$APP" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
 codesign --verify "$APP" 2>&1 | head -2
 
 echo "==> 完成: ${APP}  版本 ${VERSION}（${BUILD}）  ($(du -sh "$APP" | cut -f1))"
