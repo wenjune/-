@@ -417,7 +417,10 @@ struct DiscoverSheet: View {
                 }
             }.textFieldStyle(.roundedBorder)
             if source == "find" { finder }
-            Text(source == "find" ? "按关键词：大模型联网多轮检索，再逐篇筛选。按标题：直接查这一篇。结果只来自搜索，不凭记忆列出；中文文献会到知网和万方里找。")
+            Text(source == "find" ? "按关键词：大模型联网多轮检索，再逐篇筛选。按标题：直接查这一篇。结果只来自搜索，不凭记忆列出；中文文献会到知网和万方里找。"
+                 : source == "daily" ? "按提交时间列出这个分类的新论文（带摘要）。数量多时先用关键词筛一遍，再让模型按你的研究方向打分和总结。"
+                 : source == "venue" ? "检索 arXiv 上作者注明被该会议或期刊录用的论文：带摘要和开放获取的 PDF，但不是完整的录用名单。"
+                 : "CVF 开放获取站上的完整录用名单（CVPR、ICCV、WACV），有 PDF 直链，没有摘要，模型只能根据标题筛选。")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 TextField("本地关键词筛选：逗号分隔，命中任意一个即可", text: $filterText).textFieldStyle(.roundedBorder)
