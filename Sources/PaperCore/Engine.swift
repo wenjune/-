@@ -763,7 +763,7 @@ public final class Engine: ObservableObject {
     }
 
     static let panel: [(file: String, name: String, focus: String)] = [
-        ("_panel_r1.md", "审稿人 A", "问题、理论与贡献"), ("_panel_r2.md", "审稿人 B", "方法与研究设计"), ("_panel_r3.md", "审稿人 C", "证据与结论"),
+        ("_panel_r1.md", "审稿人 A", "问题、理论与贡献"), ("_panel_r2.md", "审稿人 B", "方法与设计"), ("_panel_r3.md", "审稿人 C", "证据与结论"),
     ]
 
     func panelReviewer(_ i: Int, _ run: LiveRun, role: String, system: String, base: String, board: PanelBoard) async throws -> Call {
@@ -1061,7 +1061,7 @@ public final class Engine: ObservableObject {
             var blocks: [String] = []
             for (i, pid) in pids.enumerated() {
                 var b = ["## [论文\(i + 1)] \(self.store.meta(pid)?.title ?? pid)", String(self.store.moduleResult(pid, "brief")?.text.prefix(12000) ?? "")]
-                if let r = self.store.moduleResult(pid, "review") { b.append("### 评审意见摘要\n\(r.text.prefix(4000))") }
+                if let r = self.store.moduleResult(pid, "deep") { b.append("### 思想与方法（节选）\n\(r.text.prefix(4000))") }
                 blocks.append(b.joined(separator: "\n\n"))
             }
             let body = self.promptText("_compare.md").replacingOccurrences(of: "{{focus}}", with: self.config.focus)

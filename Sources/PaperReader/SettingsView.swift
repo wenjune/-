@@ -11,8 +11,10 @@ struct SettingsView: View {
         TabView(selection: $tab) {
             ModelSettings().tabItem { Label("模型", systemImage: "cpu") }.tag("model")
             ReadingSettings().tabItem { Label("带读", systemImage: "book") }.tag("reading")
+            PersonalSettings().tabItem { Label("个性化", systemImage: "person.crop.circle") }.tag("personal")
             PromptSettings().tabItem { Label("提示词", systemImage: "text.quote") }.tag("prompts")
             StorageSettings().tabItem { Label("存储", systemImage: "externaldrive") }.tag("storage")
+            GeneralSettings().tabItem { Label("通用", systemImage: "gearshape") }.tag("general")
         }
         .frame(minWidth: 680, idealWidth: 760, maxWidth: .infinity, minHeight: 480, idealHeight: 620, maxHeight: .infinity)
     }
@@ -34,7 +36,7 @@ struct ModelSettings: View {
     @State private var advanced = false
 
     static let roles: [(String, String, String)] = [
-        ("strong", "读论文", "速读、方法、证据、评审意见、阅读身份、找论文"),
+        ("strong", "读论文", "速读、思想与方法、启发、审稿评价、全文翻译、找论文"),
         ("chat", "对话", "问答、逐点深挖、框选图表讲解。不填就用读论文的模型"),
         ("backup", "备用", "上面的模型额度用尽或被限流时自动切过来，额度恢复后自动切回。不填则不启用"),
     ]
@@ -232,45 +234,6 @@ struct ReadingSettings: View {
                     Text("三位审稿人 + 主审汇总").tag("panel")
                 }
                 Text("「审稿评价」这一步可以由一位审稿人写，也可以由三位审稿人分别侧重问题与贡献、方法与设计、证据与结论独立审稿，再由主审对照原文裁决分歧。后者更接近真实审稿，消耗约为 4 倍。").font(.caption).foregroundStyle(.secondary)
-            }
-            Section("更新") {
-                Toggle("自动检查更新（启动时和每 6 小时）", isOn: $state.config.checkUpdates)
-                Toggle("接收测试版", isOn: $state.config.betaUpdates)
-                HStack {
-                    Text("当前版本 \(Updater.currentVersion)").foregroundStyle(.secondary)
-                    Spacer()
-                    Button("检查更新…") { Task { await state.checkForUpdates(manual: true) } }
-                    Button("发布页") { NSWorkspace.shared.open(Updater.releasesPage) }
-                }
-            }
-            ProfilesSection()
-            Section("偏好") {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("我的研究方向")
-                    Text("一两句话写大方向即可，可以写多个，对所有论文都生效；具体的课题写在上面的研究画像里。").font(.caption).foregroundStyle(.secondary)
-                    TextEditor(text: $state.config.focus).font(.system(size: 12)).frame(height: 56)
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.12)))
-                }
-                Picker("默认的阅读目的", selection: $state.config.purpose) {
-                    ForEach(Purpose.all) { Text($0.name).tag($0.id) }
-                    ForEach(state.config.customPurposes, id: \.self) { Text($0).tag($0) }
-                }
-                ForEach(state.config.customPurposes, id: \.self) { t in
-                    HStack {
-                        Text(t).font(.caption).lineLimit(1)
-                        Spacer()
-                        Button { state.config.customPurposes.removeAll { $0 == t }; if state.config.purpose == t { state.config.purpose = "triage" } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).help("删除这个自定义目的")
-                    }
-                }
-                Text("研究方向和阅读目的会告诉模型：你熟悉什么、这次想从论文里得到什么，分析会据此取舍，而不是面面俱到。每篇论文可以在标题下方单独改目的。").font(.caption).foregroundStyle(.secondary)
-                Toggle("引文自检：没有在原文里找到的引句，自动对照原文修正一次", isOn: $state.config.repairCitations)
-                TextField("每次送入的全文字符上限", value: $state.config.maxChars, format: .number.grouping(.never))
-                Text("超出时按模块关注的章节截取。1M 上下文的模型（如 MiniMax-M3.1）可以设到 400000；32k 上下文的模型建议 50000。").font(.caption).foregroundStyle(.secondary)
-                Stepper("同时进行的模型调用：\(state.config.concurrency)", value: $state.config.concurrency, in: 1...8)
-                Toggle("实验审查时附带实验章节的页面截图（需要多模态模型，更费额度）", isOn: $state.config.attachPageImages)
-                Toggle("MiniMax 订阅额度用尽时，等到重置后自动继续", isOn: $state.config.waitForQuota)
-                Toggle("导入后自动获取全文", isOn: $state.config.autoFetch)
-                Toggle("后台任务完成时发通知", isOn: $state.config.notify)
             }
             Section("追问的快捷问题（每行一个）") {
                 TextEditor(text: $asks).frame(height: 90).font(.system(size: 12))
@@ -702,5 +665,66 @@ struct ProfilesSection: View {
         state.config.profiles.removeAll { $0.id == sel }
         if state.config.activeProfile == sel { state.config.activeProfile = state.config.profiles.first?.id ?? "" }
         sel = state.config.profiles.first?.id ?? ""
+    }
+}
+
+
+/// 个性化：研究画像、研究方向和阅读偏好
+struct PersonalSettings: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        Form {
+            ProfilesSection()
+            Section("偏好") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("我的研究方向")
+                    Text("一两句话写大方向即可，可以写多个，对所有论文都生效；具体的课题写在上面的研究画像里。").font(.caption).foregroundStyle(.secondary)
+                    TextEditor(text: $state.config.focus).font(.system(size: 12)).frame(height: 56)
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.12)))
+                }
+                Picker("默认的阅读目的", selection: $state.config.purpose) {
+                    ForEach(Purpose.all) { Text($0.name).tag($0.id) }
+                    ForEach(state.config.customPurposes, id: \.self) { Text($0).tag($0) }
+                }
+                ForEach(state.config.customPurposes, id: \.self) { t in
+                    HStack {
+                        Text(t).font(.caption).lineLimit(1)
+                        Spacer()
+                        Button { state.config.customPurposes.removeAll { $0 == t }; if state.config.purpose == t { state.config.purpose = "triage" } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).help("删除这个自定义目的")
+                    }
+                }
+                Text("研究方向和阅读目的会告诉模型：你熟悉什么、这次想从论文里得到什么，分析会据此取舍，而不是面面俱到。每篇论文可以在标题下方单独改目的。").font(.caption).foregroundStyle(.secondary)
+                Toggle("引文自检：没有在原文里找到的引句，自动对照原文修正一次", isOn: $state.config.repairCitations)
+                TextField("每次送入的全文字符上限", value: $state.config.maxChars, format: .number.grouping(.never))
+                Text("超出时按模块关注的章节截取。1M 上下文的模型（如 MiniMax-M3.1）可以设到 400000；32k 上下文的模型建议 50000。").font(.caption).foregroundStyle(.secondary)
+                Stepper("同时进行的模型调用：\(state.config.concurrency)", value: $state.config.concurrency, in: 1...8)
+                Toggle("MiniMax 订阅额度用尽时，等到重置后自动继续", isOn: $state.config.waitForQuota)
+                Toggle("导入后自动获取全文", isOn: $state.config.autoFetch)
+                Toggle("后台任务完成时发通知", isOn: $state.config.notify)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// 通用：更新
+struct GeneralSettings: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        Form {
+            Section("更新") {
+                Toggle("自动检查更新（启动时和每 6 小时）", isOn: $state.config.checkUpdates)
+                Toggle("接收测试版", isOn: $state.config.betaUpdates)
+                HStack {
+                    Text("当前版本 \(Updater.currentVersion)").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("检查更新…") { Task { await state.checkForUpdates(manual: true) } }
+                    Button("发布页") { NSWorkspace.shared.open(Updater.releasesPage) }
+                }
+            }
+        }
+        .formStyle(.grouped)
     }
 }

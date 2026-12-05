@@ -66,12 +66,18 @@ extension Engine {
         start(kind: "suggest", pid: pid, title: "想几个追问", key: "\(pid):suggest") { [unowned self] run in
             let summary = self.store.readString(pid, "summary.txt")
             let user = "论文：\(self.store.meta(pid)?.title ?? "")" + (summary.isEmpty ? "" : "\n论文概要：\(summary.prefix(300))")
-                + (focus.isEmpty ? "" : "\n研究者正在看：\(focus)") + (self.config.focus.isEmpty ? "" : "\n研究者的方向：\(self.config.focus)")
+                + (focus.isEmpty ? "" : "\n研究者正在看：\(focus)") + (self.config.focus.isEmpty ? "" : "\n研究者的方向：\(self.config.focus)") + self.profileLine(pid)
                 + (recent.isEmpty ? "" : "\n研究者之前问过：\n" + recent.suffix(4).map { "- " + $0.prefix(80) }.joined(separator: "\n"))
                 + "\n\n研究者选中的这段：\n> \(quote.prefix(1200))\n\n" + self.prompts.text("_suggest.md")
             let c = try await self.call(run, role: "fast", messages: [LLMMessage(role: "user", text: user)])
             onDone(Engine.parseSuggestions(c.result.text))
         }
+    }
+
+    /// 这篇论文用的研究画像（给建议问题用，只取开头）
+    func profileLine(_ pid: String) -> String {
+        guard let rp = config.profile(for: store.meta(pid)?.profile), !rp.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
+        return "\n研究者具体在做的工作（研究画像「\(rp.name)」）：\(rp.text.prefix(800))"
     }
 
     public nonisolated static func parseSuggestions(_ text: String) -> [String] {
@@ -96,7 +102,7 @@ extension Engine {
             let asked = self.store.chat(pid).filter { $0.role == "user" }.suffix(8).map { "- " + $0.content.prefix(80) }.joined(separator: "\n")
             let notes = self.store.annotations(pid).suffix(10).map { "- 第\($0.page)页：\($0.text.prefix(80))" + ($0.note.isEmpty ? "" : "（批注：\($0.note.prefix(60))）") }.joined(separator: "\n")
             let user = "论文：\(self.store.meta(pid)?.title ?? "")\n\n<速读>\n\(brief.prefix(5000))\n</速读>"
-                + (focus.isEmpty ? "" : "\n\n研究者正在看：\(focus)") + (self.config.focus.isEmpty ? "" : "\n研究者的方向：\(self.config.focus)")
+                + (focus.isEmpty ? "" : "\n\n研究者正在看：\(focus)") + (self.config.focus.isEmpty ? "" : "\n研究者的方向：\(self.config.focus)") + self.profileLine(pid)
                 + (asked.isEmpty ? "" : "\n\n研究者问过的问题：\n\(asked)") + (notes.isEmpty ? "" : "\n\n研究者的批注：\n\(notes)")
                 + "\n\n" + self.prompts.text("_paper_q.md")
             let c = try await self.call(run, role: "fast", messages: [LLMMessage(role: "system", text: self.system(pid)), LLMMessage(role: "user", text: user)])

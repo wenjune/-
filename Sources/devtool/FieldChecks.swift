@@ -357,6 +357,22 @@ extension Checks {
             check("旧版本的单份画像并入画像列表并设为默认", lc.profiles.count == 1 && lc.profiles[0].text == "旧的画像内容" && lc.profiles[0].folder == "/tmp/x" && lc.activeProfile == lc.profiles[0].id && lc.researchProfile.isEmpty)
             pcfg.profiles = []
             weng.config = pcfg
+            // 旧步骤留下的分析：清掉
+            wstore.saveModule("p_wf", "core", text: "旧的核心思想", meta: ModuleMeta())
+            wstore.saveModule("p_wf", "review", text: "## 主要问题\n旧的\n\n## 对研究者的启发\n旧的", meta: ModuleMeta())
+            let cleanedN = wstore.cleanRetiredAnalyses()
+            check("清理旧步骤的分析：旧的核心思想和旧的评价与启发删掉，现在的步骤不动", cleanedN == 2 && wstore.moduleResult("p_wf", "core") == nil && wstore.moduleResult("p_wf", "review") == nil && wstore.moduleResult("p_wf", "deep") != nil)
+            var nl = PDFNote(kind: "highlight", page: 1, rects: [[1, 1, 10, 10]], text: "译文上的批注")
+            nl.layer = "tr"
+            weng.addNote("p_wf", nl)
+            check("译文上的批注单独记（layer），和原文的批注分开", wstore.annotations("p_wf").filter { $0.layer == "tr" }.count == 1 && wstore.annotations("p_wf").filter { $0.layer == nil }.count >= 1)
+            weng.deleteNote("p_wf", nl.id)
+            let tp = Finder.directPlan("建筑立面纹理重建", force: true), cp = Finder.directPlan("互动仪式链视域下青少年饭圈身份认同建构研究")
+            check("按标题找：强制按标题查；中文标题会到知网和万方里找", tp?.direct == true && cp?.queries.contains { $0.q.contains("site:cnki.net") } == true && cp?.queries.contains { $0.q.contains("wanfangdata") } == true)
+            let cr = weng.runModule("p_wf", "insight")
+            cr.cancel()
+            check("停止任务后立刻算停了，可以马上重新开始", !cr.isActive)
+            await cr.wait()
             weng.deleteNote("p_wf", n2.id)
             check("删除批注", wstore.annotations("p_wf").count == 1)
         }

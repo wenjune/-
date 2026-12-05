@@ -18,4 +18,4 @@
 - 模型调用超过 `LLMClient.idleLimit`（180 秒）没有任何数据就当作卡住，只重试一次，之后交给备用模型。
 - 带读步骤：brief（速读）→ deep（思想与方法）→ insight（启发）；review（审稿评价）和 realreview 属于审稿，界面上排在"真实审稿"之后（`AppState.reviewSteps`）。复核（`_check.md`、`_fix.md`）只核对分析和原文是否一致。
 - PDF 相关在 `Sources/PaperCore/Translate.swift`：`PDFLayout`（分段、译文排版、文字层）、选中翻译和翻译笔记（translations.json）、全文翻译（paper.translated.pdf）、扫描件加文字层（原文件留作 paper.orig.pdf）、研究画像。`devtool --layout-demo <in.pdf> <out.pdf>` 不调模型检查译文排版。
-- 选中文字的操作条是 `FloatingBar`（自己的 NSPanel，屏幕坐标定位）。自检：`PAPER_TEST_ANNOT=drag` 用真实的事件流程模拟拖选并打印面板位置，`PAPER_TEST_SCREEN=1` 把窗口放到第二块屏幕。
+- 选中文字的操作条是 `FloatingBar`（自己的 NSPanel，屏幕坐标定位）。自检：`PAPER_TEST_ANNOT=drag` 用真实的事件流程模拟拖选并打印面板位置（自检不要移动窗口：窗口位置和用户正在用的 App 共用记录）。

@@ -95,6 +95,8 @@ public struct PDFNote: Codable, Identifiable, Hashable, Sendable {
     public var note: String = ""
     /// AI 对这段的总结
     public var summary: String = ""
+    /// 标在哪个版本上：nil 是原文，"tr" 是译文
+    public var layer: String?
     public var time: Double = Date().timeIntervalSince1970
     public init(kind: String, color: String = "yellow", page: Int, rects: [[Double]], text: String) {
         self.kind = kind; self.color = color; self.page = page; self.rects = rects; self.text = text

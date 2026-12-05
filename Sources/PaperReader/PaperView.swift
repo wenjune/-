@@ -597,7 +597,7 @@ struct ChatDock: View {
                     Image(systemName: "quote.opening").font(.caption).foregroundStyle(Color.accentColor)
                     Text(state.quote).font(.caption).lineLimit(2).foregroundStyle(.secondary)
                     Spacer()
-                    Button { state.quote = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless).foregroundStyle(.secondary)
+                    Button { state.quote = "" } label: { Image(systemName: "xmark.circle.fill") }.help("取消引用").buttonStyle(.borderless).foregroundStyle(.secondary)
                 }.padding(7).background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
                 // AI 想的追问：点一下放进输入框，可以改了再发
                 if let pid = state.currentID {

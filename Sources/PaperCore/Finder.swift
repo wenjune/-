@@ -68,8 +68,8 @@ public enum Finder {
 
     /// 没有配置模型、或者模型没给出可用的计划时：直接拿原话当检索词
     /// 输入是链接、DOI、arXiv 编号或者一个论文标题时，直接查，不用模型拟检索式
-    public static func directPlan(_ input: String) -> FindPlan? {
-        let t = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    public static func directPlan(_ input: String, force: Bool = false) -> FindPlan? {
+        let t = (force ? input.replacingOccurrences(of: "\n", with: " ") : input).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, !t.contains("\n") else { return nil }
         var p = FindPlan()
         p.direct = true
@@ -89,12 +89,17 @@ public enum Finder {
         let wantWords = ["找", "关于", "有关", "相关的", "近年", "近几年", "近三年", "近五年", "近十年", "最近", "推荐", "哪些", "帮我", "要求", "最好", "综述类", "方面的", "论文", "文献", "有没有"]
         let ascii = t.unicodeScalars.allSatisfy { $0.isASCII }
         let looksTitle = ascii ? (t.split(separator: " ").count >= 3 && t.count <= 250 && !["papers", "find ", "studies on", "work on", "recent ", "that use", "looking for", "related to", "in the last"].contains { low.contains($0) }) : (t.count <= 80 && !wantWords.contains { t.contains($0) })
-        guard looksTitle else { return nil }
+        guard looksTitle || force else { return nil }
         p.understanding = "按标题查找（也会列出标题相近的论文）"
         p.queries = [FindQuery(source: "openalex", q: String(t.prefix(200))), FindQuery(source: "web", q: "\"" + String(t.prefix(110)) + "\"")]
         if ascii { p.queries.append(FindQuery(source: "arxiv", q: "ti:\"" + t.replacingOccurrences(of: "\"", with: "") + "\"")) }
+        // 中文标题：再到知网、万方里找
+        else { for site in chineseSites { p.queries.append(FindQuery(source: "web", q: String(t.prefix(90)) + " site:" + site)) } }
         return p
     }
+
+    static let chineseSites = ["cnki.net", "wanfangdata.com.cn"]
+    static func hasChinese(_ s: String) -> Bool { s.unicodeScalars.contains { $0.value >= 0x4E00 && $0.value <= 0x9FFF } }
 
     /// 标题和输入有多像（0–1），按词重合
     public static func similarity(_ a: String, _ b: String) -> Double {
@@ -322,11 +327,12 @@ extension Engine {
     /// 按要求找论文：理解要求并拟定检索式 → 执行检索 → 合并去重 → 按入选标准逐篇打分。
     /// 每一步的结果都通过回调交给界面：研究者能看到模型怎么理解的、用了哪些检索式、各命中多少篇，并可以改了检索式重来（传入 plan）。
     @discardableResult
-    public func find(_ requirement: String, plan given: FindPlan? = nil,
+    public func find(_ requirement: String, mode: String = "auto", plan given: FindPlan? = nil,
                      onPlan: @escaping @MainActor (FindPlan) -> Void, onItems: @escaping @MainActor ([FeedItem]) -> Void) -> LiveRun {
         start(kind: "find", pid: nil, title: "找论文", key: "find") { [unowned self] run in
             run.total = 3
-            let direct = given == nil ? Finder.directPlan(requirement) : nil
+            // mode：title 按标题（或链接、编号）直接查；topic 按关键词或要求，由模型拟检索式；auto 自动判断
+            let direct = given != nil || mode == "topic" ? nil : Finder.directPlan(requirement, force: mode == "title")
             var plan = given ?? direct ?? Finder.fallbackPlan(requirement)
             if direct != nil { run.addLog(plan.understanding) }
             if given == nil, direct == nil, self.config.isConfigured {
@@ -349,6 +355,11 @@ extension Engine {
             }
             let web = Finder.webSearch(self.config, secrets: self.secrets)
             if web == nil { plan.queries.removeAll { $0.source == "web" } }
+            // 用中文找：保证到知网、万方里各查一次
+            if given == nil, web != nil, !plan.direct, Finder.hasChinese(requirement) {
+                let kw = String(requirement.replacingOccurrences(of: "\n", with: " ").prefix(40))
+                for site in Finder.chineseSites where !plan.queries.contains(where: { $0.q.contains(site) }) { plan.queries.append(FindQuery(source: "web", q: "\(kw) site:\(site)")) }
+            }
             plan.queries.removeAll { $0.round == 2 }
             for i in plan.queries.indices { plan.queries[i].hits = nil; plan.queries[i].error = nil }
             plan.report = ""

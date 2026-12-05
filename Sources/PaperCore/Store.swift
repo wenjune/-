@@ -145,6 +145,26 @@ public final class Store: @unchecked Sendable {
 
     public func meta(_ id: String) -> PaperMeta? { library().papers[id] }
 
+    /// 带读步骤调整之后，旧步骤留下的分析不再使用：直接删掉。旧的"评价与启发"和现在的"审稿评价"同名，按内容识别后删除
+    @discardableResult
+    public func cleanRetiredAnalyses() -> Int {
+        let retired = ["core", "method", "experiments", "motivation", "profile", "overview", "novelty", "weaknesses", "insights", "quiz"]
+        var n = 0
+        for pid in library().order {
+            let dir = paperDir(pid).appendingPathComponent("analysis")
+            guard fm.fileExists(atPath: dir.path) else { continue }
+            var drop = retired
+            if let t = try? String(contentsOf: dir.appendingPathComponent("review.md"), encoding: .utf8), t.contains("## 对研究者的启发") { drop.append("review") }
+            for id in drop {
+                for ext in ["md", "json"] {
+                    let f = dir.appendingPathComponent("\(id).\(ext)")
+                    if fm.fileExists(atPath: f.path) { try? fm.removeItem(at: f); if ext == "md" { n += 1 } }
+                }
+            }
+        }
+        return n
+    }
+
     // MARK: 文件夹
 
     public func collections() -> [PaperCollection] { library().collections ?? [] }

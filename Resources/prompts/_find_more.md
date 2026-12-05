@@ -14,7 +14,7 @@
 检索的写法：
 - {"source": "web", "q": "关键词或问题"}
 - {"source": "openalex", "q": "英文关键词", "year_from": 2021, "sort": "relevance 或 cited 或 recent"}
-- {"source": "arxiv", "q": "all:\"gaussian splatting\" AND all:urban"}
+- {"source": "arxiv", "q": "all:\"graph neural network\" AND all:molecule"}
 - {"source": "cites", "q": "W1234567"}　找引用了这篇的后续工作（编号见结果列表里的"编号"）
 - {"source": "refs", "q": "W1234567"}　找这篇引用的前作
 

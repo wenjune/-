@@ -135,7 +135,7 @@ extension Checks {
         let panel = store.moduleResult(m.id, "review")
         check("多审稿人：3 位审稿人 + 主审共 4 次调用", pr.status == .done && MockLLM.seen.count == 4, "\(pr.error) \(MockLLM.seen.count)")
         check("多审稿人：结果包含三份意见和主审汇总", panel?.text.contains("审稿人 A（问题、理论与贡献）") == true && panel?.text.contains("审稿人 C") == true && panel?.text.contains("# 主审汇总") == true && panel?.meta.style == "panel")
-        check("主审能看到三位审稿人的意见", MockLLM.userText(MockLLM.seen.last).contains("<三位审稿人的意见>") && MockLLM.userText(MockLLM.seen.last).contains("审稿人 B（方法与研究设计）"))
+        check("主审能看到三位审稿人的意见", MockLLM.userText(MockLLM.seen.last).contains("<三位审稿人的意见>") && MockLLM.userText(MockLLM.seen.last).contains("审稿人 B（方法与设计）"))
         cfg.reviewStyle = "single"
 
         // 真实审稿对照

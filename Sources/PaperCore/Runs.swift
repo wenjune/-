@@ -91,6 +91,8 @@ public final class LiveRun: ObservableObject, Identifiable {
     public func cancel() {
         task?.cancel()
         children.forEach { $0.cancel() }
+        // 立刻标成已停止：界面马上有反应，同一类任务也可以马上重新开始，不用等正在进行的网络请求返回
+        if isActive { finish(.cancelled) }
     }
 
     /// 等任务结束

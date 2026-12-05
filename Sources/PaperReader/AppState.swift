@@ -120,6 +120,9 @@ final class AppState: ObservableObject {
         // 旧版本整份覆盖的提示词移到 prompts/旧版改动/（不再生效），改为补充要求
         PromptLibrary(store: store).retireOverrides()
         PromptLibrary(store: store).migrateAdditions()
+        // 带读步骤调整后，旧步骤留下的分析清掉一次（每个资料库只做一次）
+        let cleaned = store.root.appendingPathComponent(".cleaned-retired-v1")
+        if !FileManager.default.fileExists(atPath: cleaned.path) { store.cleanRetiredAnalyses(); try? Data().write(to: cleaned) }
         self.store = store
         self.secrets = secrets
         engine = Engine(store: store, secrets: secrets)
@@ -913,7 +916,7 @@ final class AppState: ObservableObject {
         let ids = engine.addFeedItems(items)
         reloadRows()
         show("已加入 \(ids.count) 篇" + (read ? "，开始在后台速读" : ""))
-        if read, needModel() { engine.runBatch(ids, modeID: "quick") } else if config.autoFetch { engine.runBatch(ids.filter { !store.hasText($0) }, fetchOnly: true) }
+        if read, needModel() { engine.runBatch(ids, modeID: "quick") } else { engine.runBatch(ids.filter { !store.hasText($0) }, fetchOnly: true) }   // 加进来就自动取全文，取完自动识别来源
         syncBusy()
     }
 

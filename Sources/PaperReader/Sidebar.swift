@@ -90,7 +90,7 @@ struct SidebarView: View {
                     Image(systemName: "arrow.triangle.swap").foregroundStyle(.orange)
                     Text(state.fallbackLine).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
-                    Button("现在试") { state.engine.expireFallbacks() }.buttonStyle(.borderless).font(.caption).help("下一次调用先试主模型；额度还没恢复的话会再切回备用模型")
+                    Button("Try Now") { state.engine.expireFallbacks() }.controlSize(.small).help("下一次调用先试主模型；额度还没恢复的话会再切回备用模型")
                 }.padding(.horizontal, 10).padding(.top, 6).help("主模型的额度恢复后会自动切回，不需要手动操作")
             }
             HStack(spacing: 6) {

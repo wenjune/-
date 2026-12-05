@@ -201,9 +201,6 @@ struct PDFKitView: NSViewRepresentable {
                     if t == "drag" {
                         // 用真实的事件流程模拟一次往下拖选（事件直接投进窗口的队列，不动系统鼠标）
                         NSApp.activate(ignoringOtherApps: true)
-                        if let sc = ProcessInfo.processInfo.environment["PAPER_TEST_SCREEN"].flatMap({ Int($0) }), NSScreen.screens.indices.contains(sc), let w = v.window {
-                            w.setFrame(NSScreen.screens[sc].visibleFrame.insetBy(dx: 60, dy: 60), display: true)
-                        }
                         if let p2 = v.document?.page(at: 1) { v.go(to: p2) }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
                             guard let w = v.window else { return }
@@ -397,9 +394,8 @@ struct PDFPane: View {
     @State private var showNotes = ProcessInfo.processInfo.environment["PAPER_TEST_DRAWER"] != nil
     /// 批注工具：nil 是普通选择
     @State private var tool: String?
-    /// 0 原文，1 译文，2 左右对照
+    /// 0 原文，1 译文
     @State private var viewMode = 0
-    @State private var syncPage = 0
     @State private var editing: String?
 
     var findField: some View {
@@ -416,9 +412,9 @@ struct PDFPane: View {
         if let pid = state.currentID {
             let translating = state.engine.activeRun(pid, "trpdf") != nil
             if hasTranslated(pid) {
-                Picker("", selection: $viewMode) { Text("原文").tag(0); Text("译文").tag(1); Text("对照").tag(2) }
+                Picker("", selection: $viewMode) { Text("原文").tag(0); Text("译文").tag(1) }
                     .pickerStyle(.segmented).labelsHidden().fixedSize()
-                    .help("在原文、译文和左右对照之间切换；对照时两边按页同步。右键可以重新翻译")
+                    .help("在原文和译文之间切换。右键可以重新翻译")
                     .contextMenu { Button("重新翻译全文") { if state.needModel() { viewMode = 0; state.engine.translatePDF(pid) } }.disabled(translating) }
             } else {
                 Button { if state.needModel() { state.engine.translatePDF(pid) } } label: { Label("翻译全文", systemImage: "translate") }
@@ -427,17 +423,17 @@ struct PDFPane: View {
         }
     }
 
-    /// 一个 PDF 视图：原文带批注和出处跳转；译文只用来阅读和对照
+    /// 一个 PDF 视图。译文上可以做和原文一样的操作（高亮、批注、追问、翻译、框选提问）；译文上的批注单独记，切回原文时不会错位
     func pdfView(_ pid: String, _ d: PaperDetail, translated: Bool) -> some View {
         PDFKitView(url: translated ? state.store.translatedPDFURL(pid) : state.store.pdfURL(pid), target: translated ? nil : state.citeTarget,
-                   regionMode: translated ? false : state.regionMode, findText: find, findToken: findToken,
+                   regionMode: state.regionMode, findText: find, findToken: findToken,
                    onAction: handle, onRegion: { data, page in region = (data, page); question = ""; state.regionMode = false },
                    onEdited: { state.store.updateMeta(pid) { $0.pdfEdited = true } }, onFound: { found = $0 },
-                   notes: translated ? [] : d.notesList, onMark: { n, edit in if !translated { state.engine.addNote(pid, n); if edit { editing = n.id; showNotes = true } } },
-                   onNoteClick: { id in editing = id; showNotes = true }, tool: translated ? nil : tool,
+                   notes: d.notesList.filter { ($0.layer == "tr") == translated },
+                   onMark: { n, edit in var n = n; n.layer = translated ? "tr" : nil; state.engine.addNote(pid, n); if edit { editing = n.id; showNotes = true } },
+                   onNoteClick: { id in editing = id; showNotes = true }, tool: tool,
                    translationFor: { state.engine.savedTranslation(pid, $0) },
-                   onTranslate: { text, page, done in state.engine.translateSnippet(pid, text: text, page: page) { done($0) } },
-                   syncPage: viewMode == 2 ? syncPage : nil, onPage: { if viewMode == 2, syncPage != $0 { syncPage = $0 } })
+                   onTranslate: { text, page, done in state.engine.translateSnippet(pid, text: text, page: page) { done($0) } })
             .id(pid + (translated ? ":tr" : ""))
     }
 
@@ -493,10 +489,7 @@ struct PDFPane: View {
             } else if state.pdfSuspended {
                 hint("为了节省内存，原文已暂时卸载，回到窗口后自动恢复。", icon: "moon.zzz")
             } else if state.store.hasPDF(pid) {
-if viewMode == 2, hasTranslated(pid) {
-                    // 左原文、右译文，翻页时另一边跟着走
-                    HSplitView { pdfView(pid, d, translated: false).frame(minWidth: 200); pdfView(pid, d, translated: true).frame(minWidth: 200) }
-                } else { pdfView(pid, d, translated: viewMode == 1 && hasTranslated(pid)) }
+pdfView(pid, d, translated: viewMode == 1 && hasTranslated(pid))
                 if showNotes { NotesDrawer(pid: pid, notes: d.notesList, editing: $editing) }
             } else if let run = state.engine.activeRun(pid, "pdf") {
                 RunStatusView(run: run, title: "正在取回 PDF…")
@@ -572,10 +565,20 @@ struct NotesDrawer: View {
     var notes: [PDFNote]
     @Binding var editing: String?
     @State private var mode = 0
+    @AppStorage("notesDrawerHeight") private var height = 260.0
+    @State private var dragStart: Double?
 
     var body: some View {
         VStack(spacing: 0) {
-            Divider()
+            // 上沿可以拖动调整高度
+            Rectangle().fill(Color.primary.opacity(0.001)).frame(height: 9)
+                .overlay(Capsule().fill(Color.primary.opacity(0.22)).frame(width: 36, height: 4))
+                .overlay(alignment: .top) { Divider() }
+                .gesture(DragGesture().onChanged { g in
+                    if dragStart == nil { dragStart = height }
+                    height = min(max((dragStart ?? height) - g.translation.height, 120), 640)
+                }.onEnded { _ in dragStart = nil })
+                .help("拖动调整高度")
             HStack {
                 Picker("", selection: $mode) { Text("批注 \(notes.count)").tag(0); Text("翻译 \(state.detail?.translations.count ?? 0)").tag(1) }
                     .pickerStyle(.segmented).labelsHidden().fixedSize()
@@ -621,7 +624,7 @@ struct NotesDrawer: View {
                 }
             }
         }
-        .frame(height: 260)
+        .frame(height: height)
         .background(.bar)
     }
 }
@@ -640,7 +643,7 @@ struct NoteCard: View {
             RoundedRectangle(cornerRadius: 2).fill(Color(nsColor: PDFKitView.Coordinator.color(note.color))).frame(width: 4)
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    Text("第 \(note.page) 页 · " + (["highlight": "高亮", "underline": "下划线", "strike": "删除线"][note.kind] ?? note.kind)).font(.caption2).foregroundStyle(.secondary)
+                    Text("第 \(note.page) 页 · " + (["highlight": "高亮", "underline": "下划线", "strike": "删除线"][note.kind] ?? note.kind) + (note.layer == "tr" ? " · 译文" : "")).font(.caption2).foregroundStyle(.secondary)
                     Spacer()
                     Button { state.jump(CiteTarget(page: note.page, range: nil, found: false)) } label: { Image(systemName: "arrow.right.doc.on.clipboard") }.help("跳到原文")
                     Button { state.excerpt(note.text + (note.note.isEmpty ? "" : "\n\n批注：" + note.note), page: note.page) } label: { Image(systemName: "note.text.badge.plus") }.help("存入笔记")

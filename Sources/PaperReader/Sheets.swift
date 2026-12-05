@@ -359,6 +359,9 @@ struct DiscoverSheet: View {
     @AppStorage("findRequirement") private var requirement = ""
     @State private var plan: FindPlan?
     @State private var showPlan = true
+    @AppStorage("findMode") private var findMode = "topic"
+    @State private var showProcess = false
+    @State private var findToken = 0
     @State private var showReport = true
     @State private var showKey = false
     @State private var oaKey = ""
@@ -414,13 +417,10 @@ struct DiscoverSheet: View {
                 }
             }.textFieldStyle(.roundedBorder)
             if source == "find" { finder }
-            Text(source == "find" ? "AI 先把要求变成检索式，用网络搜索（DeepSeek 搜索接口）、OpenAlex 和 arXiv 检索，看过第一轮结果后再补搜，最后按入选标准逐篇筛选。论文只来自搜索结果，不会凭记忆列出。这不是系统性检索，可能有遗漏；知网需要登录，中文文献可以用检索计划里的知网检索式再查一遍。"
-                 : source == "daily" ? "按提交时间列出这个分类的新论文（带摘要）。数量多时先用关键词筛一遍，再让模型按你的研究方向打分和总结。"
-                 : source == "venue" ? "检索 arXiv 上作者注明被该会议或期刊录用的论文：带摘要和开放获取的 PDF，但不是完整的录用名单。"
-                 : "CVF 开放获取站上的完整录用名单（CVPR、ICCV、WACV），有 PDF 直链，没有摘要，模型只能根据标题筛选。")
+            Text(source == "find" ? "按关键词：大模型联网多轮检索，再逐篇筛选。按标题：直接查这一篇。结果只来自搜索，不凭记忆列出；中文文献会到知网和万方里找。")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
-                TextField("本地关键词筛选：逗号分隔，命中任意一个即可（例如 3D, gaussian, CAD, urban）", text: $filterText).textFieldStyle(.roundedBorder)
+                TextField("本地关键词筛选：逗号分隔，命中任意一个即可", text: $filterText).textFieldStyle(.roundedBorder)
                 Picker("", selection: $minScore) { Text("全部").tag(0); Text("相关度 ≥ 3").tag(3); Text("相关度 ≥ 4").tag(4) }.labelsHidden().frame(width: 120)
                 Text("\(shown.count) / \(items.count) 篇").font(.caption).foregroundStyle(.secondary)
             }
@@ -463,12 +463,17 @@ struct DiscoverSheet: View {
     @ViewBuilder var finder: some View {
         let running = run?.isActive == true && run?.kind == "find"
         HStack(alignment: .top) {
-            TextField("三种都可以：① 论文标题；② 链接、DOI 或 arXiv 编号；③ 用一段话描述要找什么，例如「近三年研究短视频平台算法可见性对创作者影响的实证论文，最好用了访谈或问卷」", text: $requirement, axis: .vertical)
-                .lineLimit(2...4).textFieldStyle(.roundedBorder)
-            Button(running ? "查找中…" : "找论文") { find(nil) }.keyboardShortcut(.defaultAction)
-                .disabled(running || requirement.trimmingCharacters(in: .whitespacesAndNewlines).count < 4)
+            Picker("", selection: $findMode) { Text("按关键词").tag("topic"); Text("按标题").tag("title") }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                .help("按关键词：输入关键词或一句话要求，大模型联网多轮检索并筛选。按标题：输入标题、链接、DOI 或 arXiv 编号，直接查这一篇")
+            TextField(findMode == "title" ? "论文标题，或链接、DOI、arXiv 编号" : "关键词或一句话要求，例如：建筑立面 纹理重建；近三年用访谈研究平台劳动的论文", text: $requirement, axis: .vertical)
+                .lineLimit(1...4).textFieldStyle(.roundedBorder)
+            Button("找论文") { find(nil) }.keyboardShortcut(.defaultAction)
+                .disabled(requirement.trimmingCharacters(in: .whitespacesAndNewlines).count < 2)
+            if running { Button("停止") { stopFind() } }
+            Button { showProcess.toggle() } label: { Image(systemName: "list.bullet.indent") }.help("显示或隐藏检索过程").disabled(plan == nil)
         }
-        if let p = plan {
+        if showProcess, let p = plan {
             DisclosureGroup(isExpanded: $showPlan) {
                 VStack(alignment: .leading, spacing: 5) {
                     if !p.criteria.isEmpty {
@@ -510,14 +515,26 @@ struct DiscoverSheet: View {
         }
     }
 
+    /// 停止查找：之后迟到的结果一律不要
+    func stopFind() {
+        run?.cancel()
+        findToken += 1
+        state.syncBusy()
+    }
+
     func find(_ given: FindPlan?) {
         let req = requirement.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard req.count >= 4 else { return }
+        guard req.count >= 2 else { return }
+        // 正在找的先停掉，直接开始新的
+        if let r = run, r.isActive { r.cancel() }
+        findToken += 1
+        let my = findToken
         message = ""
         picked = []
         if given == nil { plan = nil; items = [] }
         let k = key
-        run = state.engine.find(req, plan: given, onPlan: { plan = $0; state.engine.savePlan(k, $0) }, onItems: { got in
+        run = state.engine.find(req, mode: given == nil ? findMode : "auto", plan: given, onPlan: { if my == findToken { plan = $0; state.engine.savePlan(k, $0) } }, onItems: { got in
+            guard my == findToken else { return }
             items = got
             state.engine.saveFeed(k, got)
         })
