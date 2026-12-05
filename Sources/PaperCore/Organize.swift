@@ -151,6 +151,8 @@ extension Engine {
         case "translate": return "正在翻译"
         case "attach": return "正在识别拖入的 PDF"
         case "note": return "正在总结批注"
+        case "links": return "正在整理关联"
+        case "mindmap": return "正在生成思维导图"
         case "pipeline", "batch": return store.hasText(pid) ? "正在带读" : "正在获取全文"
         case "questions", "suggest": return nil
         default: return "正在" + r.title

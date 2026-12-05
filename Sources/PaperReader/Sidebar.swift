@@ -4,6 +4,7 @@ import SwiftUI
 
 struct SidebarView: View {
     @EnvironmentObject var state: AppState
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(spacing: 0) {
@@ -24,6 +25,7 @@ struct SidebarView: View {
                         .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: 7)).contentShape(Rectangle())
                 }.buttonStyle(.plain).help("用一段话描述要找的论文，AI 拟检索式、联网搜索、补搜并筛选").padding(.bottom, 2)
                 tool("arXiv 每日新论文", "newspaper", "按分类看 arXiv 最新提交，AI 按你的方向打分") { state.discoverSource = "daily"; state.sheet = .discover }
+                tool("关系图谱", "point.3.connected.trianglepath.dotted", "论文、理论和方法之间的关系图，以及根据引用推荐接着读什么") { openWindow(id: "graph") }
                 tool("搜索资料库", "magnifyingglass", "在所有论文的分析、笔记和问答里搜索（⇧⌘F）") { state.sheet = .search }
                 tool("导入论文", "plus.circle", "链接、PDF、CSV、知网导出（⌘I）") { state.sheet = .importer }
             }.padding(.horizontal, 8).padding(.top, 8)

@@ -63,6 +63,11 @@ if args.first == "--organize" {
     await Checks.liveOrganize(Array(args.dropFirst()))
     exit(0)
 }
+if args.first == "--links" {
+    // 用真实配置整理一篇论文的关联并生成思维导图（PAPER_DATA_DIR 建议指向副本）
+    await Checks.liveLinks(args.count > 1 ? args[1] : "")
+    exit(0)
+}
 if args.first == "--fetch", args.count >= 2 {
     // 用真实配置试一次获取全文（PAPER_DATA_DIR 建议指向副本）
     await Checks.liveFetch(args[1])

@@ -181,6 +181,10 @@ final class MockLLM: URLProtocol {
             text = String(decoding: (try? JSONSerialization.data(withJSONObject: out)) ?? Data(), as: UTF8.self)
         }
         if sys0.contains("总结 TA 当前的研究方向") { text = "**研究主题**：平台治理\n**正在做的具体问题**：算法可见性" }
+        if sys0.contains("整理这篇论文和其他工作、理论之间的关系") {
+            text = "好的 {\"concepts\": [{\"name\": \"Self-Attention\", \"kind\": \"方法\", \"note\": \"核心机制\"}, {\"name\": \"序列转换\", \"kind\": \"概念\", \"note\": \"任务\"}], \"related\": [{\"title\": \"Neural Machine Translation by Jointly Learning to Align and Translate\", \"authors\": \"Bahdanau\", \"year\": 2015, \"relation\": \"继承\", \"why\": \"注意力的来源\"}, {\"title\": \"abc\"}]}"
+        }
+        if sys0.contains("整理成一张思维导图") { text = "- Transformer\n  - 问题\n    - 循环网络难并行\n  - 思路\n    - 只用注意力\n    - ★我的笔记要点" }
         if sys0.contains("帮研究者整理论文资料库") {
             let ids = Rx(#"<论文 id="([^"]+)">"#).all(user).compactMap { m in Range(m.range(at: 1), in: user).map { String(user[$0]) } }
             let ps = ids.map { ["id": $0, "folder": "序列建模", "new": !user.contains("- 序列建模"), "reason": "都在做序列建模"] as [String: Any] }

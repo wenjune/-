@@ -380,6 +380,45 @@ extension Checks {
             check("旧版本的单份画像并入画像列表并设为默认", lc.profiles.count == 1 && lc.profiles[0].text == "旧的画像内容" && lc.profiles[0].folder == "/tmp/x" && lc.activeProfile == lc.profiles[0].id && lc.researchProfile.isEmpty)
             pcfg.profiles = []
             weng.config = pcfg
+            section("关系图、推荐、思维导图、词云")
+            let lp = Relations.parse("x {\"concepts\": [{\"name\": \"A\", \"kind\": \"理论\"}, {\"name\": \"\"}], \"related\": [{\"title\": \"Some Paper Title\", \"year\": 2020}, {\"title\": \"ab\"}]} y")
+            check("解析模型整理的关系：容忍多余文字，年份是数字也行，空名字和太短的标题丢掉", lp?.concepts.count == 1 && lp?.related.count == 1 && lp?.related.first?.year == "2020" && Relations.parse("没有") == nil)
+            let gp = [("a", "Attention Is All You Need"), ("b", "3D Gaussian Splatting for Real-Time Radiance Field Rendering"), ("c", "没有整理过的论文")]
+            check("参考文献标题对上资料库里的论文（大小写、标点、副标题不同也算）", Relations.match("attention is all you need.", in: gp) == "a" && Relations.match("3D Gaussian Splatting for Real-Time Radiance Field Rendering: Supplementary", in: gp) == "b" && Relations.match("Another Unrelated Work", in: gp) == nil)
+            var la = PaperLinks(), lb = PaperLinks()
+            la.concepts = [.init(name: "Self-Attention", kind: "方法", note: ""), .init(name: "位置编码", kind: "概念", note: "")]
+            la.related = [.init(title: "3D Gaussian splatting for real-time radiance field rendering", relation: "对比"), .init(title: "External Classic Paper", authors: "Smith", year: "2015", relation: "继承")]
+            lb.concepts = [.init(name: "self attention", kind: "方法", note: "")]
+            lb.related = [.init(title: "External classic paper", relation: "背景")]
+            let gl = ["a": la, "b": lb]
+            let gg = Relations.graph(papers: gp, links: gl)
+            check("关系图（整个资料库）：论文、两篇都用到的方法、两篇都引用的外部论文；论文之间的引用带关系",
+                  Set(gg.nodes.map(\.kind)) == ["paper", "concept", "ref"] && gg.nodes.filter { $0.kind == "paper" }.count == 2 && gg.nodes.filter { $0.kind == "concept" }.count == 1 && gg.nodes.first { $0.kind == "concept" }?.weight == 2
+                  && gg.nodes.filter { $0.kind == "ref" }.count == 1 && gg.edges.contains(GraphEdge(from: "a", to: "b", label: "对比")) && gg.edges.count == 5, "\(gg.nodes.map(\.label)) \(gg.edges.count)")
+            let gf = Relations.graph(papers: gp, links: gl, focus: "a")
+            check("关系图（单篇）：这篇论文自己的概念都保留", gf.nodes.filter { $0.kind == "concept" }.count == 2 && gf.nodes.contains { $0.id == "b" })
+            let rn = Relations.readNext(papers: gp, links: gl)
+            check("推荐接着读：资料库里没有、被多篇引用的排在前面", rn.count == 1 && rn[0].citedBy.sorted() == ["a", "b"] && rn[0].item.authors == "Smith")
+            let lay = Relations.layout(gg), lay2 = Relations.layout(gg)
+            func dist(_ x: String, _ y: String) -> Double { let p = lay[x]!, q = lay[y]!; return ((p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y)).squareRoot() }
+            check("力导向布局：每个节点都有位置、都在方框内、不重叠，同样的输入结果相同", lay.count == gg.nodes.count && lay.values.allSatisfy { abs($0.x) <= 1.0001 && abs($0.y) <= 1.0001 && $0.x.isFinite }
+                  && gg.nodes.allSatisfy { n in gg.nodes.allSatisfy { m in n.id == m.id || dist(n.id, m.id) > 0.05 } } && lay.keys.allSatisfy { lay[$0] == lay2[$0] })
+            let ol = Outline.parse("- 根\n  - 问题\n    - 难点 <A&B>\n  - 思路\n* 另一个顶层", title: "T")
+            check("大纲：缩进读成树，多个顶层节点时套一个根", ol?.text == "T" && ol?.children.count == 2 && ol?.children[0].children.count == 2 && ol?.children[0].children[0].children.first?.text == "难点 <A&B>")
+            if let root = Outline.parse("- 根\n  - 问题\n    - 难点 <A&B>\n    - 另一点\n  - 思路") {
+                let boxes = Outline.layout(root)
+                let sib = boxes.filter { $0.depth == 2 }
+                check("思维导图排版：子节点在父节点右边，兄弟节点上下不重叠", boxes.count == 5 && boxes[0].depth == 0 && boxes.allSatisfy { b in b.parent == nil || b.rect.minX > boxes.first { $0.id == b.parent }!.rect.maxX } && sib.count == 2 && !sib[0].rect.intersects(sib[1].rect))
+                let dx = Outline.drawio(root)
+                check("导出 draw.io：每个节点一个图形、每条父子关系一条连线，特殊字符转义", dx.hasPrefix("<mxfile") && dx.components(separatedBy: "vertex=\"1\"").count - 1 == 5 && dx.components(separatedBy: "edge=\"1\"").count - 1 == 4 && dx.contains("难点 &lt;A&amp;B&gt;"))
+                check("大纲转回 Markdown", Outline.markdown(root) == "- 根\n  - 问题\n    - 难点 <A&B>\n    - 另一点\n  - 思路")
+            }
+            let wc = WordCloud.terms("注意力机制让模型并行。注意力机制替代了循环网络。The attention mechanism replaces recurrence; attention is all you need.")
+            check("词云：分词后按次数排序，虚词和只出现一次的不算", wc.first?.count ?? 0 >= 2 && wc.contains { $0.word == "attention" } && !wc.contains { $0.word == "the" } && wc.contains { $0.word.contains("注意") }, "\(wc.map(\.word))")
+            await weng.extractLinks("p_wf").wait()
+            check("AI 整理关联：结果存进 links.json，带上了参考文献部分的原文", wstore.links("p_wf")?.concepts.first?.name == "Self-Attention" && wstore.links("p_wf")?.related.count == 1 && MockLLM.userText(MockLLM.seen.last).contains("<论文原文>"))
+            await weng.makeMindmap("p_wf").wait()
+            check("AI 生成思维导图：存成 mindmap.md（Markdown 大纲），带上了带读分析和笔记", wstore.mindmap("p_wf").hasPrefix("- Transformer\n  - 问题") && MockLLM.userText(MockLLM.seen.last).contains("<速读>"))
             // 旧步骤留下的分析：清掉
             wstore.saveModule("p_wf", "core", text: "旧的核心思想", meta: ModuleMeta())
             wstore.saveModule("p_wf", "review", text: "## 主要问题\n旧的\n\n## 对研究者的启发\n旧的", meta: ModuleMeta())

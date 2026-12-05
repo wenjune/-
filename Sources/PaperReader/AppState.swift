@@ -54,6 +54,8 @@ struct PaperDetail {
     var notesList: [PDFNote] = []
     /// 翻译笔记
     var translations: [TransNote] = []
+    /// 思维导图（Markdown 大纲）
+    var mindmap = ""
     /// 速读第一节的总结
     var summary = ""
     /// 按这篇论文和阅读关注点生成的快捷问题
@@ -116,7 +118,7 @@ final class AppState: ObservableObject {
     private var noteTimer: Timer?
     private var toastTimer: Timer?
 
-    static let extraTabs = [("reviews", "真实审稿"), ("notes", "笔记")]
+    static let extraTabs = [("reviews", "真实审稿"), ("links", "关联"), ("notes", "笔记")]
     /// 审稿相关的步骤：放在真实审稿之后，一般带读用不到
     static let reviewSteps: Set<String> = ["review", "realreview"]
 
@@ -298,6 +300,7 @@ final class AppState: ObservableObject {
         d.persona = engine.persona(pid)
         d.notesList = store.annotations(pid)
         d.translations = store.translations(pid)
+        d.mindmap = store.mindmap(pid)
         d.questions = engine.paperQuestions(pid)
         d.summary = store.readString(pid, "summary.txt").trimmingCharacters(in: .whitespacesAndNewlines)
         d.pdfState = engine.pdfState(pid)
@@ -328,7 +331,11 @@ final class AppState: ObservableObject {
             Task { await refreshStorage(enforce: true) }
             if config.isConfigured { engine.identifyVenues(); engine.organize(onlyNew: true) }   // 新导入的自动识别来源、建议文件夹
             // 带读完成后，模型对内容最清楚：看一下现在的类别是否合适，不合适就给出建议
-            if config.isConfigured, run.kind == "pipeline", run.status == .done, let pid = run.paperID { engine.organize([pid]) }
+            if config.isConfigured, run.kind == "pipeline", run.status == .done, let pid = run.paperID {
+                engine.organize([pid])
+                // 顺便整理这篇论文和其他工作、理论的关系（关系图和"推荐接着读"用）
+                if store.links(pid) == nil { engine.extractLinks(pid) }
+            }
         }
     }
 
@@ -655,6 +662,24 @@ final class AppState: ObservableObject {
         store.updateMeta(pid) { $0.profile = id }
         refreshRow(pid)
         reloadDetail()
+    }
+
+    // MARK: 关联
+
+    /// 把推荐的相关论文加进资料库，并自动去找全文
+    func addRelated(_ r: PaperLinks.Related) {
+        let id = engine.addRelated(r)
+        reloadRows()
+        show("已加入资料库，正在找全文：\(r.title.prefix(40))")
+        if !store.hasText(id) { engine.runBatch([id], fetchOnly: true) }
+        syncBusy()
+    }
+
+    /// 从关系图窗口打开论文：回到主窗口
+    func openFromAnywhere(_ pid: String) {
+        selection = [pid]
+        open(pid)
+        NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }?.makeKeyAndOrderFront(nil)
     }
 
     // MARK: AI 整理

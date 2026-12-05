@@ -36,6 +36,7 @@ struct PaperView: View {
     @ViewBuilder var content: some View {
         switch state.tab {
         case "notes": NotesTab()
+        case "links": LinksTab()
         case "reviews": ReviewsTab()
         default: ModuleTab()
         }
@@ -231,6 +232,7 @@ struct StepBar: View {
                     step("reviews", "真实审稿" + badge("reviews"), nil)
                     ForEach(state.modules.filter { AppState.reviewSteps.contains($0.id) && (!$0.needsReviews || state.detail?.reviews.isEmpty == false) }) { m in step(m.id, m.title, icon(m.id)) }
                     Divider().frame(height: 16).padding(.horizontal, 4)
+                    step("links", "关联", nil)
                     step("notes", "笔记" + badge("notes"), nil)
                 }.padding(.horizontal, 16).padding(.vertical, 8)
             }
@@ -438,19 +440,36 @@ struct DigLive: View {
 struct NotesTab: View {
     @EnvironmentObject var state: AppState
     @State private var text = ""
-    @State private var loaded = ""
+    /// 0 笔记，1 思维导图，2 词云（界面自检时可以用环境变量指定）
+    @State private var mode = Int(ProcessInfo.processInfo.environment["PAPER_NOTES_MODE"] ?? "") ?? 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("自动保存为论文文件夹里的 notes.md，支持 Markdown。在分析或原文里选中文字后右键可以摘录到这里。").font(.caption).foregroundStyle(.secondary)
-            TextEditor(text: $text).font(.system(size: 14)).scrollContentBackground(.hidden)
-                .padding(8).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                .onChange(of: text) { _, t in if t != state.detail?.notes { state.saveNotes(t) } }
+            HStack {
+                Picker("", selection: $mode) { Text("笔记").tag(0); Text("思维导图").tag(1); Text("词云").tag(2) }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                Text(mode == 0 ? "自动保存为论文文件夹里的 notes.md，支持 Markdown。选中分析或原文里的文字，右键可以摘录到这里。" : mode == 1 ? "存成论文文件夹里的 mindmap.md；拖动平移，双指捏合缩放。" : "带读分析和笔记里出现得最多的词。")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            switch mode {
+            case 1: if let pid = state.currentID { MindMapPane(pid: pid) }
+            case 2: CloudView(terms: cloudTerms)
+            default:
+                TextEditor(text: $text).font(.system(size: 14)).scrollContentBackground(.hidden)
+                    .padding(8).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                    .onChange(of: text) { _, t in if t != state.detail?.notes { state.saveNotes(t) } }
+            }
         }
         .padding(.horizontal, 20).padding(.vertical, 12)
         .onAppear(perform: load)
         .onChange(of: state.currentID) { _, _ in load() }
         .onChange(of: state.detail?.notes) { _, n in if let n, n != text { text = n } }
+    }
+
+    var cloudTerms: [(word: String, count: Int)] {
+        guard let d = state.detail else { return [] }
+        // 去掉出处标记再统计
+        let all = (d.results.values.map(\.text) + [d.notes]).joined(separator: "\n").replacingOccurrences(of: "【[^】]*】", with: " ", options: .regularExpression)
+        return WordCloud.terms(all, limit: 70)
     }
 
     func load() { text = state.detail?.notes ?? "" }

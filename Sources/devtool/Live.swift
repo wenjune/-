@@ -99,6 +99,21 @@ extension Checks {
         print("改名建议：\(store.renames().map { "\($0.from) → \($0.to)" })")
     }
 
+    @MainActor static func liveLinks(_ paper: String) async {
+        let store = Store()
+        let eng = Engine(store: store, secrets: FileSecrets())
+        guard let pid = store.library().order.first(where: { store.hasText($0) && (paper.isEmpty || $0.contains(paper)) }) else { print("没有带全文的论文"); return }
+        print("论文：\(store.meta(pid)?.title ?? "")")
+        let r1 = eng.extractLinks(pid)
+        await r1.wait()
+        print("整理关联：\(r1.status == .done ? "完成" : "失败 " + r1.error)")
+        for c in store.links(pid)?.concepts ?? [] { print("  [\(c.kind)] \(c.name)：\(c.note)") }
+        for r in store.links(pid)?.related ?? [] { print("  〔\(r.relation)〕\(r.title.prefix(70)) — \(r.authors) \(r.year)：\(r.why)") }
+        let r2 = eng.makeMindmap(pid)
+        await r2.wait()
+        print("思维导图：\(r2.status == .done ? "完成" : "失败 " + r2.error)\n\(store.mindmap(pid))")
+    }
+
     @MainActor static func liveFetch(_ pid: String) async {
         let store = Store()
         let eng = Engine(store: store, secrets: FileSecrets())

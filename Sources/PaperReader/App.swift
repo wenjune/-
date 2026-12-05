@@ -18,6 +18,7 @@ struct PaperReaderApp: App {
     var body: some Scene {
         Window("论文带读助手", id: "main") {
             RootView().environmentObject(state)
+                .background(GraphOpener())
                 .onAppear {
                     delegate.state = state
                     state.engine.openReviewFetch = { forum, wantPDF, log in
@@ -27,6 +28,13 @@ struct PaperReaderApp: App {
                 }
         }
         .defaultSize(width: 1280, height: 820)
+
+        // 整个资料库的关系图：单独一个窗口，不挤在阅读页面里
+        Window("关系图谱", id: "graph") {
+            GraphPage().environmentObject(state)
+        }
+        .defaultSize(width: 1100, height: 720)
+
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("检查更新…") { Task { await state.checkForUpdates(manual: true) } }
@@ -54,6 +62,16 @@ struct PaperReaderApp: App {
             }
         }
         Settings { SettingsView().environmentObject(state) }
+    }
+}
+
+/// 界面自检：PAPER_SHOW_GRAPH=1 时启动后打开关系图谱窗口
+struct GraphOpener: View {
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        Color.clear.onAppear {
+            if ProcessInfo.processInfo.environment["PAPER_SHOW_GRAPH"] != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { openWindow(id: "graph") } }
+        }
     }
 }
 
@@ -352,7 +370,7 @@ struct WelcomeView: View {
         ("由浅入深地读", "速读 → 思想与方法 → 启发。每一步先通读、再撰写、最后核对和原文是否一致；阅读目的决定写得概括还是精细，启发会结合你的研究方向。需要评审时再用后面的「审稿评价」。"),
         ("对照原文", "每个判断都附原文引句并自动核对：绿色表示核对到了，红色表示可能是模型编的。点击跳到原文并高亮那句话。"),
         ("批注与追问", "在原文上选中文字就能高亮、写批注、翻译（译过的句子会记住）；可以翻译全文并保留版式，扫描件自动加文字层；分析下方的问答框可以随时追问。"),
-        ("多设备同步", "设置云存储（如坚果云）后，论文、分析、笔记、批注都自动同步，多台设备填同一个地址就像登录了同一个账号；本地只是缓存。"),
+        ("关系图和思维导图", "AI 整理每篇论文用到的理论、方法和相关论文，画出资料库的关系图，并按引用推荐接着读什么；笔记可以生成思维导图和词云。多台设备通过云存储自动同步。"),
     ]
 
     var body: some View {

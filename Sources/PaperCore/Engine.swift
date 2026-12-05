@@ -52,6 +52,8 @@ public final class Engine: ObservableObject {
     var triedTextLayer = Set<String>()
     /// 这次运行里已经让模型整理过的论文（避免导入后反复问）
     var organized = Set<String>()
+    /// 关系有更新时加一（关系图据此刷新）
+    @Published public internal(set) var linksVersion = 0
     /// 最近一次整理里没有给出新建议的论文：模型的说法
     public internal(set) var organizeNotes: [String: String] = [:]
     /// 最近一次 AI 整理时模型的原始回复（排查用）
