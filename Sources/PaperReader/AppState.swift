@@ -322,6 +322,8 @@ final class AppState: ObservableObject {
         if ["pipeline", "batch", "fetch"].contains(run.kind) {
             Task { await refreshStorage(enforce: true) }
             if config.isConfigured { engine.identifyVenues(); engine.organize(onlyNew: true) }   // 新导入的自动识别来源、建议文件夹
+            // 带读完成后，模型对内容最清楚：看一下现在的类别是否合适，不合适就给出建议
+            if config.isConfigured, run.kind == "pipeline", run.status == .done, let pid = run.paperID { engine.organize([pid]) }
         }
     }
 
@@ -653,6 +655,23 @@ final class AppState: ObservableObject {
     // MARK: AI 整理
 
     func organize() { if needModel() { engine.organize(); show("正在整理，建议会显示在每篇论文下面") } }
+
+    /// 右键"重新推荐类别"：重新判断一次，当前类别合适时也给出明确的结果
+    func reorganize(_ ids: [String]) {
+        guard needModel() else { return }
+        show("正在重新推荐类别…")
+        engine.organize(ids, manual: true) { [weak self] kept in
+            self?.reloadRows()
+            self?.show(kept == ids.count ? (ids.count == 1 ? "当前类别合适，不需要调整" : "这 \(ids.count) 篇的类别都合适") : "新的建议显示在论文下面")
+        }
+    }
+
+    /// 移到一个文件夹（一篇论文只属于一个文件夹；nil 是未分类）
+    func moveToCollection(_ ids: [String], _ cid: String?) {
+        store.moveToCollection(ids, cid)
+        reloadRows()
+        if let c = currentID, ids.contains(c) { reloadDetail() }
+    }
 
     func acceptSuggestion(_ ids: [String]) {
         ids.forEach { store.acceptSuggestion($0) }

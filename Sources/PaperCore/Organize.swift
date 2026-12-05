@@ -35,6 +35,11 @@ extension Store {
         updateMeta(pid) { $0.collections = [c.id]; $0.suggest = nil; $0.ignoredSuggest = nil }
     }
 
+    /// 一篇论文只属于一个文件夹：移到指定的文件夹（nil 表示移到未分类）。只改分类，不动论文的任何文件
+    public func moveToCollection(_ ids: [String], _ cid: String?) {
+        for pid in ids { updateMeta(pid) { $0.collections = cid.map { [$0] } ?? []; if let s = $0.suggest, let c = cid, self.collections().first(where: { $0.id == c })?.name == s.folder { $0.suggest = nil } } }
+    }
+
     /// 忽略建议：同一个文件夹不再建议
     public func ignoreSuggestion(_ pid: String) {
         updateMeta(pid) { $0.ignoredSuggest = $0.suggest?.folder; $0.suggest = nil }
@@ -66,18 +71,24 @@ extension Engine {
 
     /// 给论文建议文件夹。ids 为空时整理整个资料库；onlyNew 只看还没分类、也没有建议过的（导入后自动跑）
     @discardableResult
-    public func organize(_ ids: [String]? = nil, onlyNew: Bool = false) -> LiveRun {
-        start(kind: "organize", pid: nil, title: "AI 整理", key: "organize") { [unowned self] run in
+    public func organize(_ ids: [String]? = nil, onlyNew: Bool = false, manual: Bool = false, onKept: (@MainActor (Int) -> Void)? = nil) -> LiveRun {
+        start(kind: "organize", pid: nil, title: "AI 整理", key: ids?.count == 1 ? "organize:\(ids![0])" : "organize") { [unowned self] run in
             let lib = self.store.library()
             var targets = (ids ?? lib.order).compactMap { lib.papers[$0] }
             if onlyNew { targets = targets.filter { ($0.collections ?? []).isEmpty && $0.suggest == nil && $0.ignoredSuggest == nil && !self.organized.contains($0.id) } }
             guard !targets.isEmpty else { return }
             targets.forEach { self.organized.insert($0.id) }
+            // 研究者主动要求重新推荐：以前忽略过的不再屏蔽
+            if manual { targets.forEach { m in self.store.updateMeta(m.id) { $0.ignoredSuggest = nil; $0.suggest = nil } } }
+            var kept = 0
             let cols = self.store.collections()
             func names(_ m: PaperMeta) -> String { (m.collections ?? []).compactMap { id in cols.first { $0.id == id }?.name }.joined(separator: "、") }
             let folders = cols.map { c in
                 let inside = lib.order.compactMap { lib.papers[$0] }.filter { ($0.collections ?? []).contains(c.id) }
-                return "- \(c.name)（\(inside.count) 篇）：" + inside.prefix(4).map { String($0.title.prefix(50)) }.joined(separator: "；")
+                // 每个文件夹给几篇代表论文的题目和一句话内容，模型才知道这个文件夹实际装的是什么
+                return "- \(c.name)（\(inside.count) 篇）\n" + inside.prefix(6).map { m in
+                    "    · \(m.title.prefix(60))" + { let s = self.store.readString(m.id, "summary.txt"); return s.isEmpty ? "" : "：\(s.prefix(70))" }()
+                }.joined(separator: "\n")
             }.joined(separator: "\n")
             var proposed: [String] = []
             var renames = onlyNew ? self.store.renames() : []
@@ -88,15 +99,16 @@ extension Engine {
                     var body = self.store.readString(m.id, "summary.txt")
                     if body.isEmpty { body = m.note }
                     if body.isEmpty { body = self.pages(for: m.id)?.raw.first.map { String($0.prefix(500)) } ?? "" }
-                    return "<论文 id=\"\(m.id)\">\n题目：\(m.title)\n现在的文件夹：\(names(m).isEmpty ? "（未分类）" : names(m))\n内容：\(body.prefix(400))\n</论文>"
+                    return "<论文 id=\"\(m.id)\">\n题目：\(m.title)\n现在的文件夹：\(names(m).isEmpty ? "（未分类）" : names(m))\n内容：\(body.prefix(600))\n</论文>"
                 }.joined(separator: "\n\n")
                 let user = "已有的文件夹：\n\(folders.isEmpty ? "（还没有文件夹）" : folders)" + (proposed.isEmpty ? "" : "\n\n这一轮已经提出的新文件夹（合适就继续用，不要再造相近的）：\(proposed.joined(separator: "、"))")
-                    + (self.config.focus.isEmpty ? "" : "\n\n研究者的方向：\(self.config.focus)") + "\n\n待整理的论文：\n\n" + items
+                    + (self.config.focus.isEmpty ? "" : "\n\n研究者的方向：\(self.config.focus)") + (manual ? "\n\n研究者主动要求重新判断这些论文的类别：请给出最合适的文件夹，可以和现在的一样（一样时 folder 写现在的文件夹名）。" : "") + "\n\n待整理的论文：\n\n" + items
                 let c = try await self.call(run, role: "strong", messages: [LLMMessage(role: "system", text: self.prompts.text("_organize.md")), LLMMessage(role: "user", text: user)])
                 let out = Engine.parseOrganize(c.result.text)
                 for p in out.papers where batch.contains(where: { $0.id == p.id }) {
-                    guard let m = self.store.meta(p.id), !p.folder.isEmpty, names(m) != p.folder, m.ignoredSuggest != p.folder else {
+                    guard let m = self.store.meta(p.id), !p.folder.isEmpty, names(m) != p.folder, manual || m.ignoredSuggest != p.folder else {
                         if self.store.meta(p.id)?.suggest != nil, !onlyNew { self.store.updateMeta(p.id) { $0.suggest = nil } }
+                        kept += 1
                         continue
                     }
                     let exists = cols.contains { $0.name == p.folder }
@@ -112,6 +124,7 @@ extension Engine {
             }
             self.store.setRenames(renames)
             self.onPaperChanged?(targets[0].id)
+            onKept?(kept)
         }
     }
 

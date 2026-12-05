@@ -14,7 +14,10 @@ struct PaperView: View {
                     HeaderView()
                     StepBar()
                     Divider()
-                    content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // 内容区占剩下的空间；内容自己的最小高度再大也不会把下面的问答栏挤出窗口
+                    Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay(alignment: .top) { content.frame(maxWidth: .infinity, maxHeight: .infinity) }
+                        .clipped()
                     ChatDock(total: geo.size.height)
                 }
             }

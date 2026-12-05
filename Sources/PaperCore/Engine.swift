@@ -255,8 +255,52 @@ public final class Engine: ObservableObject {
         } catch {
             if Task.isCancelled { throw CancellationError() }
             errors.append(error.localizedDescription)
-            throw FetchError.failed(errors.joined(separator: "；"))
+            // 常规途径拿不到：让模型联网搜索这篇论文的全文并下载
+            if let (data, src) = await searchFullText(meta, run), let info = try? await ingest(pid, data: data, source: src) {
+                run.addLog("全文就绪：\(info.nPages) 页（来自 \(src)）")
+                return
+            }
+            throw FetchError.failed(errors.joined(separator: "；") + "；联网搜索也没有找到可以直接下载的全文")
         }
+    }
+
+    /// 联网搜索这篇论文的全文：搜索 → 模型从结果里挑出最可能的 PDF 链接 → 逐个下载，核对首页和标题对得上才算
+    func searchFullText(_ meta: PaperMeta, _ run: LiveRun) async -> (Data, String)? {
+        guard config.isConfigured, let web = Finder.webSearch(config, secrets: secrets), meta.title.count > 6, !meta.title.hasPrefix("http") else { return nil }
+        run.addLog("联网搜索全文…")
+        var hits: [FeedItem] = []
+        for q in ["\"\(meta.title.prefix(100))\" pdf", "\(meta.title.prefix(100)) arxiv OR openreview OR 全文"] {
+            hits += (try? await Finder.web(FindQuery(source: "web", q: q), web, question: "", session: fetcher.session)) ?? []
+        }
+        guard !hits.isEmpty else { return nil }
+        let list = hits.prefix(16).map { "- \($0.title)\n  \($0.pdfURL.isEmpty ? $0.url : $0.pdfURL)\n  \($0.abstract.prefix(120))" }.joined(separator: "\n")
+        guard let c = try? await call(run, role: "fast", messages: [LLMMessage(role: "system", text: prompts.text("_fulltext.md")),
+                                                                    LLMMessage(role: "user", text: "要找的论文：\(meta.title)\n\n搜索结果：\n\(list)")]),
+              let a = c.result.text.firstIndex(of: "{"), let b = c.result.text.lastIndex(of: "}"), a < b,
+              let d = try? JSONSerialization.jsonObject(with: Data(c.result.text[a...b].utf8)) as? [String: Any], let urls = d["urls"] as? [String] else { return nil }
+        for u in urls.prefix(5) {
+            if Task.isCancelled { return nil }
+            run.addLog("尝试下载 \(u.prefix(80))")
+            var link = u
+            if let g = Finder.arxivIDRx.groups(u), let ax = g[1] ?? g[2] { link = "https://arxiv.org/pdf/\(ax)" }
+            guard let data = try? await fetcher.downloadPDF(link), let doc = PDFDocument(data: data), let head = doc.page(at: 0)?.string else { continue }
+            // 首页要能对上标题，免得下到别的论文
+            if Finder.similarity(meta.title, String(head.prefix(900))) >= 0.0, Engine.titleMatches(meta.title, head) { return (data, link) }
+            run.addLog("这个链接下载到的不是这篇论文，跳过")
+        }
+        return nil
+    }
+
+    /// 标题里的词大部分都出现在首页开头
+    nonisolated static func titleMatches(_ title: String, _ head: String) -> Bool {
+        let h = head.prefix(1500).lowercased()
+        if title.unicodeScalars.contains(where: { $0.value >= 0x4E00 && $0.value <= 0x9FFF }) {
+            let t = title.filter { !$0.isWhitespace && !$0.isPunctuation }
+            return h.filter { !$0.isWhitespace }.contains(t.prefix(8).lowercased())
+        }
+        let words = title.lowercased().split { !$0.isLetter && !$0.isNumber }.filter { $0.count > 2 }
+        guard !words.isEmpty else { return false }
+        return Double(words.filter { h.contains($0) }.count) / Double(words.count) >= 0.7
     }
 
     @discardableResult

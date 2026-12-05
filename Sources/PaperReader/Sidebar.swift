@@ -120,20 +120,20 @@ struct SidebarView: View {
         let ids = state.selection.contains(r.id) ? Array(state.selection) : [r.id]
         if ids.count > 1 { Button("在标签页中打开这 \(ids.count) 篇") { state.openMany(ids) } } else { Button("在新标签页中打开") { state.open(r.id) } }
         if ids.count == 1, r.hasTranslated { Button("移除译文 PDF") { state.engine.removeTranslatedPDF(r.id); state.refreshRow(r.id) } }
-        Button("AI 建议文件夹") { if state.needModel() { state.engine.organize(ids) } }
+        Button("重新推荐类别") { state.reorganize(ids) }
         Button("重新识别来源和等级") { state.engine.identifyVenues(ids, force: true) }
         Menu("重要程度") {
             ForEach((1...5).reversed(), id: \.self) { i in Button(String(repeating: "●", count: i) + String(repeating: "○", count: 5 - i) + "  \(i)") { state.setImportance(ids, i) } }
             Button("清除") { for id in ids { state.store.updateMeta(id) { $0.importance = nil }; state.refreshRow(id) } }
         }
         Button("打标签…（⌘T）") { state.openTags(ids) }
-        Menu("放进文件夹") {
+        Menu("移到文件夹") {
             ForEach(state.collections) { c in
-                let inside = ids.allSatisfy { id in state.rows.first { $0.id == id }?.meta.collections?.contains(c.id) == true }
-                Button((inside ? "✓ " : "") + c.name) { state.setCollection(ids, c.id, member: !inside) }
+                let inside = ids.allSatisfy { id in state.rows.first { $0.id == id }?.meta.collections == [c.id] }
+                Button((inside ? "✓ " : "　 ") + c.name) { state.moveToCollection(ids, c.id) }
             }
-            if !state.collections.isEmpty { Divider() }
-            Button("新建文件夹并放进去…") { if let n = askName("新建文件夹", "") { state.newCollection(n, adding: ids) } }
+            if !state.collections.isEmpty { Divider(); Button("移到未分类") { state.moveToCollection(ids, nil) } }
+            Button("新建文件夹并移进去…") { if let n = askName("新建文件夹", "") { state.newCollection(n); if let c = state.collections.last { state.moveToCollection(ids, c.id) } } }
         }
         Divider()
         let many = ids.count > 1 ? "（\(ids.count) 篇）" : ""
@@ -351,7 +351,8 @@ struct CollectionsList: View {
         .dropDestination(for: String.self) { items, _ in
             let ids = items.flatMap { $0.split(separator: "\n").map(String.init) }
             guard !ids.isEmpty, id != "" else { return false }
-            if id == "_none" { for c in state.collections { state.setCollection(ids, c.id, member: false) } } else { state.setCollection(ids, id, member: true) }
+            // 拖动就是移动：论文只留在拖到的这个文件夹里
+            state.moveToCollection(ids, id == "_none" ? nil : id)
             return true
         } isTargeted: { target = $0 ? id : (target == id ? nil : target) }
         .contextMenu {

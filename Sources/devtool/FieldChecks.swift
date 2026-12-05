@@ -388,6 +388,15 @@ extension Checks {
             wstore.updateMeta("p_wf") { $0.suggest = FolderSuggestion(folder: "别的", isNew: true, reason: "") }
             wstore.ignoreSuggestion("p_wf")
             check("忽略建议后记住，不再建议同一个文件夹", wstore.meta("p_wf")?.suggest == nil && wstore.meta("p_wf")?.ignoredSuggest == "别的")
+            wstore.updateMeta("p_wf") { $0.suggest = nil }
+            var keptN = -1
+            await weng.organize(["p_wf"], manual: true) { keptN = $0 }.wait()
+            check("重新推荐类别：以前忽略过的不再屏蔽；模型认为当前类别合适时明确告知", wstore.meta("p_wf")?.ignoredSuggest == nil && keptN == 1 && wstore.meta("p_wf")?.suggest == nil, "\(keptN)")
+            let other = wstore.addCollection("别的方向")
+            wstore.moveToCollection(["p_wf"], other.id)
+            check("拖动是移动：论文只留在新的文件夹里，笔记不受影响", wstore.meta("p_wf")?.collections == [other.id] && wstore.readString("p_wf", "notes.md") == "整理前的笔记")
+            wstore.moveToCollection(["p_wf"], nil)
+            check("移到未分类", wstore.meta("p_wf")?.collections == [])
             check("拖入的 PDF：解析模型的判断，解析不出来算拿不准", Engine.parseRelation("好的 {\"relation\": \"translation\", \"reason\": \"x\"}") == "translation" && Engine.parseRelation("不知道") == "unsure" && Engine.parseRelation("{\"relation\": \"别的\"}") == "unsure")
             let trOut = wstore.translatedPDFURL("p_wf")
             if fm.fileExists(atPath: trOut.path) {
