@@ -24,3 +24,4 @@
 - 窗口最小高度：系统按内容的最小宽度计算窗口的最小高度。侧边栏、原文栏里不在滚动区域内的文字不要用 `fixedSize(horizontal: false, vertical: true)`，要给 `lineLimit`，否则文字按极窄的宽度折行，窗口的最小高度会超过屏幕。排查用 `PAPER_TEST_LAYOUT=1`（打印窗口的最小内容尺寸和每一栏想要的高度），配合 `PAPER_TEST_FALLBACK=1`（显示备用模型提示）、`PAPER_TEST_FULLSCREEN=1|exit`、`PAPER_TEST_ZOOM=1`、`PAPER_TEST_OVERSIZE=1`。自检退出时会把窗口位置的偏好设置原样写回（`SelfTest`），不改动研究者自己的窗口。
 - 用真实配置排查：`PAPER_DATA_DIR=<资料库副本> devtool --organize [论文id]` 跑一次 AI 整理并打印模型的原始回复；`devtool --fetch <论文id>` 试一次获取全文并打印每一步。会改动 PAPER_DATA_DIR 指向的资料库，所以要指向副本。
 - 获取全文的顺序（`Engine.ensureText`）：原始链接 → arXiv 同名预印本 → OpenAlex 的其他开放获取位置（`Fetcher.openAlexLocations`）和论文自己的介绍页 → 联网搜索。`Fetcher.resolvePDF` 遇到网页会从里面找 PDF（citation_pdf_url、普通链接、DSpace 接口）。
+- 提示词分层：`_system.md`（给模型的信息、准确性底线、格式）→ 步骤提示词（任务和小节）→ 阅读目的的写法（`Purpose.style`）→ 阅读边界（`_rules.md` 是默认条目，研究者的修改存在 custom.json 的 `rules`，按条目三方合并，见 `PromptLibrary.rules()`）→ 补充要求。写法方面的要求放进 `_rules.md`，不要写进步骤提示词。速读不做复核。改提示词后用 `devtool --live <步骤> [论文id片段]` 在资料库副本上实测。

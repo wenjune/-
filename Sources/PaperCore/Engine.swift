@@ -161,7 +161,7 @@ public final class Engine: ObservableObject {
     public func promptText(_ name: String) -> String {
         guard PromptCustom.toolFiles.contains(where: { $0.file == name }) else { return prompts.text(name) }
         let c = prompts.custom()
-        return (c.edits[name]?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? prompts.text(name)) + PromptCustom.block([c.adds[name] ?? ""])
+        return (c.edits[name]?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? prompts.text(name)) + prompts.rulesBlock() + PromptCustom.block([c.adds[name] ?? ""])
     }
     /// 正在生成身份设定的论文（见 Persona.swift）
     var personaTasks: [String: Task<Void, Never>] = [:]
@@ -506,7 +506,7 @@ public final class Engine: ObservableObject {
         let pp = Purpose.get(purpose ?? config.purpose)
         let c = prompts.custom()
         let style = pp.isCustom ? pp.style : (c.edits["p:" + pp.id]?.text ?? pp.style)
-        return "<任务：\(m.title)>\n\(b)\n</任务>\n\n<写法：阅读目的「\(pp.name)」>\n\(style)\n</写法>"
+        return "<任务：\(m.title)>\n\(b)\n</任务>\n\n<写法：阅读目的「\(pp.name)」>\n\(style)\n</写法>" + prompts.rulesBlock()
             + PromptCustom.block([c.adds["all"] ?? "", c.adds["m:" + m.id] ?? "", pp.isCustom ? "" : (c.adds["p:" + pp.id] ?? "")])
     }
 
@@ -694,8 +694,8 @@ public final class Engine: ObservableObject {
             extra = "\n\n研究者读了上一版之后提出的要求（必须满足）：\(instruction)\n在上一版的基础上修改：要求涉及的地方按要求重写，其余部分保留原来的判断和出处，不要无故改动。"
         }
         let rule = extra + (m.id == "brief" ? "" : "\n\n写作要求：详略按上面〈写法〉。在前序带读结果的基础上深入，不要复述前面已经说过的结论，不要铺垫和总结套话。")
-        // 只在这一步的第一次调用里检查前面的分析，免得逐节撰写时每一节前面都冒出一段更正
-        let correction = m.id == "brief" ? "" : "\n\n如果发现前序带读结果里有和原文不符、推理有误或说过头的地方，在最前面加一节「## 对前面分析的更正」，逐条写明是哪一步的哪个说法、原文实际怎么说【出处】、应该怎么改；没有发现就不要写这一节。"
+        // 只在这一步的最后一次调用里检查前面的分析，放在末尾：读的人先看到正文，更正不抢在前面
+        let correction = m.id == "brief" ? "" : "\n\n写完之后，如果发现前序带读结果里有会让研究者对这篇论文产生错误理解的地方（和原文不符、推理有误或说过头），在最后加一节「## 对前面分析的更正」，最多 3 条，每条一两句：哪一步的哪个说法、原文实际怎么说【出处】。数字和表格上的小出入不算；没有就不要写这一节。"
         // 速读本身就短，一次写完；深读各步按小节分几次写
         let groups = m.id == "brief" ? [(intro: m.body, body: "")] : Engine.sectionGroups(m.body, per: 1)
         // 深读分三段走（像 Claude Code、Codex 那样先摸清情况、再动手、最后自查）：
@@ -728,7 +728,7 @@ public final class Engine: ObservableObject {
             if staged { run.addLog("第 2 步：逐节撰写…") }
             for (i, g) in groups.enumerated() {
                 try Task.checkCancellation()
-                user = base + "\n\n" + taskPrompt(m, body: g.intro + "\n\n本次只写下面这几节，标题保持原样，写完就停，不要写其他节：\n\n" + g.body, title: title, purpose: store.meta(pid)?.purpose) + rule + (i == 0 ? correction : "\n\n不要写「对前面分析的更正」，也不要重复前面几节已经写过的内容。")
+                user = base + "\n\n" + taskPrompt(m, body: g.intro + "\n\n本次只写下面这几节，标题保持原样，写完就停，不要写其他节：\n\n" + g.body, title: title, purpose: store.meta(pid)?.purpose) + rule + (i == groups.count - 1 ? correction : "\n\n不要写「对前面分析的更正」。") + (i == 0 ? "" : "\n不要重复前面几节已经写过的内容。")
                 var msgs = [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user, images: i == 0 ? ctx.images : [])]
                 if !done.isEmpty { msgs[1].text += "\n\n<已经写好的部分（不要重复）>\n\(done.suffix(6000))\n</已经写好的部分>" }
                 let part = try await callStrippingImages(run, role: role, messages: msgs)
@@ -776,8 +776,8 @@ public final class Engine: ObservableObject {
                 usage = Usage(input: usage.input + fixed.usage.input, output: usage.output + fixed.usage.output)
             } catch is CancellationError { throw CancellationError() } catch { run.addLog("引文修正没有完成：\(error.localizedDescription)") }
         }
-        // 第 3 步：复核。对照原文检查稿子，有遗漏或说错时补一节"复核补充"
-        if staged, !cut {
+        // 第 3 步：复核。对照原文检查稿子和原文是否一致，不一致的地方写"复核更正"。速读求快，不做这一步
+        if staged, !cut, m.id != "brief" {
             run.addLog("第 3 步：对照原文复核…")
             if let check = try? await call(run, role: role, messages: [
                 LLMMessage(role: "system", text: system + "\n\n" + prompts.text("_check.md").replacingOccurrences(of: "{{task}}", with: m.title)),

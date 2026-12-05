@@ -13,6 +13,15 @@ public struct PromptEdit: Codable, Equatable, Sendable {
     public var updated: Double
 }
 
+/// 阅读边界：研究者定的"要这样写 / 不要这样写"，每行一条，对所有带读步骤和问答生效。
+/// base 记下修改时的默认条目：以后 App 更新了默认条目，新增的会补进来，研究者自己加的和改过的都保留
+public struct PromptRules: Codable, Equatable, Sendable {
+    public var yes: [String]
+    public var no: [String]
+    public var baseYes: [String]
+    public var baseNo: [String]
+}
+
 public struct PromptItem: Identifiable, Hashable, Sendable {
     /// m:模块 id / p:阅读目的 id / 文件名（辅助提示词）
     public var id: String
@@ -26,6 +35,8 @@ public struct PromptCustom: Codable, Equatable, Sendable {
     public var edits: [String: PromptEdit] = [:]
     /// 补充：接在这一项提示词（默认的或改过的）后面的额外要求；"all" 对所有带读步骤生效
     public var adds: [String: String] = [:]
+    /// 阅读边界；nil 表示用默认的
+    public var rules: PromptRules?
     public var updated: Double = 0
     // 0.4.0 的"补充要求"，读进来后合并成当前提示词
     public var global: String?
@@ -40,6 +51,7 @@ public struct PromptCustom: Codable, Equatable, Sendable {
         let c = try d.container(keyedBy: CodingKeys.self)
         edits = (try? c.decodeIfPresent([String: PromptEdit].self, forKey: .edits)) ?? [:]
         adds = (try? c.decodeIfPresent([String: String].self, forKey: .adds)) ?? [:]
+        rules = try? c.decodeIfPresent(PromptRules.self, forKey: .rules)
         updated = (try? c.decodeIfPresent(Double.self, forKey: .updated)) ?? 0
         global = try? c.decodeIfPresent(String.self, forKey: .global)
         modules = try? c.decodeIfPresent([String: String].self, forKey: .modules)
@@ -87,9 +99,68 @@ extension PromptLibrary {
             + PromptCustom.toolFiles.map { PromptItem(id: $0.file, name: $0.name, group: "问答与工具", hint: $0.hint) }
     }
 
+    // MARK: 阅读边界
+
+    static func parseRules(_ text: String) -> (yes: [String], no: [String]) {
+        var yes: [String] = [], no: [String] = [], inNo = false
+        for line in text.components(separatedBy: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("不要") && t.hasSuffix("：") { inNo = true; continue }
+            if t.hasPrefix("要") && t.hasSuffix("：") { inNo = false; continue }
+            guard t.hasPrefix("- ") else { continue }
+            let item = String(t.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            if !item.isEmpty { if inNo { no.append(item) } else { yes.append(item) } }
+        }
+        return (yes, no)
+    }
+
+    /// 把文本框里的内容拆成条目：每行一条，去掉开头的"- "和空行
+    public static func lines(_ text: String) -> [String] {
+        text.components(separatedBy: "\n").map { l -> String in
+            let t = l.trimmingCharacters(in: .whitespaces)
+            return (t.hasPrefix("- ") ? String(t.dropFirst(2)) : t).trimmingCharacters(in: .whitespaces)
+        }.filter { !$0.isEmpty }
+    }
+
+    /// 随 App 自带的默认条目
+    public func defaultRules() -> (yes: [String], no: [String]) { PromptLibrary.parseRules(text("_rules.md")) }
+
+    /// 现在生效的条目。研究者改过时：TA 的条目都保留；默认里后来新增的补在后面；默认里后来去掉、TA 又没动过的一起去掉
+    public func rules() -> (yes: [String], no: [String]) {
+        let d = defaultRules()
+        guard let u = custom().rules else { return d }
+        func merge(_ user: [String], _ base: [String], _ def: [String]) -> [String] {
+            user.filter { !(base.contains($0) && !def.contains($0)) } + def.filter { !base.contains($0) && !user.contains($0) }
+        }
+        return (merge(u.yes, u.baseYes, d.yes), merge(u.no, u.baseNo, d.no))
+    }
+
+    public var rulesEdited: Bool { custom().rules != nil }
+
+    public func saveRules(yes: [String], no: [String]) {
+        var c = custom()
+        let d = defaultRules()
+        c.rules = yes == d.yes && no == d.no ? nil : PromptRules(yes: yes, no: no, baseYes: d.yes, baseNo: d.no)
+        saveCustomFile(c)
+    }
+
+    public func resetRules() {
+        var c = custom()
+        c.rules = nil
+        saveCustomFile(c)
+    }
+
+    /// 接在任务后面的〈边界〉
+    public func rulesBlock() -> String {
+        let r = rules()
+        guard !r.yes.isEmpty || !r.no.isEmpty else { return "" }
+        return "\n\n<边界>" + (r.yes.isEmpty ? "" : "\n要这样写：\n" + r.yes.map { "- " + $0 }.joined(separator: "\n"))
+            + (r.no.isEmpty ? "" : "\n不要这样写：\n" + r.no.map { "- " + $0 }.joined(separator: "\n")) + "\n</边界>"
+    }
+
     /// 只读的系统流程提示词
     public func systemFiles() -> [String] {
-        let editable = Set(PromptCustom.toolFiles.map(\.file))
+        let editable = Set(PromptCustom.toolFiles.map(\.file) + ["_rules.md"])
         return allFiles().filter { $0.hasPrefix("_") && !editable.contains($0) }
     }
 

@@ -226,7 +226,7 @@ struct ReadingSettings: View {
             Section("深读流程") {
                 Toggle("分三步深读：先通读记笔记，再逐节撰写，最后对照原文复核", isOn: $state.config.deepWorkflow)
                 Toggle("导入纯图片的 PDF（扫描件）时自动加文字层", isOn: $state.config.autoTextLayer)
-                Text("带读的每一步都这样做：复核只核对分析和原文是否一致（数字、出处、有没有曲解），不一致的地方会在末尾写出更正。代价是每一步多两次调用；关掉后每一步一次写完，更快但更容易出错。").font(.caption).foregroundStyle(.secondary)
+                Text("每一步先通读记笔记，再撰写；思想与方法、启发、审稿评价写完后还会核对和原文是否一致，不一致的地方在末尾写出更正。速读求快，不做复核。关掉后每一步一次写完，更快但更容易出错。").font(.caption).foregroundStyle(.secondary)
             }
             Section("审稿评价") {
                 Picker("方式", selection: $state.config.reviewStyle) {
@@ -254,18 +254,29 @@ struct PromptSettings: View {
     /// 每一项正在编辑、还没保存的内容（切换到别的项不会丢）
     @State private var drafts: [String: String] = [:]
     @State private var addDrafts: [String: String] = [:]
+    /// 阅读边界正在编辑、还没保存的内容
+    @State private var ruleYes: String?
+    @State private var ruleNo: String?
     @State private var showEdit = ProcessInfo.processInfo.environment["PAPER_PROMPT_EXPAND"] != nil
     @State private var version = 0
 
     var pl: PromptLibrary { state.engine.prompts }
     var items: [PromptItem] { _ = version; return pl.editableItems() }
-    static let names = ["_persona.md": "阅读身份", "_system.md": "总原则", "_notes.md": "深读第 1 步：通读记笔记", "_check.md": "深读第 3 步：复核", "_fix.md": "深读第 3 步：复核补充",
+    static let names = ["_persona.md": "阅读身份", "_system.md": "总原则", "_notes.md": "第 1 步：通读记笔记", "_check.md": "第 3 步：复核", "_fix.md": "第 3 步：复核更正",
                         "_repair.md": "引文修正", "_find_plan.md": "找论文：拟检索式", "_find_more.md": "找论文：补搜", "_find_report.md": "找论文：检索报告", "_screen.md": "筛选打分", "_venue.md": "识别来源和等级",
                         "_suggest.md": "追问建议", "_paper_q.md": "快捷问题", "_panel_r1.md": "审稿人 A", "_panel_r2.md": "审稿人 B", "_panel_r3.md": "审稿人 C", "_panel_ac.md": "主审汇总"]
 
     var body: some View {
         HSplitView {
             List(selection: Binding(get: { sel }, set: { if let v = $0 { sel = v } })) {
+                Section("阅读边界") {
+                    HStack(spacing: 4) {
+                        Text("要这样写 / 不要这样写").lineLimit(1)
+                        Spacer()
+                        if rulesDirty { Circle().fill(Color.accentColor).frame(width: 6, height: 6).help("有没保存的修改") }
+                        if pl.rulesEdited { Text("已修改").font(.caption2).foregroundStyle(.orange) }
+                    }.tag("rules")
+                }
                 ForEach(["带读步骤", "阅读目的", "问答与工具"], id: \.self) { g in
                     Section(g) {
                         ForEach(items.filter { $0.group == g }) { it in
@@ -298,8 +309,53 @@ struct PromptSettings: View {
 
     func dirty(_ id: String) -> Bool { drafts[id] != nil || addDrafts[id] != nil }
 
+    var rulesDirty: Bool {
+        guard let y = ruleYes, let n = ruleNo else { return false }
+        let r = pl.rules()
+        return PromptLibrary.lines(y) != r.yes || PromptLibrary.lines(n) != r.no
+    }
+
+    /// 阅读边界：两个文本框，每行一条
+    var rulesDetail: some View {
+        let r = pl.rules()
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("阅读边界").font(.headline)
+            Text("告诉 AI 带读时要怎么写、不要怎么写。对速读、思想与方法、启发、问答等所有带读内容生效。每行一条，可以改、删默认的，也可以加自己的；你写的内容更新 App 后会保留，以后新增的默认条目会补在后面。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("要这样写").font(.callout.weight(.semibold))
+            TextEditor(text: Binding(get: { ruleYes ?? r.yes.joined(separator: "\n") }, set: { ruleYes = $0; if ruleNo == nil { ruleNo = r.no.joined(separator: "\n") } }))
+                .font(.system(size: 13)).frame(minHeight: 120, maxHeight: .infinity)
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.green.opacity(0.35)))
+            Text("不要这样写").font(.callout.weight(.semibold))
+            TextEditor(text: Binding(get: { ruleNo ?? r.no.joined(separator: "\n") }, set: { ruleNo = $0; if ruleYes == nil { ruleYes = r.yes.joined(separator: "\n") } }))
+                .font(.system(size: 13)).frame(minHeight: 120, maxHeight: .infinity)
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.red.opacity(0.3)))
+            Divider()
+            HStack {
+                Button("恢复默认…") {
+                    let a = NSAlert()
+                    a.alertStyle = .warning
+                    a.messageText = "放弃对阅读边界的修改，恢复默认条目？"
+                    a.informativeText = "你自己加的和改过的条目都会丢掉，恢复后不能撤销。其他提示词不受影响。"
+                    a.addButton(withTitle: "恢复默认")
+                    a.addButton(withTitle: "取消")
+                    guard a.runModal() == .alertFirstButtonReturn else { return }
+                    pl.resetRules(); ruleYes = nil; ruleNo = nil; version += 1
+                }.disabled(!pl.rulesEdited && !rulesDirty)
+                if rulesDirty { Button("撤销未保存的修改") { ruleYes = nil; ruleNo = nil } }
+                Spacer()
+                Button("保存") {
+                    pl.saveRules(yes: PromptLibrary.lines(ruleYes ?? ""), no: PromptLibrary.lines(ruleNo ?? ""))
+                    ruleYes = nil; ruleNo = nil; version += 1
+                }.disabled(!rulesDirty).keyboardShortcut("s")
+            }
+        }
+    }
+
     @ViewBuilder var detail: some View {
-        if sel.hasPrefix("sys:") {
+        if sel == "rules" {
+            rulesDetail
+        } else if sel.hasPrefix("sys:") {
             let f = String(sel.dropFirst(4))
             VStack(alignment: .leading, spacing: 8) {
                 Text(Self.names[f] ?? f).font(.headline)

@@ -352,7 +352,7 @@ extension Checks {
 
         // 提示词覆盖
         let pl = PromptLibrary(store: s2)
-        check("自带提示词可读", pl.text("_system.md").contains("证据优先") && pl.modules().count == 5)
+        check("自带提示词可读", pl.text("_system.md").contains("准确性底线") && pl.modules().count == 5)
         let name = "03_deep.md"
         // 旧版本整份覆盖的提示词：移到"旧版改动"保存，不再生效
         try? fm.createDirectory(at: s2.userPromptsDir, withIntermediateDirectories: true)
