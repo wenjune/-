@@ -17,11 +17,11 @@ if [ "${1:-}" = "--sdk-args" ]; then echo "${SDK_ARGS[@]:-}"; exit 0; fi
 
 echo "==> 编译中（arm64）…"
 # 编译失败时必须停下，不能拿上一次的产物继续打包
-if ! swift build -c release --arch arm64 "${SDK_ARGS[@]}" > /tmp/paperreader-build.log 2>&1; then
+if ! swift build -c release --arch arm64 ${SDK_ARGS[@]+"${SDK_ARGS[@]}"} > /tmp/paperreader-build.log 2>&1; then
     grep -E "error" /tmp/paperreader-build.log | head -10
     echo "编译失败"; exit 1
 fi
-BIN="$(swift build -c release --arch arm64 "${SDK_ARGS[@]}" --show-bin-path)/PaperReader"
+BIN="$(swift build -c release --arch arm64 ${SDK_ARGS[@]+"${SDK_ARGS[@]}"} --show-bin-path)/PaperReader"
 [ -x "$BIN" ] || { echo "编译失败"; exit 1; }
 
 NAME="论文带读助手"
@@ -41,7 +41,7 @@ printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 if [ ! -f Resources/AppIcon/AppIcon.icns ]; then
     echo "==> 生成图标…"
-    swift run "${SDK_ARGS[@]}" devtool --icon >/dev/null 2>&1 || true
+    swift run ${SDK_ARGS[@]+"${SDK_ARGS[@]}"} devtool --icon >/dev/null 2>&1 || true
 fi
 [ -f Resources/AppIcon/AppIcon.icns ] && cp Resources/AppIcon/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
