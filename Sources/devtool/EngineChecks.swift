@@ -100,9 +100,9 @@ extension Checks {
         check("导入 PDF：页数与章节", info?.nPages == 15 && (info?.sections.count ?? 0) >= 8)
         check("标题是链接时用 PDF 里识别的标题替换", store.meta(m.id)?.title == "Attention Is All You Need", store.meta(m.id)?.title ?? "")
 
-        check("模块定义加载", eng.modules().map(\.id) == ["brief", "core", "method", "review", "realreview"], "\(eng.modules().map(\.id))")
+        check("模块定义加载", eng.modules().map(\.id) == ["brief", "deep", "insight", "review", "realreview"], "\(eng.modules().map(\.id))")
         let waves = Engine_waves(eng)
-        check("依赖编排：互不依赖的模块同一批并行，汇总类最后", waves.first?.contains("brief") == true && waves.first?.contains("method") == true && waves.last?.contains("review") == true && waves.count == 2, "\(waves)")
+        check("依赖编排：先速读，再思想与方法，最后启发和审稿评价同一批并行", waves.first == ["brief"] && waves.dropFirst().first == ["deep"] && waves.last?.contains("review") == true && waves.last?.contains("insight") == true && waves.count == 3, "\(waves)")
         check("速读模式只需一次调用", eng.pendingModules(m.id, modeID: "quick") == ["brief"])
 
         MockLLM.reset()
@@ -110,14 +110,14 @@ extension Checks {
         await run.wait()
         check("一键带读完成", run.status == .done, run.error)
         let done = store.doneModules(m.id)
-        check("精读模式：速读、方法、证据三步", done.sorted() == ["brief", "core", "method"], "\(done.sorted())")
-        let prof = store.moduleResult(m.id, "brief"), meth = store.moduleResult(m.id, "method")
+        check("精读模式：速读、思想与方法、启发", done.sorted() == ["brief", "deep", "insight"], "\(done.sorted())")
+        let prof = store.moduleResult(m.id, "brief"), meth = store.moduleResult(m.id, "deep")
         check("速读和方法都用读论文的模型", prof?.meta.model == "mock-strong" && meth?.meta.model == "mock-strong", "\(prof?.meta.model ?? "") \(meth?.meta.model ?? "")")
         check("思考过程单独保存，不混进正文", meth?.meta.think.contains("推理") == true && meth?.text.contains("<think>") == false)
         MockLLM.reset()
         await eng.runModule(m.id, "review").wait()
-        let weakReq = MockLLM.seen.first { MockLLM.userText($0).contains("<任务：评价与启发>") }
-        check("评审意见带上了前面的分析", MockLLM.userText(weakReq).contains("前序带读结果") && MockLLM.userText(weakReq).contains("【方法与论证】") && MockLLM.userText(weakReq).contains("【核心思想】"))
+        let weakReq = MockLLM.seen.first { MockLLM.userText($0).contains("<任务：审稿评价>") }
+        check("评审意见带上了前面的分析", MockLLM.userText(weakReq).contains("前序带读结果") && MockLLM.userText(weakReq).contains("【思想与方法】") && MockLLM.userText(weakReq).contains("【速读】"))
         check("一句话总结写入列表摘要", store.readString(m.id, "summary.txt") == "只用注意力机制做序列转换。", store.readString(m.id, "summary.txt"))
         check("再次一键带读不重复生成", eng.pendingModules(m.id, modeID: "deep").isEmpty)
 
@@ -166,26 +166,26 @@ extension Checks {
         check("图表提问带上了该页文字", MockLLM.userText(MockLLM.seen.last).contains("<第 3 页的文字>"))
         // 问答和分析的分工：提问时带上正在看的部分，但不写进记录；按要求改写会带上上一版
         MockLLM.reset()
-        let before = store.moduleResult(m.id, "method")?.text ?? ""
+        let before = store.moduleResult(m.id, "deep")?.text ?? ""
         await eng.chat(m.id, message: "这个为什么有效？", viewing: "方法与研究设计").wait()
         check("问答带上正在看的部分，记录里只留问题本身", MockLLM.userText(MockLLM.seen.last).contains("正在看带读里的「方法与研究设计」") && store.chat(m.id).suffix(2).first?.content == "这个为什么有效？")
-        check("问答不改动分析", store.moduleResult(m.id, "method")?.text == before && !before.isEmpty)
+        check("问答不改动分析", store.moduleResult(m.id, "deep")?.text == before && !before.isEmpty)
         MockLLM.reset()
-        await eng.runModule(m.id, "method", instruction: "多讲讲位置编码").wait()
+        await eng.runModule(m.id, "deep", instruction: "多讲讲位置编码").wait()
         let rev = MockLLM.seen.map { MockLLM.userText($0) }.filter { $0.contains("<任务") }
         check("按要求改写：带上要求和上一版", !rev.isEmpty && rev.allSatisfy { $0.contains("多讲讲位置编码") && $0.contains("<这一部分的上一版分析>") }, "\(rev.count)")
 
         // 引文自检与修正
-        let withBad = store.moduleResult(m.id, "method")?.text ?? ""
+        let withBad = store.moduleResult(m.id, "deep")?.text ?? ""
         let rw = CiteParser.rewrite("甲【P3 \"old one\"】乙【P4·图1】丙【P5·表2 \"old two\"】", fixes: [0: (2, "new one"), 2: (6, "new two")])
         check("引文改写：只换指定的那几条，保留图表编号", rw == "甲【P2 \"new one\"】乙【P4·图1】丙【P6·表2 \"new two\"】", rw)
         check("模型给不出能核对上的引句时，保持标红", withBad.contains("this sentence was never written") && MockLLM.seen.contains { MockLLM.userText($0).contains("<需要修正的出处>") })
         MockLLM.reset()
         MockLLM.repairFix = true
-        let fixRun = eng.runModule(m.id, "method")
+        let fixRun = eng.runModule(m.id, "deep")
         await fixRun.wait()
         MockLLM.repairFix = false
-        let fixedText = store.moduleResult(m.id, "method")?.text ?? ""
+        let fixedText = store.moduleResult(m.id, "deep")?.text ?? ""
         let fst = eng.pages(for: m.id)?.stats(CiteParser.extract(fixedText).cites)
         check("引文自检：没核对到的引句对照原文修正后重新核验", fst?.missing == 0 && (fst?.exact ?? 0) >= 2 && !fixedText.contains("this sentence was never written") && fixRun.log.contains { $0.contains("修正了") }, "\(String(describing: fst)) \(fixRun.log)")
         // 问答很长时只带最近 12 条，更早的只留问题
@@ -227,9 +227,9 @@ extension Checks {
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "fail500")
         cfg.roles["backup"] = RoleConfig(provider: "pa", model: "mock-fast")
         eng.config = cfg
-        let b = eng.runModule(m.id, "core")
+        let b = eng.runModule(m.id, "deep")
         await b.wait()
-        check("主模型失败后自动切到备用模型", b.status == .done && store.moduleResult(m.id, "core")?.meta.model == "mock-fast", b.error)
+        check("主模型失败后自动切到备用模型", b.status == .done && store.moduleResult(m.id, "deep")?.meta.model == "mock-fast", b.error)
 
         // 额度用尽 → 切到备用模型，记住恢复时间；恢复前直接用备用模型；到点后切回
         cfg.roles["strong"] = RoleConfig(provider: "mm", model: "quota-hard")
@@ -238,27 +238,27 @@ extension Checks {
         MockLLM.reset()
         MockLLM.hardQuota = true
         let tq = Date()
-        let f1 = eng.runModule(m.id, "core")
+        let f1 = eng.runModule(m.id, "deep")
         await f1.wait()
         let fb = eng.fallbacks["mm|quota-hard"]
-        check("额度用尽：切到备用模型，按额度接口给的时间记下何时切回", f1.status == .done && store.moduleResult(m.id, "core")?.meta.model == "mock-fast" && fb?.backup == "mock-fast"
+        check("额度用尽：切到备用模型，按额度接口给的时间记下何时切回", f1.status == .done && store.moduleResult(m.id, "deep")?.meta.model == "mock-fast" && fb?.backup == "mock-fast"
               && (fb?.until.timeIntervalSinceNow ?? 0) > 3000 && f1.log.contains { $0.contains("切到备用模型") } && Date().timeIntervalSince(tq) < 15, "\(f1.error) \(f1.log)")
         MockLLM.reset()
-        await eng.runModule(m.id, "method").wait()
-        check("恢复之前不再试主模型，直接用备用模型", !MockLLM.seen.contains { $0.body["model"] as? String == "quota-hard" } && store.moduleResult(m.id, "method")?.meta.model == "mock-fast")
+        await eng.runModule(m.id, "deep").wait()
+        check("恢复之前不再试主模型，直接用备用模型", !MockLLM.seen.contains { $0.body["model"] as? String == "quota-hard" } && store.moduleResult(m.id, "deep")?.meta.model == "mock-fast")
         MockLLM.hardQuota = false
         eng.expireFallbacks()
         MockLLM.reset()
-        let f3 = eng.runModule(m.id, "method")
+        let f3 = eng.runModule(m.id, "deep")
         await f3.wait()
-        check("到恢复时间后自动切回主模型", eng.fallbacks.isEmpty && store.moduleResult(m.id, "method")?.meta.model == "quota-hard" && f3.log.contains { $0.contains("切回主模型") }, "\(f3.log)")
+        check("到恢复时间后自动切回主模型", eng.fallbacks.isEmpty && store.moduleResult(m.id, "deep")?.meta.model == "quota-hard" && f3.log.contains { $0.contains("切回主模型") }, "\(f3.log)")
         MockLLM.hardQuota = true
-        await eng.runModule(m.id, "method").wait()
+        await eng.runModule(m.id, "deep").wait()
         eng.recoveryScale = 0
         MockLLM.hardQuota = false
         MockLLM.reset()
-        await eng.runModule(m.id, "method").wait()
-        check("MiniMax 额度提前恢复时（查额度接口确认）提前切回", eng.fallbacks.isEmpty && store.moduleResult(m.id, "method")?.meta.model == "quota-hard" && MockLLM.seen.contains { $0.path.hasSuffix("/token_plan/remains") })
+        await eng.runModule(m.id, "deep").wait()
+        check("MiniMax 额度提前恢复时（查额度接口确认）提前切回", eng.fallbacks.isEmpty && store.moduleResult(m.id, "deep")?.meta.model == "quota-hard" && MockLLM.seen.contains { $0.path.hasSuffix("/token_plan/remains") })
         eng.recoveryScale = 1
 
         // MiniMax 订阅额度用尽 → 等重置后继续
@@ -268,7 +268,7 @@ extension Checks {
         MockLLM.reset()
         MockLLM.quotaExhausted = true
         let t0 = Date()
-        let qr = eng.runModule(m.id, "method")
+        let qr = eng.runModule(m.id, "deep")
         await qr.wait()
         check("MiniMax 额度用尽：查询额度、等待重置、自动继续", qr.status == .done && qr.log.contains { $0.contains("额度已用尽") } && MockLLM.seen.contains { $0.path.hasSuffix("/token_plan/remains") }, "\(qr.error) \(qr.log)")
         check("额度接口用订阅 Key 鉴权", MockLLM.seen.first { $0.path.hasSuffix("/token_plan/remains") }?.headers["Authorization"] == "Bearer sk-cp-test")
@@ -285,7 +285,7 @@ extension Checks {
         await cmp.wait()
         check("多篇对比：自动补速读并保存结果", cmp.status == .done && store.compares().count == 1 && store.moduleResult(m2.id, "brief") != nil, cmp.error)
         let md = eng.exportMarkdown(m.id)
-        check("导出 Markdown 含各模块和问答", md.contains("# 方法与论证") && md.contains("# 问答记录") && md.hasPrefix("# Attention Is All You Need"))
+        check("导出 Markdown 含各模块和问答", md.contains("# 思想与方法") && md.contains("# 问答记录") && md.hasPrefix("# Attention Is All You Need"))
         store.writeString(m.id, "notes.md", "这里记一下：位置编码很关键")
         let hits = LibrarySearch.search("位置编码", store: store, modules: eng.modules())
         check("全库搜索命中笔记", hits.contains { $0.place == "notes" && $0.paperID == m.id })
@@ -297,7 +297,7 @@ extension Checks {
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "fail500")
         eng.config = cfg
         client.backoffScale = 1
-        let cr = eng.runModule(m2.id, "method")
+        let cr = eng.runModule(m2.id, "deep")
         try? await Task.sleep(nanoseconds: 300_000_000)
         cr.cancel()
         await cr.wait()
@@ -353,12 +353,12 @@ extension Checks {
         // 提示词覆盖
         let pl = PromptLibrary(store: s2)
         check("自带提示词可读", pl.text("_system.md").contains("证据优先") && pl.modules().count == 5)
-        let name = "04_method.md"
+        let name = "03_deep.md"
         // 旧版本整份覆盖的提示词：移到"旧版改动"保存，不再生效
         try? fm.createDirectory(at: s2.userPromptsDir, withIntermediateDirectories: true)
-        try? pl.raw(name).replacingOccurrences(of: "title: 方法与论证", with: "title: 旧改动").write(to: s2.userPromptsDir.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        try? pl.raw(name).replacingOccurrences(of: "title: 思想与方法", with: "title: 旧改动").write(to: s2.userPromptsDir.appendingPathComponent(name), atomically: true, encoding: .utf8)
         let moved = pl.retireOverrides()
-        check("旧版整份覆盖的提示词移到旧版改动，不再挡住自带的新版本", moved == [name] && pl.modules().first { $0.id == "method" }?.title == "方法与论证" && fm.fileExists(atPath: s2.userPromptsDir.appendingPathComponent("旧版改动/\(name)").path))
+        check("旧版整份覆盖的提示词移到旧版改动，不再挡住自带的新版本", moved == [name] && pl.modules().first { $0.id == "deep" }?.title == "思想与方法" && fm.fileExists(atPath: s2.userPromptsDir.appendingPathComponent("旧版改动/\(name)").path))
 
         // 配置向后兼容
         let old = Data(#"{"providers":[],"focus":"x","roles":{"strong":{"provider":"a","model":"b"}}}"#.utf8)
@@ -527,7 +527,7 @@ extension Checks {
         attn = softmax(Q @ K.T / sqrt(d_k)) @ V
         ```
         """
-        var meta = store.moduleResult(a.id, "method")?.meta ?? ModuleMeta()
+        var meta = store.moduleResult(a.id, "deep")?.meta ?? ModuleMeta()
         meta.seconds = 41; meta.usage = Usage(input: 18234, output: 2210)
         store.saveModule(a.id, "method", text: sample, meta: meta)
         store.saveModule(a.id, "experiments", text: "### Q1. 为什么点积注意力要除以 √d_k？\n\n> **参考答案**：维度大时点积的数值会变大，softmax 进入梯度极小的区域【P4 \"pushing the softmax function into regions where it has extremely small gradients\"】。\n\n### Q2. 如果去掉位置编码会怎样？\n\n> **参考答案**：模型将无法区分词序。", meta: meta)

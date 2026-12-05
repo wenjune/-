@@ -194,6 +194,10 @@ public final class Engine: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         if isPDF { try data.write(to: store.pdfURL(pid), options: .atomic) } else { try? FileManager.default.removeItem(at: store.pdfURL(pid)) }
         store.saveTextInfo(pid, info)
+        // 纯图片的 PDF：稍后自动加上文字层，这样可以选中、标注和翻译
+        if isPDF, parsed.ocr, config.autoTextLayer {
+            Task { @MainActor [weak self] in try? await Task.sleep(nanoseconds: 1_500_000_000); self?.makeSearchable(pid) }
+        }
         store.savePageStrings(pid, parsed.raw)
         // arXiv 的 PDF 页边有版本戳，记下带版本号的链接，以后重新下载时拿到的是同一个版本
         var src = source
@@ -400,12 +404,14 @@ public final class Engine: ObservableObject {
     /// 1. 身份：按这篇论文的题目、摘要和来源生成的（见 Persona.swift），决定站在谁的位置上读、按什么标准评价
     /// 2. 总原则：读任何论文都要遵守的规则
     /// 3. 读者：研究者的方向和这次的阅读目的。模型看不到这些，必须明说，否则只能写成面面俱到的通用稿
-    func system(_ pid: String) -> String {
+    public func system(_ pid: String) -> String {
         let persona = store.readString(pid, "persona.md").trimmingCharacters(in: .whitespacesAndNewlines)
         let focus = config.focus.trimmingCharacters(in: .whitespacesAndNewlines)
         let p = Purpose.get(store.meta(pid)?.purpose ?? config.purpose)
         var reader: [String] = []
         if !focus.isEmpty { reader.append("研究方向：\(focus)") }
+        let profile = config.researchProfile.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !profile.isEmpty { reader.append("研究画像（根据研究者自己的资料总结，比研究方向更具体；判断这篇论文对研究者有什么用、有什么启发时以它为准）：\n\(profile.prefix(3000))") }
         reader.append("这次读这篇论文的目的：\(p.name)。\(p.guide)")
         return "<身份>\n\(persona.isEmpty ? Engine.fallbackPersona : persona)\n</身份>\n\n" + prompts.text("_system.md") + "\n\n<读者>\n" + reader.joined(separator: "\n")
             + "\n</读者>\n按读者的目的取舍：和目的无关的内容一笔带过。读者熟悉自己的研究方向，这个方向里的常识不用解释；超出这个方向的概念才需要解释。"
@@ -696,17 +702,17 @@ public final class Engine: ObservableObject {
                 usage = Usage(input: usage.input + check.result.usage.input, output: usage.output + check.result.usage.output)
                 let issues = Engine.parseIssues(check.result.text)
                 if !issues.isEmpty {
-                    run.addLog("复核发现 \(issues.count) 处需要补充或更正，写复核补充…")
+                    run.addLog("复核发现 \(issues.count) 处可能和原文不一致，核实并更正…")
                     let list = issues.enumerated().map { "\($0 + 1). \($1)" }.joined(separator: "\n")
                     if let fix = try? await call(run, role: role, messages: [
                         LLMMessage(role: "system", text: system),
                         LLMMessage(role: "user", text: base + "\n\n<写好的稿子>\n\(text.prefix(14000))\n</写好的稿子>\n\n<复核发现的问题>\n\(list)\n</复核发现的问题>\n\n" + prompts.text("_fix.md"))]) {
                         let add = CiteParser.repairBrackets(fix.result.text.trimmingCharacters(in: .whitespacesAndNewlines))
                         usage = Usage(input: usage.input + fix.result.usage.input, output: usage.output + fix.result.usage.output)
-                        if !add.isEmpty, !add.contains("无需补充") { text += "\n\n## 复核补充\n\n" + add.replacingOccurrences(of: "## 复核补充", with: "").trimmingCharacters(in: .whitespacesAndNewlines) }
+                        if !add.isEmpty, !add.contains("无需更正") { text += "\n\n## 复核更正\n\n" + add.replacingOccurrences(of: "## 复核更正", with: "").trimmingCharacters(in: .whitespacesAndNewlines) }
                     }
                 } else {
-                    run.addLog("复核没有发现需要补充的地方")
+                    run.addLog("复核通过：分析和原文一致")
                 }
             }
             try Task.checkCancellation()

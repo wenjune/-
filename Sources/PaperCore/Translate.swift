@@ -1,0 +1,347 @@
+import AppKit
+import CoreText
+import Foundation
+import PDFKit
+import Vision
+
+/// 选中文字的翻译记录（翻译笔记）：存在论文文件夹的 translations.json，再次选中同一段时直接显示
+public struct TransNote: Codable, Identifiable, Hashable, Sendable {
+    public var id = UUID().uuidString
+    public var text: String
+    public var translation: String
+    public var page: Int
+    public var time = Date().timeIntervalSince1970
+}
+
+struct UncheckedBox<T>: @unchecked Sendable { let v: T; init(_ v: T) { self.v = v } }
+
+extension Store {
+    public func translations(_ id: String) -> [TransNote] { readJSON([TransNote].self, from: paperDir(id).appendingPathComponent("translations.json")) ?? [] }
+    func saveTranslations(_ id: String, _ t: [TransNote]) { writeJSON(t, to: paperDir(id).appendingPathComponent("translations.json")) }
+    /// 全文翻译生成的 PDF
+    public func translatedPDFURL(_ id: String) -> URL { paperDir(id).appendingPathComponent("paper.translated.pdf") }
+}
+
+// MARK: - 版面：把一页的文字分成段落块、把译文画回原来的位置、给扫描件加文字层
+
+public enum PDFLayout {
+    public struct Block: Sendable { public var rect: CGRect; public var text: String; public var size: CGFloat }
+    public typealias Placed = (rect: CGRect, text: String, size: CGFloat)
+
+    static func isCJK(_ c: Character?) -> Bool { c?.unicodeScalars.first.map { $0.value >= 0x2E80 && $0.value <= 0x9FFF || $0.value >= 0xFF00 && $0.value <= 0xFFEF } ?? false }
+
+    /// 按行取出文字，把同一栏里紧挨着、字号相近的行合成一段
+    public static func blocks(_ page: PDFPage) -> [Block] {
+        guard let sel = page.selection(for: page.bounds(for: .mediaBox)) else { return [] }
+        var out: [Block] = []
+        var last = CGRect.zero
+        for l in sel.selectionsByLine() {
+            let t = (l.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let r = l.bounds(for: page)
+            guard !t.isEmpty, r.height > 2, r.width > 2 else { continue }
+            if var b = out.last, join(b, last, r) {
+                if b.text.hasSuffix("-"), !isCJK(t.first) { b.text.removeLast(); b.text += t }
+                else { b.text += (isCJK(b.text.last) || isCJK(t.first) ? "" : " ") + t }
+                b.rect = b.rect.union(r)
+                out[out.count - 1] = b
+            } else { out.append(Block(rect: r, text: t, size: r.height)) }
+            last = r
+        }
+        return out
+    }
+
+    static func join(_ b: Block, _ last: CGRect, _ r: CGRect) -> Bool {
+        let h = last.height
+        guard r.height > h * 0.72, r.height < h * 1.4 else { return false }              // 字号相近
+        let gap = last.minY - r.maxY
+        guard gap > -h * 0.6, gap < h * 0.9 else { return false }                         // 紧挨着的下一行
+        guard r.minX < b.rect.maxX, r.maxX > b.rect.minX, abs(r.minX - b.rect.minX) < h * 2.5 else { return false }   // 同一栏
+        if last.maxX < b.rect.maxX - h * 2, b.rect.width > h * 8 { return false }         // 上一行没写满：段落结束
+        return true
+    }
+
+    /// 值得翻译的段落：有足够多的文字（零散的图中标注、页码、纯公式不翻）
+    public static func translatable(_ s: String) -> Bool {
+        let letters = s.unicodeScalars.filter { CharacterSet.letters.contains($0) }.count
+        return letters >= 15 && Double(letters) / Double(max(s.unicodeScalars.count, 1)) >= 0.55
+    }
+
+    /// 模型返回的 [{"i": 段落编号, "t": "译文"}]，容忍多余文字
+    public static func parseTranslations(_ text: String) -> [Int: String]? {
+        guard let a = text.firstIndex(of: "["), let b = text.lastIndex(of: "]"), a < b,
+              let arr = try? JSONSerialization.jsonObject(with: Data(text[a...b].utf8)) as? [[String: Any]] else { return nil }
+        var out: [Int: String] = [:]
+        for o in arr { if let i = o["i"] as? Int, let t = o["t"] as? String { out[i] = t.trimmingCharacters(in: .whitespacesAndNewlines) } }
+        return out
+    }
+
+    /// 页面背景色取样：盖住原文时用和纸面一样的颜色（扫描件的纸面通常不是纯白）
+    static func background(_ page: PDFPage) -> (CGRect) -> CGColor {
+        let box = page.bounds(for: .mediaBox)
+        let white = CGColor(gray: 1, alpha: 1)
+        guard box.width > 0, let tiff = page.thumbnail(of: CGSize(width: 240, height: 240 * box.height / box.width), for: .mediaBox).tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff) else { return { _ in white } }
+        return { r in
+            let x = Int((r.minX - 3 - box.minX) / box.width * CGFloat(rep.pixelsWide)), y = Int((1 - (r.midY - box.minY) / box.height) * CGFloat(rep.pixelsHigh))
+            guard x >= 0, y >= 0, x < rep.pixelsWide, y < rep.pixelsHigh, let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), c.brightnessComponent > 0.75 else { return white }
+            // 接近白色的一律按纯白处理，免得盖上去的色块和纸面有细微色差
+            return c.brightnessComponent > 0.93 && c.saturationComponent < 0.06 ? white : c.cgColor
+        }
+    }
+
+    static func eachPage(_ doc: PDFDocument, to url: URL, _ overlay: (Int, PDFPage, CGContext) -> Void) -> Bool {
+        guard let ctx = CGContext(url as CFURL, mediaBox: nil, nil) else { return false }
+        for i in 0..<doc.pageCount {
+            guard let page = doc.page(at: i) else { continue }
+            let b = page.bounds(for: .mediaBox)
+            var box = CGRect(origin: .zero, size: page.rotation % 180 == 0 ? b.size : CGSize(width: b.height, height: b.width))
+            ctx.beginPage(mediaBox: &box)
+            ctx.saveGState()
+            // 变换到页面自己的坐标系（处理旋转和页面原点），原页面作底，再在同一坐标系里叠加
+            page.transform(ctx, for: .mediaBox)
+            if let ref = page.pageRef { ctx.drawPDFPage(ref) } else { ctx.restoreGState(); ctx.saveGState(); page.draw(with: .mediaBox, to: ctx) }
+            overlay(i, page, ctx)
+            ctx.restoreGState()
+            ctx.endPage()
+        }
+        ctx.closePDF()
+        return true
+    }
+
+    /// 生成译文 PDF：原页面作底（插图、公式、版式都不动），用纸面的颜色盖住原文段落，把译文按原来的位置和宽度排进去
+    public static func render(_ doc: PDFDocument, pages: [[Placed]], to url: URL, chinese: Bool) -> Bool {
+        eachPage(doc, to: url) { i, page, ctx in
+            guard i < pages.count else { return }
+            let bg = background(page)
+            for b in pages[i] where !b.text.isEmpty {
+                ctx.setFillColor(bg(b.rect))
+                ctx.fill(b.rect.insetBy(dx: -1.5, dy: -1))
+                drawText(b.text, in: b.rect, size: b.size, chinese: chinese, ctx: ctx)
+            }
+        }
+    }
+
+    static func drawText(_ text: String, in rect: CGRect, size: CGFloat, chinese: Bool, ctx: CGContext) {
+        var s = max(5, min(size * 0.8, 12))
+        while true {
+            let font = NSFont(name: chinese ? "PingFangSC-Regular" : "TimesNewRomanPSMT", size: s) ?? .systemFont(ofSize: s)
+            let ps = NSMutableParagraphStyle()
+            ps.lineSpacing = s * 0.15
+            ps.alignment = .justified
+            let fs = CTFramesetterCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font, .paragraphStyle: ps, .foregroundColor: NSColor.black]))
+            let need = CTFramesetterSuggestFrameSizeWithConstraints(fs, CFRange(), nil, CGSize(width: rect.width, height: .greatestFiniteMagnitude), nil)
+            if need.height <= rect.height + 1.5 || s <= 5 {
+                // 放不下时往下多占一点，不截断
+                let h = max(rect.height, need.height) + 2
+                ctx.textMatrix = .identity
+                CTFrameDraw(CTFramesetterCreateFrame(fs, CFRange(), CGPath(rect: CGRect(x: rect.minX, y: rect.maxY - h, width: rect.width + 0.5, height: h), transform: nil), nil), ctx)
+                return
+            }
+            s -= 0.5
+        }
+    }
+
+    /// 把一页渲染成图片（文字识别用）
+    public static func pageImage(_ page: PDFPage, scale: CGFloat = 2.5) -> CGImage? {
+        let b = page.bounds(for: .mediaBox)
+        return page.thumbnail(of: CGSize(width: b.width * scale, height: b.height * scale), for: .mediaBox).cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
+
+    /// 识别一页图片里的文字，返回每一行在页面坐标里的位置
+    public static func ocrLines(_ image: CGImage, box: CGRect) -> [(CGRect, String)] {
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+        req.usesLanguageCorrection = true
+        try? VNImageRequestHandler(cgImage: image, options: [:]).perform([req])
+        return (req.results ?? []).compactMap { o in
+            guard let t = o.topCandidates(1).first?.string, !t.isEmpty else { return nil }
+            let b = o.boundingBox
+            return (CGRect(x: box.minX + b.minX * box.width, y: box.minY + b.minY * box.height, width: b.width * box.width, height: b.height * box.height), t)
+        }
+    }
+
+    /// 给纯图片的 PDF 加一层看不见的文字：页面看起来和原来完全一样，但可以选中、搜索、标注和翻译
+    public static func addTextLayer(_ doc: PDFDocument, lines: [[(CGRect, String)]], to url: URL) -> Bool {
+        eachPage(doc, to: url) { i, _, ctx in
+            guard i < lines.count else { return }
+            ctx.setTextDrawingMode(.invisible)
+            for (r, t) in lines[i] where r.width > 1 && r.height > 1 {
+                let font = NSFont(name: "PingFangSC-Regular", size: r.height * 0.8) ?? .systemFont(ofSize: r.height * 0.8)
+                let line = CTLineCreateWithAttributedString(NSAttributedString(string: t, attributes: [.font: font]))
+                let w = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+                guard w > 0 else { continue }
+                ctx.saveGState()
+                ctx.textMatrix = .identity
+                ctx.translateBy(x: r.minX, y: r.minY + r.height * 0.2)
+                ctx.scaleBy(x: r.width / w, y: 1)      // 拉伸到和图片里那一行一样宽，选中时范围才对得上
+                ctx.textPosition = .zero
+                CTLineDraw(line, ctx)
+                ctx.restoreGState()
+            }
+        }
+    }
+}
+
+// MARK: - 翻译选中的文字、翻译全文、给扫描件加文字层
+
+extension Engine {
+    public nonisolated static func transKey(_ s: String) -> String {
+        s.lowercased().replacingOccurrences(of: "-\n", with: "").components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    /// 以前翻译过这段就直接返回
+    public func savedTranslation(_ pid: String, _ text: String) -> String? {
+        let k = Engine.transKey(text)
+        return k.isEmpty ? nil : store.translations(pid).last { Engine.transKey($0.text) == k }?.translation
+    }
+
+    /// 中英互译选中的文字，结果记进翻译笔记
+    @discardableResult
+    public func translateSnippet(_ pid: String, text: String, page: Int, onDone: @escaping @MainActor (String?) -> Void) -> LiveRun {
+        start(kind: "translate", pid: pid, title: "翻译选中的文字", key: "\(pid):tr:\(Engine.transKey(text).hashValue)") { [unowned self] run in
+            do {
+                let c = try await self.call(run, role: "fast", messages: [LLMMessage(role: "system", text: self.prompts.text("_translate.md")), LLMMessage(role: "user", text: String(text.prefix(6000)))])
+                let t = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !t.isEmpty else { throw LLMError.empty }
+                let k = Engine.transKey(text)
+                var all = self.store.translations(pid).filter { Engine.transKey($0.text) != k }
+                all.append(TransNote(text: text, translation: t, page: page))
+                self.store.saveTranslations(pid, all)
+                self.onPaperChanged?(pid)
+                onDone(t)
+            } catch { onDone(nil); throw error }
+        }
+    }
+
+    public func deleteTranslation(_ pid: String, _ id: String) {
+        store.saveTranslations(pid, store.translations(pid).filter { $0.id != id })
+        onPaperChanged?(pid)
+    }
+
+    func translateBlocks(_ run: LiveRun, _ blocks: [PDFLayout.Block], _ sys: String) async -> [Int: String]? {
+        let items = blocks.enumerated().filter { PDFLayout.translatable($0.element.text) }
+        guard !items.isEmpty else { return [:] }
+        guard let data = try? JSONSerialization.data(withJSONObject: items.map { ["i": $0.offset, "t": $0.element.text] as [String: Any] }),
+              let c = try? await call(run, role: "fast", messages: [LLMMessage(role: "system", text: sys), LLMMessage(role: "user", text: String(decoding: data, as: UTF8.self))]) else { return nil }
+        return PDFLayout.parseTranslations(c.result.text)
+    }
+
+    /// 翻译全文：默认英译中（原文主要是中文时译成英文），保留版式和插图，结果存成 paper.translated.pdf
+    @discardableResult
+    public func translatePDF(_ pid: String) -> LiveRun {
+        start(kind: "trpdf", pid: pid, title: "翻译全文", key: "\(pid):trpdf") { [unowned self] run in
+            try await self.ensurePDF(pid)
+            guard let doc = PDFDocument(url: self.store.pdfURL(pid)) else { throw FetchError.failed("打不开这篇论文的 PDF") }
+            let sample = (0..<min(3, doc.pageCount)).compactMap { doc.page(at: $0)?.string }.joined()
+            guard sample.trimmingCharacters(in: .whitespacesAndNewlines).count > 100 else {
+                throw FetchError.failed("这个 PDF 没有文字层（可能是扫描件）。请先在原文工具栏的菜单里选「给扫描件加文字层」，再翻译")
+            }
+            let cjk = Double(sample.unicodeScalars.filter { $0.value >= 0x4E00 && $0.value <= 0x9FFF }.count) / Double(max(sample.unicodeScalars.count, 1))
+            let chinese = cjk < 0.2
+            let sys = self.prompts.text("_translate_page.md").replacingOccurrences(of: "{{lang}}", with: chinese ? "中文" : "英文")
+            let n = doc.pageCount, width = max(1, min(self.config.concurrency, 4))
+            run.total = n
+            run.addLog("共 \(n) 页，译成\(chinese ? "中文" : "英文")…")
+            let blocks: [[PDFLayout.Block]] = (0..<n).map { doc.page(at: $0).map(PDFLayout.blocks) ?? [] }
+            var out: [[PDFLayout.Placed]] = Array(repeating: [], count: n)
+            var failed = 0, i = 0
+            while i < n {
+                try Task.checkCancellation()
+                let batch = Array(i..<min(i + width, n))
+                let tasks = batch.map { p in Task { @MainActor [unowned self] in await self.translateBlocks(run, blocks[p], sys) } }
+                for (k, t) in tasks.enumerated() {
+                    let p = batch[k]
+                    guard let tr = await t.value else { failed += 1; continue }
+                    out[p] = blocks[p].enumerated().compactMap { j, b in (tr[j] ?? "").isEmpty ? nil : (rect: b.rect, text: tr[j]!, size: b.size) }
+                }
+                i += width
+                run.done = min(i, n)
+            }
+            guard failed < n else { throw FetchError.failed("每一页都没有翻译成功，请检查模型设置后重试") }
+            if failed > 0 { run.addLog("\(failed) 页没有翻译成功，这几页保留原文") }
+            let tmp = self.store.paperDir(pid).appendingPathComponent(".translating.pdf")
+            guard PDFLayout.render(doc, pages: out, to: tmp, chinese: chinese) else { throw FetchError.failed("译文 PDF 没有生成成功") }
+            let dest = self.store.translatedPDFURL(pid)
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.moveItem(at: tmp, to: dest)
+            self.onPaperChanged?(pid)
+        }
+    }
+
+    /// 纯图片的 PDF（扫描件）：识别每一页的文字，生成带文字层的 PDF 替换原文件，原文件保留为 paper.orig.pdf
+    @discardableResult
+    public func makeSearchable(_ pid: String) -> LiveRun {
+        start(kind: "ocrpdf", pid: pid, title: "给扫描件加文字层", key: "\(pid):ocrpdf") { [unowned self] run in
+            let fm = FileManager.default, url = self.store.pdfURL(pid)
+            guard self.store.hasPDF(pid), let doc = PDFDocument(url: url) else { throw FetchError.failed("本地没有这篇论文的 PDF") }
+            let hasText = (0..<min(doc.pageCount, 5)).contains { (doc.page(at: $0)?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count > 30 }
+            guard !hasText else { run.addLog("这个 PDF 已经有文字层，不需要处理"); return }
+            run.total = doc.pageCount
+            var lines: [[(CGRect, String)]] = []
+            for i in 0..<doc.pageCount {
+                try Task.checkCancellation()
+                guard let page = doc.page(at: i), let img = PDFLayout.pageImage(page) else { lines.append([]); continue }
+                let box = page.bounds(for: .mediaBox), b = UncheckedBox(img)
+                lines.append(await Task.detached(priority: .utility) { PDFLayout.ocrLines(b.v, box: box) }.value)
+                run.done = i + 1
+            }
+            let tmp = self.store.paperDir(pid).appendingPathComponent(".ocr.pdf")
+            guard PDFLayout.addTextLayer(doc, lines: lines, to: tmp), let check = PDFDocument(url: tmp), check.pageCount == doc.pageCount,
+                  (check.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count > 30 else {
+                try? fm.removeItem(at: tmp)
+                throw FetchError.failed("文字层没有生成成功，原来的 PDF 没有改动")
+            }
+            let orig = self.store.paperDir(pid).appendingPathComponent("paper.orig.pdf")
+            if fm.fileExists(atPath: orig.path) { try fm.removeItem(at: url) } else { try fm.moveItem(at: url, to: orig) }
+            try fm.moveItem(at: tmp, to: url)
+            let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? nil
+            self.store.updateMeta(pid) { $0.pdfBytes = size ?? $0.pdfBytes; $0.pdfEdited = true }
+            self.onPaperChanged?(pid)
+        }
+    }
+
+    // MARK: 研究画像
+
+    /// 读文件夹里最近改过的文档（PDF 取前几页，文本文件取开头），用来总结研究方向
+    public nonisolated static func profileDocs(_ folder: URL, maxFiles: Int = 40, perFile: Int = 2500) -> [(name: String, text: String)] {
+        let exts: Set<String> = ["pdf", "md", "markdown", "txt", "tex", "bib"]
+        var files: [(URL, Date)] = []
+        if let en = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
+            while let f = en.nextObject() as? URL {
+                guard exts.contains(f.pathExtension.lowercased()) else { continue }
+                files.append((f, (try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast))
+                if files.count > 2000 { break }
+            }
+        }
+        return files.sorted { $0.1 > $1.1 }.prefix(maxFiles).compactMap { f, _ in
+            var t = ""
+            if f.pathExtension.lowercased() == "pdf" {
+                guard let d = PDFDocument(url: f) else { return nil }
+                t = (0..<min(3, d.pageCount)).compactMap { d.page(at: $0)?.string }.joined(separator: "\n")
+            } else { t = (try? String(contentsOf: f, encoding: .utf8)) ?? "" }
+            t = String(t.trimmingCharacters(in: .whitespacesAndNewlines).prefix(perFile))
+            return t.count > 40 ? (f.lastPathComponent, t) : nil
+        }
+    }
+
+    /// 让模型读指定文件夹，总结研究者当前的研究方向。结果交给调用方保存（可以再手动修改）
+    @discardableResult
+    public func summarizeProfile(onDone: @escaping @MainActor (String) -> Void) -> LiveRun {
+        start(kind: "profile", pid: nil, title: "总结研究方向", key: "profile") { [unowned self] run in
+            let folder = self.config.profileFolder
+            guard !folder.isEmpty, FileManager.default.fileExists(atPath: folder) else { throw FetchError.failed("请先选择一个放着你自己的论文、开题报告或笔记的文件夹") }
+            run.addLog("读取文件夹…")
+            let docs = await Task.detached(priority: .utility) { Engine.profileDocs(URL(fileURLWithPath: folder)) }.value
+            guard !docs.isEmpty else { throw FetchError.failed("文件夹里没有找到可以读的文件（支持 PDF、Markdown、txt、tex）") }
+            run.addLog("读到 \(docs.count) 个文件，正在总结…")
+            var rc = self.config.role(self.config.profileRole.isEmpty ? "strong" : self.config.profileRole)
+            if !self.config.profileEffort.isEmpty { rc.effort = self.config.profileEffort }
+            let user = "研究者自己填写的研究方向：\(self.config.focus.isEmpty ? "（未填写）" : self.config.focus)\n\n" + docs.map { "<文件 \($0.name)>\n\($0.text)\n</文件>" }.joined(separator: "\n\n")
+            let c = try await self.callOnce(run, rc, [LLMMessage(role: "system", text: self.prompts.text("_profile.md")), LLMMessage(role: "user", text: String(user.prefix(120_000)))], onEvent: nil, allowWait: true)
+            let t = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty else { throw LLMError.empty }
+            onDone(t)
+        }
+    }
+}

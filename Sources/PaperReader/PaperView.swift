@@ -198,9 +198,13 @@ struct StepBar: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
                     // 对照真实审稿只在有审稿意见时出现
-                    ForEach(state.modules.filter { !$0.needsReviews || state.detail?.reviews.isEmpty == false }) { m in step(m.id, m.title, icon(m.id)) }
+                    // 带读：速读 · 思想与方法 · 启发；审稿相关的放在后面：真实审稿 · 审稿评价 ·（有审稿意见时）对照真实审稿；最后是笔记
+                    ForEach(state.modules.filter { !AppState.reviewSteps.contains($0.id) }) { m in step(m.id, m.title, icon(m.id)) }
                     Divider().frame(height: 16).padding(.horizontal, 4)
-                    ForEach(AppState.extraTabs, id: \.0) { id, title in step(id, title + badge(id), nil) }
+                    step("reviews", "真实审稿" + badge("reviews"), nil)
+                    ForEach(state.modules.filter { AppState.reviewSteps.contains($0.id) && (!$0.needsReviews || state.detail?.reviews.isEmpty == false) }) { m in step(m.id, m.title, icon(m.id)) }
+                    Divider().frame(height: 16).padding(.horizontal, 4)
+                    step("notes", "笔记" + badge("notes"), nil)
                 }.padding(.horizontal, 16).padding(.vertical, 8)
             }
             .onChange(of: state.tab) { _, t in withAnimation { proxy.scrollTo(t, anchor: .center) } }
@@ -324,7 +328,9 @@ struct ModuleTab: View {
     }
 
     func footer(_ d: PaperDetail, _ m: ModuleDef, hasResult: Bool, running: Bool) -> some View {
-        let seq = state.modules.filter { !$0.needsReviews || !d.reviews.isEmpty }
+        // 带读的几步和审稿的几步各自成一串，"下一步"不会从启发跳到审稿评价
+        let inReview = AppState.reviewSteps.contains(m.id)
+        let seq = state.modules.filter { AppState.reviewSteps.contains($0.id) == inReview && (!$0.needsReviews || !d.reviews.isEmpty) }
         let i = seq.firstIndex(of: m) ?? 0
         let prev = i > 0 ? seq[i - 1] : nil, next = i + 1 < seq.count ? seq[i + 1] : nil
         return HStack {

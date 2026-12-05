@@ -223,14 +223,15 @@ struct ReadingSettings: View {
             }
             Section("深读流程") {
                 Toggle("分三步深读：先通读记笔记，再逐节撰写，最后对照原文复核", isOn: $state.config.deepWorkflow)
-                Text("速读、核心思想、方法与论证、评价与启发四步都这样做，分析更充分、错误更少，代价是每一步多两次调用。关掉后每一步一次写完，更快但更容易漏掉或说错。").font(.caption).foregroundStyle(.secondary)
+                Toggle("导入纯图片的 PDF（扫描件）时自动加文字层", isOn: $state.config.autoTextLayer)
+                Text("带读的每一步都这样做：复核只核对分析和原文是否一致（数字、出处、有没有曲解），不一致的地方会在末尾写出更正。代价是每一步多两次调用；关掉后每一步一次写完，更快但更容易出错。").font(.caption).foregroundStyle(.secondary)
             }
-            Section("评价与启发") {
+            Section("审稿评价") {
                 Picker("方式", selection: $state.config.reviewStyle) {
                     Text("单审稿人").tag("single")
                     Text("三位审稿人 + 主审汇总").tag("panel")
                 }
-                Text("「评价与启发」这一步可以由一位审稿人写，也可以由三位审稿人分别侧重问题与贡献、方法与设计、证据与结论独立审稿，再由主审对照原文裁决分歧。后者更接近真实审稿，消耗约为 4 倍。").font(.caption).foregroundStyle(.secondary)
+                Text("「审稿评价」这一步可以由一位审稿人写，也可以由三位审稿人分别侧重问题与贡献、方法与设计、证据与结论独立审稿，再由主审对照原文裁决分歧。后者更接近真实审稿，消耗约为 4 倍。").font(.caption).foregroundStyle(.secondary)
             }
             Section("更新") {
                 Toggle("自动检查更新（启动时和每 6 小时）", isOn: $state.config.checkUpdates)
@@ -241,6 +242,34 @@ struct ReadingSettings: View {
                     Button("检查更新…") { Task { await state.checkForUpdates(manual: true) } }
                     Button("发布页") { NSWorkspace.shared.open(Updater.releasesPage) }
                 }
+            }
+            Section("个性化：研究画像") {
+                HStack {
+                    Text(state.config.profileFolder.isEmpty ? "还没有选择文件夹" : state.config.profileFolder).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("选择文件夹…") {
+                        let p = NSOpenPanel()
+                        p.canChooseDirectories = true
+                        p.canChooseFiles = false
+                        if p.runModal() == .OK, let u = p.url { state.config.profileFolder = u.path }
+                    }
+                }
+                Picker("用哪个模型总结", selection: $state.config.profileRole) { Text("读论文的模型").tag("strong"); Text("对话的模型").tag("chat"); Text("备用模型").tag("backup") }
+                Picker("思考强度", selection: $state.config.profileEffort) {
+                    Text("跟随模型的设置").tag("")
+                    ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
+                }
+                HStack {
+                    let run = state.engine.runs.first { $0.kind == "profile" && $0.isActive }
+                    Button(state.config.researchProfile.isEmpty ? "读取文件夹并总结" : "重新总结") { state.summarizeProfile() }.disabled(state.config.profileFolder.isEmpty || run != nil)
+                    if let run { ProgressView().controlSize(.small); Text(run.log.last ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                    Spacer()
+                    if state.config.profileUpdated > 0 { Text("上次总结：" + Date(timeIntervalSince1970: state.config.profileUpdated).formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary) }
+                }
+                TextEditor(text: $state.config.researchProfile).font(.system(size: 12)).frame(minHeight: 130)
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.12)))
+                Text("把你自己的论文、开题报告、基金申请或笔记放在一个文件夹里，模型会读每个文件的开头（最近修改的 40 个，支持 PDF、Markdown、txt、tex），总结出你当前具体的研究方向。总结出来的内容可以直接在上面修改。读论文时，「对你有什么用」和「启发」会以它为准；下面的「我的研究方向」是更宏观的一句话，两者一起用。注意：文件开头的内容会发送给你选择的模型服务商。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("偏好") {
                 TextField("我的研究方向（可以写多个方向）", text: $state.config.focus, axis: .vertical).lineLimit(2...4)

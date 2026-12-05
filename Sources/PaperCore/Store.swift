@@ -403,10 +403,14 @@ public final class Store: @unchecked Sendable {
             cfg.moduleRoles = cfg.moduleRoles.filter { ["brief", "method", "experiments", "review", "realreview"].contains($0.key) }
             cfg.configVersion = 6
         }
+        if cfg.configVersion < 12 {
+            // 带读改为：速读 · 思想与方法 · 启发；审稿评价单独放在真实审稿之后
+            cfg.modes = AppConfig.defaultModes
+            cfg.configVersion = 12
+        }
         if cfg.configVersion < 11 {
             // 四步改为：速读 · 核心思想 · 方法与论证 · 评价与启发（证据审查并入方法与论证）
-            cfg.modes = AppConfig().modes
-            cfg.configVersion = 11
+            cfg.configVersion = max(cfg.configVersion, 11)
         }
         if cfg.configVersion < 10 {
             // 本地缓存上限默认 1 GB（以前默认 2 GB，只管 PDF）

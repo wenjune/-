@@ -1,3 +1,4 @@
+import PDFKit
 import Foundation
 import PaperCore
 
@@ -47,6 +48,14 @@ if args.first == "--sync" {
 }
 if args.first == "--update-check" {
     await Checks.liveUpdate()
+    exit(0)
+}
+if args.first == "--layout-demo", args.count > 2 {
+    // 版式自检：不调用模型，用一段固定的中文填进每个正文段落，看译文排版的位置和遮盖效果
+    if let d = PDFDocument(url: URL(fileURLWithPath: args[1])) {
+        let pages = (0..<min(d.pageCount, 3)).map { i in PDFLayout.blocks(d.page(at: i)!).filter { PDFLayout.translatable($0.text) }.map { (rect: $0.rect, text: String(repeating: "这是一段用来检查版式的中文译文，", count: max(1, $0.text.count / 32)), size: $0.size) } }
+        print(PDFLayout.render(d, pages: pages, to: URL(fileURLWithPath: args[2]), chinese: true))
+    }
     exit(0)
 }
 if args.first == "--quota" {

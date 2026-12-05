@@ -60,41 +60,49 @@ final class ReaderPDFView: PDFView {
                 return
             }
         }
-        downPoint = p
+        // PDFView 在 mouseDown 里自己跟踪拖选，松开鼠标才返回；返回时 NSApp.currentEvent 就是那次松开
         super.mouseDown(with: event)
         if let t = tool, let s = selectionInfo { onAction?(t, s.text, s.page); return }
-        // 没选工具时：选中文字后在旁边弹出常用操作（像 Zotero 那样）
         if tool == nil { showSelectionBar() }
     }
 
-    private var bar: NSPopover?
-    private var downPoint: CGPoint = .zero
-    /// 自测用：当作在当前位置上方按下了鼠标（往下拖选）
-    func testDown() { if let w = window { let p = convert(w.mouseLocationOutsideOfEventStream, from: nil); downPoint = CGPoint(x: p.x, y: p.y + 40) } }
+    var lookupTranslation: ((String) -> String?)?
+    var onTranslate: ((String, Int, @escaping (String?) -> Void) -> Void)?
 
-    func showSelectionBar() {
-        bar?.close()
-        // 不在窗口里（例如界面自检的离屏渲染）时不能弹出，否则会抛异常
-        guard window != nil, let s = selectionInfo, let sel = currentSelection, let page = sel.pages.first else { return }
-        // 位置只用鼠标来定：系统把选区换算到视图坐标的结果在 SwiftUI 里会偏（偏到页面上方），不可靠。
-        // 鼠标松开的地方就是选区的一端：往下拖选时弹在松开处的下方，往上拖选时弹在上方，这样不会挡住选中的文字。
-        guard let w = window else { return }
-        _ = sel; _ = page
-        let up = convert(w.mouseLocationOutsideOfEventStream, from: nil)
-        let downward = up.y <= downPoint.y + 2
-        let line: CGFloat = 12 * scaleFactor
-        var r = CGRect(x: up.x - 1, y: downward ? up.y - line : up.y + line, width: 2, height: 2)
-        if !visibleRect.insetBy(dx: 2, dy: 2).contains(r.origin) { r.origin = up }
-        let edge: NSRectEdge = downward ? .minY : .maxY
-        let pop = NSPopover()
-        pop.behavior = .transient
-        pop.animates = false
-        pop.contentViewController = NSHostingController(rootView: SelectionBar { [weak self, weak pop] key in
-            pop?.close()
+    /// 选中文字后在选区旁边弹出操作条。
+    /// 位置全部用屏幕坐标算：选区每一行换算到屏幕上，面板贴在离鼠标松开处最近的那一行外侧（往下选在下方，往上选在上方）。
+    /// 不用 NSPopover：它在多显示器、窗口不在主屏时会把位置算偏。
+    func showSelectionBar(autoTranslate: Bool = false) {
+        FloatingBar.shared.close()
+        guard let w = window, let s = selectionInfo, let sel = currentSelection else { return }
+        let visible = w.convertToScreen(convert(bounds, to: nil))
+        let rects = sel.selectionsByLine().compactMap { l -> CGRect? in
+            guard let pg = l.pages.first else { return nil }
+            let r = w.convertToScreen(convert(convert(l.bounds(for: pg), from: pg), to: nil)).intersection(visible)
+            return r.isNull || r.height < 1 ? nil : r
+        }
+        guard let top = rects.max(by: { $0.maxY < $1.maxY }), let bottom = rects.min(by: { $0.minY < $1.minY }) else { return }
+        let up = NSApp.currentEvent.flatMap { $0.type == .leftMouseUp && $0.window === w ? w.convertPoint(toScreen: $0.locationInWindow) : nil } ?? NSEvent.mouseLocation
+        let below = abs(up.y - bottom.midY) <= abs(up.y - top.midY)
+        let line = below ? bottom : top
+        let x = min(max(up.x, line.minX), line.maxX)
+        let model = SelBarModel()
+        model.translation = lookupTranslation?(s.text) ?? ""
+        let translate: () -> Void = { [weak self] in
+            guard !model.busy else { return }
+            model.busy = true
+            self?.onTranslate?(s.text, s.page) { t in model.busy = false; model.translation = t ?? "翻译失败，请再试一次" }
+        }
+        let view = SelectionBar(model: model) { [weak self] key in
+            if key == "translate" { translate(); return }
+            FloatingBar.shared.close()
             self?.onAction?(key, s.text, s.page)
-        })
-        pop.show(relativeTo: r, of: self, preferredEdge: edge)
-        bar = pop
+        }
+        FloatingBar.shared.show(view, at: CGPoint(x: x, y: below ? line.minY - 5 : line.maxY + 5), below: below, parent: w)
+        if ProcessInfo.processInfo.environment["PAPER_TEST_ANNOT"] != nil {
+            FileHandle.standardError.write(Data("BAR up=\(up) line=\(line) below=\(below) panel=\(FloatingBar.shared.frame)\n".utf8))
+        }
+        if autoTranslate, model.translation.isEmpty { translate() }
     }
 
     override func resetCursorRects() {
@@ -123,13 +131,14 @@ final class ReaderPDFView: PDFView {
         for (name, c) in [("黄色", "yellow"), ("绿色", "green"), ("蓝色", "blue"), ("粉色", "pink"), ("紫色", "purple")] { sub.addItem(add(name, "mark:highlight:\(c)")) }
         hl.submenu = sub
         items += [hl, add("下划线", "mark:underline:blue"), add("删除线", "mark:strike:red"), add("高亮并写批注…", "mark:highlight:yellow:edit"), .separator(),
-                  add("追问选中内容", "ask"), add("解释这段话", "explain"), add("翻译成中文", "translate"), add("摘录到笔记", "excerpt"), .separator()]
+                  add("追问选中内容", "ask"), add("解释这段话", "explain"), add("翻译", "translate"), add("摘录到笔记", "excerpt"), .separator()]
         for (i, it) in items.enumerated() { menu.insertItem(it, at: i) }
         return menu
     }
 
     @objc func fire(_ item: NSMenuItem) {
         guard let key = item.representedObject as? String, let s = selectionInfo else { return }
+        if key == "translate" { showSelectionBar(autoTranslate: true); return }
         onAction?(key, s.text, s.page)
     }
 }
@@ -149,6 +158,8 @@ struct PDFKitView: NSViewRepresentable {
     var onMark: (PDFNote, Bool) -> Void = { _, _ in }
     var onNoteClick: (String) -> Void = { _ in }
     var tool: String? = nil
+    var translationFor: (String) -> String? = { _ in nil }
+    var onTranslate: (String, Int, @escaping (String?) -> Void) -> Void = { _, _, done in done(nil) }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -167,6 +178,8 @@ struct PDFKitView: NSViewRepresentable {
         c.parent = self
         v.onAction = { [weak c] key, text, page in c?.action(key, text, page) }
         v.onNoteHit = { [weak c] id in c?.parent?.onNoteClick(id) }
+        v.lookupTranslation = translationFor
+        v.onTranslate = onTranslate
         v.isOwnNote = { [weak c] a in c?.added.contains(a) ?? false }
         if v.tool != tool { v.tool = tool; v.window?.invalidateCursorRects(for: v) }
         if c.url != url {
@@ -182,20 +195,23 @@ struct PDFKitView: NSViewRepresentable {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak v] in
                     guard let v, let page = v.document?.page(at: 0), let sel = page.selection(for: NSRange(location: 0, length: 60)) else { return }
                     v.setCurrentSelection(sel, animate: false)
-                    if t == "bar" {
-                        // 把鼠标移到选区最后一行的末尾（模拟往下拖选后松开），再弹操作条，并打印各个坐标，方便对照截图
+                    if t == "drag" {
+                        // 用真实的事件流程模拟一次往下拖选（事件直接投进窗口的队列，不动系统鼠标）
                         NSApp.activate(ignoringOtherApps: true)
-                        v.go(to: sel)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                            guard let last = sel.selectionsByLine().last, let w = v.window else { return }
-                            let b = last.bounds(for: page)
-                            let inView = v.convert(b, from: page)
-                            let inWin = v.convert(inView, to: nil)
-                            let onScreen = w.convertToScreen(inWin)
-                            let mainH = NSScreen.screens.first?.frame.height ?? 0
-                            CGWarpMouseCursorPosition(CGPoint(x: onScreen.maxX, y: mainH - onScreen.midY))
-                            FileHandle.standardError.write(Data("ANNOT page=\(b) view=\(inView) bounds=\(v.bounds) visible=\(v.visibleRect) win=\(inWin) screen=\(onScreen)\n".utf8))
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { v.testDown(); v.showSelectionBar() }
+                        if let sc = ProcessInfo.processInfo.environment["PAPER_TEST_SCREEN"].flatMap({ Int($0) }), NSScreen.screens.indices.contains(sc), let w = v.window {
+                            w.setFrame(NSScreen.screens[sc].visibleFrame.insetBy(dx: 60, dy: 60), display: true)
+                        }
+                        if let p2 = v.document?.page(at: 1) { v.go(to: p2) }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                            guard let w = v.window else { return }
+                            let a = v.convert(CGPoint(x: v.bounds.midX - 120, y: v.bounds.midY + 40), to: nil), b = v.convert(CGPoint(x: v.bounds.midX + 120, y: v.bounds.midY - 20), to: nil)
+                            func ev(_ t: NSEvent.EventType, _ p: CGPoint) -> NSEvent { NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)! }
+                            w.postEvent(ev(.leftMouseDown, a), atStart: false)
+                            for i in 1...8 { let f = CGFloat(i) / 8; w.postEvent(ev(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f)), atStart: false) }
+                            w.postEvent(ev(.leftMouseUp, b), atStart: false)
+                            // 再点一下面板第二行的「翻译」，看面板会不会按结果变大
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { FloatingBar.shared.testClick(CGPoint(x: 120, y: 24)) }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { FileHandle.standardError.write(Data("BAR2 panel=\(FloatingBar.shared.frame)\n".utf8)) }
                         }
                     } else if let s = v.selectionInfo { v.onAction?(t, s.text, s.page) }
                 }
@@ -266,8 +282,14 @@ struct PDFKitView: NSViewRepresentable {
         func jump(_ t: CiteTarget) {
             guard let v = view, let doc = v.document, let page = doc.page(at: min(max(t.page, 1), doc.pageCount) - 1) else { return }
             if let r = t.range, let sel = page.selection(for: r) {
-                sel.color = NSColor.systemYellow.withAlphaComponent(0.55)
-                v.highlightedSelections = [sel]
+                sel.color = NSColor.systemYellow.withAlphaComponent(0.6)
+                // 引句本身用深色，所在的句子和前后各一句用浅色一起标出来，方便看上下文
+                var hl = [sel]
+                if let text = page.string as NSString? {
+                    let ctx = Self.contextRange(r, in: text)
+                    if ctx != r, let c = page.selection(for: ctx) { c.color = NSColor.systemYellow.withAlphaComponent(0.22); hl.insert(c, at: 0) }
+                }
+                v.highlightedSelections = hl
                 v.go(to: sel)
                 // 让高亮的句子落在视野中间而不是贴着顶边
                 let b = sel.bounds(for: page)
@@ -276,6 +298,23 @@ struct PDFKitView: NSViewRepresentable {
                 v.highlightedSelections = nil
                 v.go(to: page)
             }
+        }
+
+        /// 把引句的范围扩到它所在的句子，再向前、向后各带一句（每边最多 320 个字符）
+        static func contextRange(_ r: NSRange, in s: NSString) -> NSRange {
+            let stops: Set<unichar> = Set(".。！？!?；;".utf16)
+            func isStop(_ i: Int) -> Bool {
+                let c = s.character(at: i)
+                guard stops.contains(c) else { return false }
+                if c == 46, i + 1 < s.length { let n = s.character(at: i + 1); return n == 32 || n == 10 || n == 13 }   // 小数点、缩写里的点不算
+                return true
+            }
+            var a = r.location, b = min(r.location + r.length, s.length), seen = 0
+            while a > 0, r.location - a < 320 { if isStop(a - 1), a < r.location { seen += 1; if seen == 2 { break } }; a -= 1 }
+            seen = 0
+            while b < s.length, b - (r.location + r.length) < 320 { b += 1; if isStop(b - 1) { seen += 1; if seen == 2 { break } } }
+            while a < r.location, let u = UnicodeScalar(s.character(at: a)), CharacterSet.whitespacesAndNewlines.contains(u) { a += 1 }
+            return NSRange(location: a, length: max(b - a, r.length))
         }
 
         func setOverlay(_ on: Bool) {
@@ -346,9 +385,10 @@ struct PDFPane: View {
     @State private var found = -1
     @State private var region: (data: Data, page: Int)?
     @State private var question = ""
-    @State private var showNotes = false
+    @State private var showNotes = ProcessInfo.processInfo.environment["PAPER_TEST_DRAWER"] != nil
     /// 批注工具：nil 是普通选择
     @State private var tool: String?
+    @State private var showTranslated = false
     @State private var editing: String?
 
     var findField: some View {
@@ -358,8 +398,30 @@ struct PDFPane: View {
         }
     }
 
+    func hasTranslated(_ pid: String) -> Bool { FileManager.default.fileExists(atPath: state.store.translatedPDFURL(pid).path) }
+
+    /// 全文翻译、译文和原文切换、给扫描件加文字层
+    @ViewBuilder var pdfTools: some View {
+        if let pid = state.currentID {
+            let translating = state.engine.activeRun(pid, "trpdf") != nil
+            Menu {
+                if hasTranslated(pid) {
+                    Button(showTranslated ? "显示原文" : "显示译文") { showTranslated.toggle() }
+                    Button("重新翻译全文") { if state.needModel() { showTranslated = false; state.engine.translatePDF(pid) } }.disabled(translating)
+                } else {
+                    Button("翻译全文（保留版式和插图）") { if state.needModel() { state.engine.translatePDF(pid) } }.disabled(translating)
+                }
+                Divider()
+                Button("给扫描件加文字层") { state.engine.makeSearchable(pid) }.disabled(state.engine.activeRun(pid, "ocrpdf") != nil)
+            } label: { Image(systemName: "translate") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("全文翻译（默认英译中，保留版式和插图）；纯图片的 PDF 可以加文字层，之后才能选中、标注和翻译")
+        }
+    }
+
     var toolButtons: some View {
         HStack(spacing: 6) {
+            pdfTools
             Toggle(isOn: $showNotes) { Label("\(state.detail?.notesList.count ?? 0)", systemImage: "list.bullet.rectangle") }
                 .toggleStyle(.button).help("批注列表：写批注内容、让 AI 总结、存入笔记")
             Toggle(isOn: $state.regionMode) { Image(systemName: "rectangle.dashed") }.toggleStyle(.button)
@@ -380,6 +442,21 @@ struct PDFPane: View {
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             Divider()
+            if let pid = state.currentID, let run = state.engine.activeRun(pid, "trpdf") ?? state.engine.activeRun(pid, "ocrpdf") {
+                HStack(spacing: 8) {
+                    ProgressView(value: Double(run.done), total: Double(max(run.total, 1))).frame(width: 110)
+                    Text("\(run.title) \(run.done)/\(run.total) 页").font(.caption)
+                    Spacer()
+                    Button("停止") { run.cancel() }.controlSize(.small)
+                }.padding(.horizontal, 10).padding(.vertical, 4).background(Color.accentColor.opacity(0.08))
+            } else if showTranslated, let pid = state.currentID, hasTranslated(pid) {
+                HStack(spacing: 8) {
+                    Image(systemName: "translate")
+                    Text("正在看译文（机器翻译，版式按原文排）。批注请在原文上做").font(.caption)
+                    Spacer()
+                    Button("回到原文") { showTranslated = false }.controlSize(.small)
+                }.padding(.horizontal, 10).padding(.vertical, 4).background(Color.green.opacity(0.1))
+            }
             if tool != nil {
                 HStack(spacing: 6) {
                     Image(systemName: "highlighter")
@@ -401,12 +478,14 @@ struct PDFPane: View {
             } else if state.pdfSuspended {
                 hint("为了节省内存，原文已暂时卸载，回到窗口后自动恢复。", icon: "moon.zzz")
             } else if state.store.hasPDF(pid) {
-                PDFKitView(url: state.store.pdfURL(pid), target: state.citeTarget, regionMode: state.regionMode, findText: find, findToken: findToken,
+                PDFKitView(url: showTranslated && hasTranslated(pid) ? state.store.translatedPDFURL(pid) : state.store.pdfURL(pid), target: state.citeTarget, regionMode: state.regionMode, findText: find, findToken: findToken,
                            onAction: handle, onRegion: { data, page in region = (data, page); question = ""; state.regionMode = false },
                            onEdited: { state.store.updateMeta(pid) { $0.pdfEdited = true } }, onFound: { found = $0 },
-                           notes: d.notesList, onMark: { n, edit in state.engine.addNote(pid, n); if edit { editing = n.id; showNotes = true } },
-                           onNoteClick: { id in editing = id; showNotes = true }, tool: tool)
-                    .id(pid)
+                           notes: showTranslated && hasTranslated(pid) ? [] : d.notesList, onMark: { n, edit in state.engine.addNote(pid, n); if edit { editing = n.id; showNotes = true } },
+                           onNoteClick: { id in editing = id; showNotes = true }, tool: tool,
+                           translationFor: { state.engine.savedTranslation(pid, $0) },
+                           onTranslate: { text, page, done in state.engine.translateSnippet(pid, text: text, page: page) { done($0) } })
+                    .id(pid + (showTranslated && hasTranslated(pid) ? ":tr" : ""))
                 if showNotes { NotesDrawer(pid: pid, notes: d.notesList, editing: $editing) }
             } else if let run = state.engine.activeRun(pid, "pdf") {
                 RunStatusView(run: run, title: "正在取回 PDF…")
@@ -430,7 +509,7 @@ struct PDFPane: View {
         switch key {
         case "ask": state.ask(text)
         case "explain": state.quote = text; state.sendChat("用通俗的话解释这段内容（原文第 \(page) 页），并说明它在论文里的作用。")
-        case "translate": state.quote = text; state.sendChat("把这段话准确地翻译成中文，术语保留英文原词，再用一句话说明要点。")
+        case "translate": if let pid = state.currentID { state.engine.translateSnippet(pid, text: text, page: page) { t in if let t { state.show("译文：" + String(t.prefix(80))) } } }
         case "excerpt": state.excerpt(text, page: page)
         default: break
         }
@@ -481,18 +560,43 @@ struct NotesDrawer: View {
     var pid: String
     var notes: [PDFNote]
     @Binding var editing: String?
+    @State private var mode = 0
 
     var body: some View {
         VStack(spacing: 0) {
             Divider()
             HStack {
-                Text("批注").font(.callout.weight(.semibold))
+                Picker("", selection: $mode) { Text("批注 \(notes.count)").tag(0); Text("翻译 \(state.detail?.translations.count ?? 0)").tag(1) }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize()
                 Text("选中文字后右键标注").font(.caption).foregroundStyle(.tertiary)
                 Spacer()
                 if state.engine.activeRun(pid, "notes-all") != nil { ProgressView().controlSize(.small) }
                 Button("AI 整理全部批注到笔记") { state.engine.summarizeAllNotes(pid) }.controlSize(.small).disabled(notes.isEmpty || state.engine.activeRun(pid, "notes-all") != nil)
             }.padding(.horizontal, 10).padding(.vertical, 6)
-            if notes.isEmpty {
+            if mode == 1 {
+                let items = state.detail?.translations ?? []
+                if items.isEmpty {
+                    Text("还没有翻译笔记。在原文里选中文字，点「翻译」，译过的句子会记在这里；再次选中同一句时直接显示译文。").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 60).padding(.horizontal, 10)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(items.reversed()) { t in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text("第 \(t.page) 页").font(.caption2).foregroundStyle(.secondary)
+                                        Spacer()
+                                        Button { state.jump(CiteTarget(page: t.page, range: nil, found: false)) } label: { Image(systemName: "arrow.right.doc.on.clipboard") }.help("跳到原文")
+                                        Button { state.excerpt(t.text + "\n\n译文：" + t.translation, page: t.page) } label: { Image(systemName: "note.text.badge.plus") }.help("存入笔记")
+                                        Button(role: .destructive) { state.engine.deleteTranslation(pid, t.id) } label: { Image(systemName: "trash") }.help("删除")
+                                    }.buttonStyle(.borderless).font(.caption)
+                                    Text(t.text).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                                    Text(t.translation).font(.caption).textSelection(.enabled)
+                                }.padding(8).background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+                            }
+                        }.padding(10)
+                    }
+                }
+            } else if notes.isEmpty {
                 Text("还没有批注。在原文里选中一段文字，右键选择高亮、下划线或删除线。").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 60)
             } else {
                 ScrollViewReader { proxy in
@@ -589,8 +693,14 @@ struct AnnotTools: View {
 }
 
 
-/// 选中文字后弹出的操作条：高亮颜色、下划线、删除线、写批注，以及追问、解释、翻译、摘录、复制
+final class SelBarModel: ObservableObject {
+    @Published var translation = ""
+    @Published var busy = false
+}
+
+/// 选中文字后弹出的操作条：高亮颜色、下划线、删除线、写批注，以及追问、解释、翻译、摘录、复制；翻译结果直接显示在下面
 struct SelectionBar: View {
+    @ObservedObject var model: SelBarModel
     var act: (String) -> Void
 
     var body: some View {
@@ -606,10 +716,21 @@ struct SelectionBar: View {
                 icon("text.bubble", "高亮并写批注", "mark:highlight:yellow:edit")
             }
             HStack(spacing: 4) {
-                text("追问", "ask"); text("解释", "explain"); text("翻译", "translate"); text("摘录", "excerpt"); text("复制", "copy")
+                text("追问", "ask"); text("解释", "explain"); text(model.translation.isEmpty ? "翻译" : "重新翻译", "translate"); text("摘录", "excerpt"); text("复制", "copy")
+            }
+            if model.busy { HStack(spacing: 6) { ProgressView().controlSize(.small); Text("翻译中…").font(.caption).foregroundStyle(.secondary) } }
+            if !model.translation.isEmpty {
+                Divider()
+                Text(model.translation).font(.callout).textSelection(.enabled).lineLimit(16)
+                    .frame(width: 340, alignment: .leading).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(8)
+        .padding(9)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.15)))
+        .padding(6)
+        .onChange(of: model.translation) { _, _ in DispatchQueue.main.async { FloatingBar.shared.refit() } }
+        .onChange(of: model.busy) { _, _ in DispatchQueue.main.async { FloatingBar.shared.refit() } }
     }
 
     func icon(_ name: String, _ help: String, _ key: String) -> some View {
@@ -618,5 +739,74 @@ struct SelectionBar: View {
 
     func text(_ title: String, _ key: String) -> some View {
         Button(title) { act(key) }.controlSize(.small)
+    }
+}
+
+final class FirstMouseHost<V: View>: NSHostingView<V> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// 贴着选区的浮动面板：位置用屏幕坐标直接指定；点别处、滚动、按键或切到别的 App 时自动收起
+@MainActor final class FloatingBar {
+    static let shared = FloatingBar()
+    private var panel: NSPanel?
+    private var monitor: Any?
+    private var observer: NSObjectProtocol?
+    private var anchor = CGPoint.zero
+    private var below = true
+
+    var frame: CGRect { panel?.frame ?? .zero }
+
+    func show<V: View>(_ view: V, at point: CGPoint, below: Bool, parent: NSWindow) {
+        close()
+        let host = FirstMouseHost(rootView: view)
+        let p = NSPanel(contentRect: CGRect(origin: .zero, size: host.fittingSize), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.level = .floating
+        p.contentView = host
+        panel = p
+        anchor = point
+        self.below = below
+        place()
+        parent.addChildWindow(p, ordered: .above)
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown]) { [weak self] e in
+            if e.window !== self?.panel { self?.close() }
+            return e
+        }
+        observer = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.close() }
+        }
+    }
+
+    /// 面板放在锚点的下方（或上方），水平居中；超出屏幕时挪回来，下方放不下就换到上方
+    private func place() {
+        guard let p = panel, let host = p.contentView else { return }
+        let size = host.fittingSize
+        let screen = (NSScreen.screens.first { $0.frame.contains(anchor) } ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        var y = below ? anchor.y - size.height : anchor.y
+        if below, y < screen.minY + 4 { y = anchor.y + 28 }
+        if !below, y + size.height > screen.maxY - 4 { y = anchor.y - size.height - 28 }
+        let x = min(max(anchor.x - size.width / 2, screen.minX + 4), screen.maxX - size.width - 4)
+        p.setFrame(CGRect(x: x, y: y, width: size.width, height: size.height), display: true)
+    }
+
+    /// 自检用：往面板里投一次点击，确认按钮在不激活的浮动面板里也点得动
+    func testClick(_ pt: CGPoint) {
+        guard let p = panel else { return }
+        func ev(_ t: NSEvent.EventType) -> NSEvent { NSEvent.mouseEvent(with: t, location: pt, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: p.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)! }
+        p.postEvent(ev(.leftMouseDown), atStart: false)
+        p.postEvent(ev(.leftMouseUp), atStart: false)
+    }
+
+    /// 内容变了（例如出了翻译结果）之后按新的大小重新摆放
+    func refit() { place() }
+
+    func close() {
+        if let m = monitor { NSEvent.removeMonitor(m); monitor = nil }
+        if let o = observer { NotificationCenter.default.removeObserver(o); observer = nil }
+        if let p = panel { p.parent?.removeChildWindow(p); p.orderOut(nil) }
+        panel = nil
     }
 }

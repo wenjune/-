@@ -253,7 +253,7 @@ public struct AppConfig: Codable, Equatable {
     public var modes: [ReadingMode] = AppConfig.defaultModes
     public var defaultMode: String = "quick"
     /// 配置格式的版本，用于升级旧配置
-    public var configVersion: Int = 11
+    public var configVersion: Int = 12
     /// 从服务商的模型列表接口取到的模型能力（键是 服务商 id|模型名）
     public var modelCaps: [String: ModelCaps] = [:]
     /// 实验审查时附带实验章节的页面截图（需要多模态模型）
@@ -266,6 +266,14 @@ public struct AppConfig: Codable, Equatable {
     public var archive: ArchiveConfig = ArchiveConfig()
     /// 本地缓存上限（MB），0 表示不限制。设置了云存储时指整个本地资料库，超出后把最久没打开的论文整篇移到云端；没有云存储时只管 PDF。
     public var pdfCapMB: Int = 1024
+    /// 研究画像：指定的文件夹、总结出来的内容（可以手动改）、用哪个模型和思考强度总结
+    public var profileFolder: String = ""
+    public var researchProfile: String = ""
+    public var profileRole: String = "strong"
+    public var profileEffort: String = ""
+    public var profileUpdated: Double = 0
+    /// 导入纯图片的 PDF 时自动加文字层
+    public var autoTextLayer: Bool = true
     /// 深读分三步：通读记笔记 → 逐节撰写 → 对照原文复核
     public var deepWorkflow: Bool = true
     /// 自动检查更新；是否接收测试版
@@ -283,8 +291,8 @@ public struct AppConfig: Codable, Equatable {
 
     public static let defaultModes: [ReadingMode] = [
         ReadingMode(id: "quick", name: "速读", modules: ["brief"]),
-        ReadingMode(id: "deep", name: "精读", modules: ["brief", "core", "method"]),
-        ReadingMode(id: "review", name: "审稿", modules: ["brief", "core", "method", "review", "realreview"]),
+        ReadingMode(id: "deep", name: "精读", modules: ["brief", "deep", "insight"]),
+        ReadingMode(id: "review", name: "审稿", modules: ["brief", "deep", "review", "realreview"]),
     ]
 
     /// 研究者只配置两个模型：读论文（roles["strong"]）和对话（roles["chat"]，不填就用读论文的）。其余用途由它们推出来：

@@ -164,6 +164,12 @@ final class MockLLM: URLProtocol {
         if sys0.contains("身份设定") {
             text = MockLLM.personaFail ? "不知道" : "**身份**：你是序列建模方向的审稿人，长期评审机器翻译和神经网络结构的会议论文。\n\n**论文类型**：机器学习，新方法。\n\n**来源**：顶级会议论文，按会议审稿的标准。\n\n**评价标准**：\n- 消融是否覆盖每个核心设计\n- 对比是否公平\n\n**读这篇要特别留意**：\n- 提升来自结构还是算力\n\n**语言**：英文，引句保持原文。"
         }
+        if sys0.contains("中英互译") || sys0.contains("原文是中文就译成英文") { text = "这是译文" }
+        if sys0.contains("逐段翻译"), let arr = try? JSONSerialization.jsonObject(with: Data(user.utf8)) as? [[String: Any]] {
+            let out = arr.map { ["i": $0["i"] ?? 0, "t": "译文\($0["i"] ?? 0)：注意力机制"] as [String: Any] }
+            text = String(decoding: (try? JSONSerialization.data(withJSONObject: out)) ?? Data(), as: UTF8.self)
+        }
+        if sys0.contains("总结 TA 当前的研究方向") { text = "**研究主题**：平台治理\n**正在做的具体问题**：算法可见性" }
         if sys0.contains("通读阶段") { text = "- 作者称并行化更好【P2 \"The Transformer allows for significantly more parallelization\"】\n- 存疑：长序列代价" }
         if sys0.contains("复核阶段") { text = MockLLM.noIssues ? "{\"issues\": []}" : "{\"issues\": [\"漏了作者承认的局限（第 9 页）\"]}" }
         if user.contains("<复核发现的问题>") { text = "- 稿子漏了局限：作者承认长序列代价【P2 \"The Transformer allows for significantly more parallelization\"】" }

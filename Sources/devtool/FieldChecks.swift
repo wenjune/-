@@ -14,40 +14,40 @@ extension Checks {
         let store = Store(root: dir)
         let pl = PromptLibrary(store: store)
         let mods = pl.modules()
-        check("一套提示词，5 个模块，不再分学科", mods.map(\.id) == ["brief", "core", "method", "review", "realreview"] && mods.first { $0.id == "method" }?.title == "方法与论证" && mods.first { $0.id == "core" }?.title == "核心思想"
+        check("一套提示词，5 个模块，不再分学科", mods.map(\.id) == ["brief", "deep", "insight", "review", "realreview"] && mods.first { $0.id == "deep" }?.title == "思想与方法" && mods.first { $0.id == "deep" }?.title == "思想与方法"
               && !fm.fileExists(atPath: Resources.prompts.appendingPathComponent("cs").path) && !fm.fileExists(atPath: Resources.prompts.appendingPathComponent("comm").path), "\(mods.map(\.title))")
         check("总原则不再写死身份，只留通用规则", pl.text("_system.md").contains("证据优先") && pl.text("_system.md").contains("〈身份〉") && !pl.text("_system.md").contains("你是一位资深") && !pl.text("_persona.md").isEmpty)
         do {
             let cs = Store(root: dir.appendingPathComponent("custom"))
             let ce = Engine(store: cs, secrets: MemorySecrets())
             let pl = ce.prompts
-            check("默认情况下当前提示词就是默认提示词的副本", pl.currentText("m:method") == pl.defaultText("m:method") && !pl.isEdited("m:method") && pl.currentText("_chat.md") == pl.text("_chat.md"))
-            pl.saveEdit("m:method", pl.defaultText("m:method") + "\n\n## 可借鉴的做法\n列出能用到我研究里的做法")
+            check("默认情况下当前提示词就是默认提示词的副本", pl.currentText("m:deep") == pl.defaultText("m:deep") && !pl.isEdited("m:deep") && pl.currentText("_chat.md") == pl.text("_chat.md"))
+            pl.saveEdit("m:deep", pl.defaultText("m:deep") + "\n\n## 可借鉴的做法\n列出能用到我研究里的做法")
             pl.saveEdit("_chat.md", "回答先给一句话结论。")
             pl.saveEdit("p:learn", "多举传播学的例子。")
             // 模拟更新：换一个新的 Engine 读同一个资料库
             let ce2 = Engine(store: Store(root: dir.appendingPathComponent("custom")), secrets: MemorySecrets())
-            let mm = ce2.modules().first { $0.id == "method" }!
+            let mm = ce2.modules().first { $0.id == "deep" }!
             check("修改后：带读步骤、追问、阅读目的都用当前提示词，换一个 Engine（相当于更新后）照样生效", mm.body.contains("## 可借鉴的做法") && mm.customized
                   && ce2.promptText("_chat.md") == "回答先给一句话结论。" && ce2.taskPrompt(mm, title: "T", purpose: "learn").contains("多举传播学的例子") && !ce2.taskPrompt(mm, title: "T", purpose: "review").contains("多举传播学的例子"))
             ce2.prompts.resetEdit("_chat.md")
-            check("恢复默认只影响这一项，其他项的修改不变", !ce2.prompts.isEdited("_chat.md") && ce2.prompts.isEdited("m:method") && ce2.prompts.isEdited("p:learn") && ce2.promptText("_chat.md") == ce2.prompts.text("_chat.md"))
+            check("恢复默认只影响这一项，其他项的修改不变", !ce2.prompts.isEdited("_chat.md") && ce2.prompts.isEdited("m:deep") && ce2.prompts.isEdited("p:learn") && ce2.promptText("_chat.md") == ce2.prompts.text("_chat.md"))
             ce2.prompts.saveEdit("p:learn", ce2.prompts.defaultText("p:learn"))
             check("改回和默认一样就当作没改", !ce2.prompts.isEdited("p:learn"))
             check("系统流程提示词不能被改", ce2.promptText("_check.md") == ce2.prompts.text("_check.md") && !ce2.prompts.editableItems().contains { $0.id == "_check.md" || $0.id == "_system.md" } && ce2.prompts.systemFiles().contains("_system.md"))
             // 默认提示词被更新：记下的指纹和现在的默认对不上
             var cc = ce2.prompts.custom()
-            cc.edits["m:method"]?.base = "旧指纹"
+            cc.edits["m:deep"]?.base = "旧指纹"
             try? JSONEncoder().encode(cc).write(to: cs.userPromptsDir.appendingPathComponent("custom.json"))
-            check("App 更新了默认提示词时能看出来", ce2.prompts.defaultChanged("m:method") && !ce2.prompts.defaultChanged("_chat.md"))
+            check("App 更新了默认提示词时能看出来", ce2.prompts.defaultChanged("m:deep") && !ce2.prompts.defaultChanged("_chat.md"))
             ce2.prompts.saveAddition("all", "术语给出中英文对照")
-            ce2.prompts.saveAddition("m:method", "重点讲可复现的细节")
+            ce2.prompts.saveAddition("m:deep", "重点讲可复现的细节")
             ce2.prompts.saveAddition("_dig.md", "多举例子")
             let e3 = Engine(store: Store(root: dir.appendingPathComponent("custom")), secrets: MemorySecrets())
-            let tm = e3.taskPrompt(e3.modules().first { $0.id == "method" }!, title: "T", purpose: "triage"), tb2 = e3.taskPrompt(e3.modules().first { $0.id == "brief" }!, title: "T", purpose: "triage")
+            let tm = e3.taskPrompt(e3.modules().first { $0.id == "deep" }!, title: "T", purpose: "triage"), tb2 = e3.taskPrompt(e3.modules().first { $0.id == "brief" }!, title: "T", purpose: "triage")
             check("补充：接在提示词后面，所有步骤的补充对每一步生效，单项的只对这一项", tm.contains("<研究者的补充要求") && tm.contains("术语给出中英文对照") && tm.contains("重点讲可复现的细节") && tb2.contains("术语给出中英文对照") && !tb2.contains("重点讲可复现的细节") && e3.promptText("_dig.md").hasSuffix("</研究者的补充要求>"))
-            e3.prompts.resetEdit("m:method")
-            check("修改和补充是两种操作：恢复默认只丢掉修改，补充保留", !e3.prompts.isEdited("m:method") && e3.prompts.addition("m:method") == "重点讲可复现的细节" && e3.modules().first { $0.id == "method" }!.body == e3.prompts.defaultText("m:method"))
+            e3.prompts.resetEdit("m:deep")
+            check("修改和补充是两种操作：恢复默认只丢掉修改，补充保留", !e3.prompts.isEdited("m:deep") && e3.prompts.addition("m:deep") == "重点讲可复现的细节" && e3.modules().first { $0.id == "deep" }!.body == e3.prompts.defaultText("m:deep"))
             check("没改过的项直接用最新的默认，不会提示", !e3.prompts.defaultChanged("_dig.md") && e3.prompts.currentText("_dig.md") == e3.prompts.text("_dig.md"))
             // 0.4.0 的补充要求合并成当前提示词
             let ms = Store(root: dir.appendingPathComponent("custom-old"))
@@ -60,7 +60,7 @@ extension Checks {
         let user = Store(root: dir.appendingPathComponent("u"))
         let ul = PromptLibrary(store: user)
         try? fm.createDirectory(at: user.userPromptsDir, withIntermediateDirectories: true)
-        try? pl.raw("04_method.md").replacingOccurrences(of: "id: method", with: "id: motivation").write(to: user.userPromptsDir.appendingPathComponent("03_motivation.md"), atomically: true, encoding: .utf8)
+        try? pl.raw("03_deep.md").replacingOccurrences(of: "id: method", with: "id: motivation").write(to: user.userPromptsDir.appendingPathComponent("03_motivation.md"), atomically: true, encoding: .utf8)
         check("以前改过的、已经合并掉的模块不再出现", ul.modules().count == 5 && !ul.modules().contains { $0.id == "motivation" })
         check("从身份设定里取出显示用的一句", Engine.personaLine("**身份**：你是一位平台研究方向的传播学者，熟悉话语分析。\n\n**论文类型**：定性") == "平台研究方向的传播学者" && Engine.personaLine("随便写的") == "")
 
@@ -78,12 +78,12 @@ extension Checks {
             store.upsert([m])
             _ = try? await eng.ingest(m.id, data: pdf, source: "测试导入")
             MockLLM.reset()
-            await eng.runModule(m.id, "method").wait()
+            await eng.runModule(m.id, "deep").wait()
             let pc = personaCalls(), pu = MockLLM.userText(pc.first)
             check("第一次生成之前先定身份：只看题目、来源、开头、章节标题和结尾", pc.count == 1 && MockLLM.seen.first.map { sysOf($0).contains("身份设定") } == true && pu.contains("标题：Attention Is All You Need") && pu.contains("来源：NeurIPS 2017")
                   && pu.contains("正文语言：英文") && pu.contains("<开头>") && pu.contains("<章节标题>") && pu.contains("<结尾>") && pu.count < 9000 && !pu.contains("<论文全文>"), "\(pc.count) \(pu.count)")
             check("身份设定存在论文文件夹里", eng.persona(m.id).hasPrefix("**身份**：你是序列建模方向的审稿人") && fm.fileExists(atPath: store.paperDir(m.id).appendingPathComponent("persona.md").path), eng.persona(m.id))
-            let req = MockLLM.seen.first { MockLLM.userText($0).contains("<任务：方法与论证>") }
+            let req = MockLLM.seen.first { MockLLM.userText($0).contains("<任务：思想与方法>") }
             let sys = sysOf(req)
             check("之后的调用以这份身份开头，再接通用规则和读者", sys.hasPrefix("<身份>\n**身份**：你是序列建模方向的审稿人") && sys.contains("- 消融是否覆盖每个核心设计") && sys.contains("证据优先") && sys.contains("<读者>") && sys.contains("这次读这篇论文的目的：快速阅读") && !sys.contains("学科："), String(sys.prefix(120)))
             store.updateMeta(m.id) { $0.purpose = "use" }
@@ -142,8 +142,8 @@ extension Checks {
         let old2 = Store(root: dir.appendingPathComponent("old2"))
         try? fm.createDirectory(at: old2.root, withIntermediateDirectories: true)
         try? #"{"configVersion": 7, "providers": [{"id": "d1", "name": "DeepSeek", "kind": "openai", "baseURL": "https://api.deepseek.com/v1", "preset": "deepseek"}]}"#.write(to: old2.root.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
-        check("旧配置升级：有 DeepSeek 时备用模型默认用 deepseek-flash", old2.loadConfig().roles["backup"]?.provider == "d1" && old2.loadConfig().roles["backup"]?.model == "deepseek-flash" && old2.loadConfig().configVersion == 11)
-        check("旧配置升级：两个学科的研究方向合并", old.loadConfig().focus == "3D 生成；平台研究" && old.loadConfig().configVersion == 11, old.loadConfig().focus)
+        check("旧配置升级：有 DeepSeek 时备用模型默认用 deepseek-flash", old2.loadConfig().roles["backup"]?.provider == "d1" && old2.loadConfig().roles["backup"]?.model == "deepseek-flash" && old2.loadConfig().configVersion == 12)
+        check("旧配置升级：两个学科的研究方向合并", old.loadConfig().focus == "3D 生成；平台研究" && old.loadConfig().configVersion == 12, old.loadConfig().focus)
 
         check("出处右括号写错时改回来", CiteParser.repairBrackets("甲【P4 \"人工标注视频\"] 乙【P7 “编码”）丙【P2】丁 [1]") == "甲【P4 \"人工标注视频\"】 乙【P7 “编码”】丙【P2】丁 [1]")
 
@@ -245,22 +245,22 @@ extension Checks {
             if let pdf = try? Data(contentsOf: fixtures.appendingPathComponent("1706.03762.pdf")) { _ = try? await weng.ingest("p_wf", data: pdf, source: "测试") }
             wstore.writeString("p_wf", "persona.md", "**身份**：你是测试审稿人。")
             MockLLM.reset()
-            let wr1 = weng.runModule("p_wf", "method")
+            let wr1 = weng.runModule("p_wf", "deep")
             await wr1.wait()
             let texts = MockLLM.seen.map { (($0.body["messages"] as? [[String: Any]])?.first?["content"] as? String ?? "") + MockLLM.userText($0) }
             let notesIdx = texts.firstIndex { $0.contains("通读阶段") }, writeIdx = texts.firstIndex { $0.contains("本次只写下面这几节") }, checkIdx = texts.firstIndex { $0.contains("复核阶段") }
             check("先通读记笔记，再逐节撰写（带着笔记），最后复核", notesIdx != nil && writeIdx != nil && checkIdx != nil && notesIdx! < writeIdx! && writeIdx! < checkIdx! && texts[writeIdx!].contains("<研究笔记"), "\(String(describing: notesIdx)) \(String(describing: writeIdx)) \(String(describing: checkIdx))")
-            let out = wstore.moduleResult("p_wf", "method")?.text ?? ""
-            check("复核发现问题时补一节复核补充，引文照常核验", out.contains("## 复核补充") && out.contains("稿子漏了局限") && wr1.log.contains { $0.contains("第 3 步") }, String(out.suffix(200)))
+            let out = wstore.moduleResult("p_wf", "deep")?.text ?? ""
+            check("复核发现问题时补一节复核补充，引文照常核验", out.contains("## 复核更正") && out.contains("稿子漏了局限") && wr1.log.contains { $0.contains("第 3 步") }, String(out.suffix(200)))
             MockLLM.noIssues = true
-            await weng.runModule("p_wf", "core").wait()
+            await weng.runModule("p_wf", "deep").wait()
             MockLLM.noIssues = false
-            check("复核没有问题时不加复核补充", !(wstore.moduleResult("p_wf", "core")?.text ?? "").contains("复核补充"))
+            check("复核没有问题时不加复核补充", !(wstore.moduleResult("p_wf", "deep")?.text ?? "").contains("复核更正"))
             check("解析复核结果（容忍多余文字，最多 5 条）", Engine.parseIssues("好的 {\"issues\": [\"a\", {\"problem\": \"b\", \"fix\": \"c\"}, \"\"]}") == ["a", "b　建议：c"] && Engine.parseIssues("没有 JSON").isEmpty)
             wcfg.deepWorkflow = false
             weng.config = wcfg
             MockLLM.reset()
-            await weng.runModule("p_wf", "method").wait()
+            await weng.runModule("p_wf", "deep").wait()
             check("可以关掉三步流程", !MockLLM.seen.contains { (($0.body["messages"] as? [[String: Any]])?.first?["content"] as? String ?? "").contains("通读阶段") })
 
             section("文件夹、标签、批注")
@@ -295,6 +295,49 @@ extension Checks {
             await weng.makePaperQuestions("p_wf", focus: "方法与研究设计").wait()
             let qreq = MockLLM.userText(MockLLM.seen.last)
             check("快捷问题：带上速读、问过的问题、批注和正在看的那一步，结果存进 questions.json", qreq.contains("样本怎么选的") && qreq.contains("为什么？") && qreq.contains("方法与研究设计") && qreq.contains("<速读>") && !weng.paperQuestions("p_wf").isEmpty)
+            section("翻译、文字层、研究画像")
+            var trDone: String?
+            await weng.translateSnippet("p_wf", text: "Attention is  all\nyou need", page: 1) { trDone = $0 }.wait()
+            check("翻译选中的文字：结果记进翻译笔记，再次选中（空白不同也算同一段）直接取到", trDone == "这是译文" && weng.savedTranslation("p_wf", "attention is all you need") == "这是译文" && wstore.translations("p_wf").count == 1 && weng.savedTranslation("p_wf", "别的句子") == nil)
+            if let doc = PDFDocument(url: wstore.pdfURL("p_wf")), let p0 = doc.page(at: 0) {
+                let bl = PDFLayout.blocks(p0)
+                check("版面分析：一页分成若干段落块，正文段落合并了多行", bl.count >= 5 && bl.contains { $0.text.count > 300 } && bl.allSatisfy { $0.rect.width > 0 }, "\(bl.count)")
+                check("只翻译正文段落：零散标注和纯数字不翻", PDFLayout.translatable("The dominant sequence transduction models are based on") && !PDFLayout.translatable("3.2") && !PDFLayout.translatable("x = 1 + 2"))
+                let trRun = weng.translatePDF("p_wf")
+                await trRun.wait()
+                let out = PDFDocument(url: wstore.translatedPDFURL("p_wf"))
+                check("全文翻译：生成页数相同的译文 PDF，译文排在原来的位置上", trRun.status == .done && out?.pageCount == doc.pageCount && (out?.page(at: 0)?.string ?? "").contains("注意力机制"), "\(trRun.error) \(out?.pageCount ?? -1)")
+                // 做一份纯图片的 PDF（把第一页渲染成图片再存成 PDF），再加文字层
+                let imgURL = dir.appendingPathComponent("scan.pdf"), layerURL = dir.appendingPathComponent("scan-text.pdf")
+                if let img = PDFLayout.pageImage(p0, scale: 2), let ip = PDFPage(image: NSImage(cgImage: img, size: p0.bounds(for: .mediaBox).size)) {
+                    let d2 = PDFDocument()
+                    d2.insert(ip, at: 0)
+                    d2.write(to: imgURL)
+                    if let scan = PDFDocument(url: imgURL), let sp = scan.page(at: 0), let simg = PDFLayout.pageImage(sp) {
+                        let lines = PDFLayout.ocrLines(simg, box: sp.bounds(for: .mediaBox))
+                        let ok = PDFLayout.addTextLayer(scan, lines: [lines], to: layerURL)
+                        let got = PDFDocument(url: layerURL)?.page(at: 0)?.string ?? ""
+                        check("纯图片的 PDF 加文字层：原来没有文字，处理后可以取到文字", (scan.page(at: 0)?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count < 5 && (lines.isEmpty || (ok && got.lowercased().contains("attention"))), "识别到 \(lines.count) 行，取到 \(got.count) 字")
+                    }
+                }
+            }
+            let pf = dir.appendingPathComponent("myresearch")
+            try? fm.createDirectory(at: pf, withIntermediateDirectories: true)
+            try? "我的开题报告：研究短视频平台的算法可见性如何影响创作者的劳动过程，采用访谈和参与观察。".write(to: pf.appendingPathComponent("开题报告.md"), atomically: true, encoding: .utf8)
+            try? "x".write(to: pf.appendingPathComponent("太短.txt"), atomically: true, encoding: .utf8)
+            check("研究画像：读文件夹里的文档开头，太短的跳过", Engine.profileDocs(pf).map(\.name) == ["开题报告.md"])
+            var pcfg = weng.config
+            pcfg.profileFolder = pf.path
+            weng.config = pcfg
+            var prof = ""
+            MockLLM.reset()
+            await weng.summarizeProfile { prof = $0 }.wait()
+            check("研究画像：把文件内容交给模型总结", prof.contains("研究主题") && MockLLM.userText(MockLLM.seen.last).contains("算法可见性"))
+            pcfg.researchProfile = prof
+            weng.config = pcfg
+            check("研究画像写进读者信息，带读各步都能看到", weng.system("p_wf").contains("研究画像") && weng.system("p_wf").contains("平台治理"))
+            pcfg.researchProfile = ""
+            weng.config = pcfg
             weng.deleteNote("p_wf", n2.id)
             check("删除批注", wstore.annotations("p_wf").count == 1)
         }
@@ -426,7 +469,7 @@ extension Checks {
             if let pdf = try? Data(contentsOf: fixtures.appendingPathComponent("1706.03762.pdf")) { _ = try? await ceng.ingest("p_caps", data: pdf, source: "测试") }
             MockLLM.reset()
             await ceng.chat("p_caps", message: "hi").wait()
-            await ceng.runModule("p_caps", "method").wait()
+            await ceng.runModule("p_caps", "deep").wait()
             let bodies = MockLLM.seen.map(\.body)
             check("请求里只发模型支持的档位：轻量任务用最低档，确认不了的模型不发", bodies.count >= 3 && bodies[0]["model"] as? String == "mock-strong" && bodies.contains { $0["reasoning_effort"] as? String == "low" }
                   && bodies[1]["model"] as? String == "mock-fast" && bodies[1]["reasoning_effort"] == nil

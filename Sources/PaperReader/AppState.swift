@@ -48,6 +48,8 @@ struct PaperDetail {
     var persona = ""
     /// PDF 批注
     var notesList: [PDFNote] = []
+    /// 翻译笔记
+    var translations: [TransNote] = []
     /// 速读第一节的总结
     var summary = ""
     /// 按这篇论文和阅读关注点生成的快捷问题
@@ -109,6 +111,8 @@ final class AppState: ObservableObject {
     private var toastTimer: Timer?
 
     static let extraTabs = [("reviews", "真实审稿"), ("notes", "笔记")]
+    /// 审稿相关的步骤：放在真实审稿之后，一般带读用不到
+    static let reviewSteps: Set<String> = ["review", "realreview"]
 
     init(store: Store = .shared, secrets: SecretStore = FileSecrets()) {
         // 更新后第一次启动：先备份设置、论文列表和 API Key，再做任何配置升级
@@ -278,6 +282,7 @@ final class AppState: ObservableObject {
         d.chat = store.chat(pid)
         d.persona = engine.persona(pid)
         d.notesList = store.annotations(pid)
+        d.translations = store.translations(pid)
         d.questions = engine.paperQuestions(pid)
         d.summary = store.readString(pid, "summary.txt").trimmingCharacters(in: .whitespacesAndNewlines)
         d.pdfState = engine.pdfState(pid)
@@ -616,6 +621,16 @@ final class AppState: ObservableObject {
 
     /// 提示词定制保存后重新加载带读步骤（追加的小节会出现在里面）
     func reloadModules() { modules = engine.modules(); reloadDetail() }
+
+    /// 读指定的文件夹，让模型总结研究方向（研究画像）
+    func summarizeProfile() {
+        guard needModel() else { return }
+        engine.summarizeProfile { [weak self] t in
+            self?.config.researchProfile = t
+            self?.config.profileUpdated = Date().timeIntervalSince1970
+            self?.show("研究画像已更新，之后读论文时会用到")
+        }
+    }
 
     // MARK: 文件夹和标签
 
