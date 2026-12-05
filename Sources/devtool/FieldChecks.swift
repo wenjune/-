@@ -20,21 +20,33 @@ extension Checks {
         do {
             let cs = Store(root: dir.appendingPathComponent("custom"))
             let ce = Engine(store: cs, secrets: MemorySecrets())
-            var cc = PromptCustom()
-            cc.global = "术语给出中英文对照"
-            cc.modules["method"] = "多用表格"
-            cc.sections["method"] = [CustomSection(title: "可借鉴的做法", ask: "列出能用到我研究里的做法")]
-            cc.purposes["learn"] = "多举传播学的例子"
-            cc.tools["_chat.md"] = "回答先给一句话结论"
-            ce.prompts.saveCustom(cc)
+            let pl = ce.prompts
+            check("默认情况下当前提示词就是默认提示词的副本", pl.currentText("m:method") == pl.defaultText("m:method") && !pl.isEdited("m:method") && pl.currentText("_chat.md") == pl.text("_chat.md"))
+            pl.saveEdit("m:method", pl.defaultText("m:method") + "\n\n## 可借鉴的做法\n列出能用到我研究里的做法")
+            pl.saveEdit("_chat.md", "回答先给一句话结论。")
+            pl.saveEdit("p:learn", "多举传播学的例子。")
             // 模拟更新：换一个新的 Engine 读同一个资料库
             let ce2 = Engine(store: Store(root: dir.appendingPathComponent("custom")), secrets: MemorySecrets())
             let mm = ce2.modules().first { $0.id == "method" }!
-            let tp = ce2.taskPrompt(mm, title: "T", purpose: "learn")
-            check("定制：追加的小节进入带读步骤，补充要求接在自带提示词后面，更新后照样生效", mm.body.contains("## 可借鉴的做法") && tp.contains("<研究者的补充要求") && tp.contains("术语给出中英文对照") && tp.contains("多用表格") && tp.contains("多举传播学的例子") && !tp.contains("回答先给一句话结论"))
-            check("定制：追问的补充要求只加在追问上；系统提示词不受影响", ce2.promptText("_chat.md").contains("回答先给一句话结论") && !ce2.promptText("_check.md").contains("研究者的补充要求") && ce2.promptText("_check.md") == ce2.prompts.text("_check.md"))
-            let tb = ce2.taskPrompt(ce2.modules().first { $0.id == "brief" }!, title: "T", purpose: "triage")
-            check("定制：别的步骤只带全局偏好", tb.contains("术语给出中英文对照") && !tb.contains("多用表格") && !tb.contains("多举传播学的例子"))
+            check("修改后：带读步骤、追问、阅读目的都用当前提示词，换一个 Engine（相当于更新后）照样生效", mm.body.contains("## 可借鉴的做法") && mm.customized
+                  && ce2.promptText("_chat.md") == "回答先给一句话结论。" && ce2.taskPrompt(mm, title: "T", purpose: "learn").contains("多举传播学的例子") && !ce2.taskPrompt(mm, title: "T", purpose: "review").contains("多举传播学的例子"))
+            ce2.prompts.resetEdit("_chat.md")
+            check("恢复默认只影响这一项，其他项的修改不变", !ce2.prompts.isEdited("_chat.md") && ce2.prompts.isEdited("m:method") && ce2.prompts.isEdited("p:learn") && ce2.promptText("_chat.md") == ce2.prompts.text("_chat.md"))
+            ce2.prompts.saveEdit("p:learn", ce2.prompts.defaultText("p:learn"))
+            check("改回和默认一样就当作没改", !ce2.prompts.isEdited("p:learn"))
+            check("系统流程提示词不能被改", ce2.promptText("_check.md") == ce2.prompts.text("_check.md") && !ce2.prompts.editableItems().contains { $0.id == "_check.md" || $0.id == "_system.md" } && ce2.prompts.systemFiles().contains("_system.md"))
+            // 默认提示词被更新：记下的指纹和现在的默认对不上
+            var cc = ce2.prompts.custom()
+            cc.edits["m:method"]?.base = "旧指纹"
+            try? JSONEncoder().encode(cc).write(to: cs.userPromptsDir.appendingPathComponent("custom.json"))
+            check("App 更新了默认提示词时能看出来", ce2.prompts.defaultChanged("m:method") && !ce2.prompts.defaultChanged("_chat.md"))
+            // 0.4.0 的补充要求合并成当前提示词
+            let ms = Store(root: dir.appendingPathComponent("custom-old"))
+            try? fm.createDirectory(at: ms.userPromptsDir, withIntermediateDirectories: true)
+            try? #"{"global": "术语给出中英文对照", "modules": {"brief": "多用表格"}, "tools": {}, "purposes": {}, "sections": {}, "updated": 1}"#.write(to: ms.userPromptsDir.appendingPathComponent("custom.json"), atomically: true, encoding: .utf8)
+            let mp = PromptLibrary(store: ms)
+            mp.migrateAdditions()
+            check("旧版的补充要求合并进当前提示词", mp.currentText("m:brief").contains("多用表格") && mp.currentText("m:brief").contains("术语给出中英文对照") && mp.currentText("_chat.md").contains("术语给出中英文对照") && mp.custom().global == nil)
         }
         let user = Store(root: dir.appendingPathComponent("u"))
         let ul = PromptLibrary(store: user)

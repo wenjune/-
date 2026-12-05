@@ -212,7 +212,7 @@ struct ReadingSettings: View {
             Section("阅读模式") {
                 Picker("一键带读默认使用", selection: $state.config.defaultMode) { ForEach(state.config.modes) { Text($0.name).tag($0.id) } }
                 ForEach($state.config.modes) { $mode in
-                    DisclosureGroup("\(mode.name)：\(mode.modules.count) 个模块") {
+                    DisclosureGroup("\(mode.name)：" + mode.modules.compactMap { id in state.modules.first { $0.id == id }?.title }.joined(separator: " → ")) {
                         ForEach(state.modules) { m in
                             Toggle("\(m.order). \(m.title)", isOn: Binding(get: { mode.modules.contains(m.id) }, set: { on in
                                 if on { mode.modules.append(m.id) } else { mode.modules.removeAll { $0 == m.id } }
@@ -223,14 +223,14 @@ struct ReadingSettings: View {
             }
             Section("深读流程") {
                 Toggle("分三步深读：先通读记笔记，再逐节撰写，最后对照原文复核", isOn: $state.config.deepWorkflow)
-                Text("方法、证据、评审意见三步都这样做。分析更充分、错误更少，但每一步多两次调用（通读和复核用轻量档）。速读始终一次写完。").font(.caption).foregroundStyle(.secondary)
+                Text("速读、核心思想、方法与论证、评价与启发四步都这样做，分析更充分、错误更少，代价是每一步多两次调用。关掉后每一步一次写完，更快但更容易漏掉或说错。").font(.caption).foregroundStyle(.secondary)
             }
-            Section("评审意见") {
+            Section("评价与启发") {
                 Picker("方式", selection: $state.config.reviewStyle) {
                     Text("单审稿人").tag("single")
                     Text("三位审稿人 + 主审汇总").tag("panel")
                 }
-                Text("三位审稿人分别侧重问题与贡献、方法与设计、证据与结论，独立审稿后由主审对照原文裁决分歧。更接近真实审稿，这一步的消耗约为单审稿人的 4 倍。").font(.caption).foregroundStyle(.secondary)
+                Text("「评价与启发」这一步可以由一位审稿人写，也可以由三位审稿人分别侧重问题与贡献、方法与设计、证据与结论独立审稿，再由主审对照原文裁决分歧。后者更接近真实审稿，消耗约为 4 倍。").font(.caption).foregroundStyle(.secondary)
             }
             Section("更新") {
                 Toggle("自动检查更新（启动时和每 6 小时）", isOn: $state.config.checkUpdates)
@@ -279,115 +279,113 @@ struct ReadingSettings: View {
 
 struct PromptSettings: View {
     @EnvironmentObject var state: AppState
-    @State private var sel = "global"
-    @State private var c = PromptCustom()
-    @State private var dirty = false
+    @State private var sel = "m:brief"
+    /// 每一项正在编辑、还没保存的内容（切换到别的项不会丢）
+    @State private var drafts: [String: String] = [:]
+    @State private var version = 0
 
-    /// 可以定制的项：id → 名称；带读步骤用 "m:" 前缀，阅读目的用 "p:"，辅助提示词用文件名
-    var items: [(id: String, name: String)] {
-        [("global", "全局阅读偏好")] + state.modules.map { ("m:" + $0.id, "带读 · " + $0.title) }
-            + Purpose.all.map { ("p:" + $0.id, "目的 · " + $0.name) } + PromptCustom.toolFiles.map { ($0.file, $0.name) }
-    }
-    var systemFiles: [String] {
-        let custom = Set(PromptCustom.toolFiles.map(\.file) + ["_annot_all.md"])
-        return state.engine.prompts.allFiles().filter { $0.hasPrefix("_") && !custom.contains($0) }
-    }
-    static let names = ["_persona.md": "阅读身份", "_system.md": "总原则", "_compare.md": "多篇对比", "_notes.md": "深读第 1 步：通读记笔记", "_check.md": "深读第 3 步：复核", "_fix.md": "深读第 3 步：复核补充",
+    var pl: PromptLibrary { state.engine.prompts }
+    var items: [PromptItem] { _ = version; return pl.editableItems() }
+    static let names = ["_persona.md": "阅读身份", "_system.md": "总原则", "_notes.md": "深读第 1 步：通读记笔记", "_check.md": "深读第 3 步：复核", "_fix.md": "深读第 3 步：复核补充",
                         "_repair.md": "引文修正", "_find_plan.md": "找论文：拟检索式", "_find_more.md": "找论文：补搜", "_find_report.md": "找论文：检索报告", "_screen.md": "筛选打分", "_venue.md": "识别来源和等级",
                         "_suggest.md": "追问建议", "_paper_q.md": "快捷问题", "_panel_r1.md": "审稿人 A", "_panel_r2.md": "审稿人 B", "_panel_r3.md": "审稿人 C", "_panel_ac.md": "主审汇总"]
 
     var body: some View {
         HSplitView {
             List(selection: Binding(get: { sel }, set: { if let v = $0 { sel = v } })) {
-                Section("可以定制") {
-                    ForEach(items, id: \.id) { it in
-                        HStack { Text(it.name).lineLimit(1); if has(it.id) { Spacer(); Image(systemName: "pencil.circle.fill").foregroundStyle(.orange).help("有补充要求") } }.tag(it.id)
+                ForEach(["带读步骤", "阅读目的", "问答与工具"], id: \.self) { g in
+                    Section(g) {
+                        ForEach(items.filter { $0.group == g }) { it in
+                            HStack(spacing: 4) {
+                                Text(it.name).lineLimit(1)
+                                Spacer()
+                                if drafts[it.id] != nil { Circle().fill(Color.accentColor).frame(width: 6, height: 6).help("有没保存的修改") }
+                                if pl.isEdited(it.id) { Text("已修改").font(.caption2).foregroundStyle(.orange) }
+                            }.tag(it.id)
+                        }
                     }
                 }
-                Section("系统提示词（只读）") {
-                    ForEach(systemFiles, id: \.self) { f in Text(Self.names[f] ?? f).lineLimit(1).foregroundStyle(.secondary).tag("sys:" + f) }
+                Section("系统流程（只读）") {
+                    ForEach(pl.systemFiles(), id: \.self) { f in Text(Self.names[f] ?? f).lineLimit(1).foregroundStyle(.secondary).tag("sys:" + f) }
                 }
-            }.frame(minWidth: 220, maxWidth: 270)
-            detail.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }.frame(minWidth: 200, idealWidth: 220, maxWidth: 260)
+            detail.padding(12).frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .onAppear { c = state.engine.prompts.custom() }
+        .id(version)
     }
 
-    func has(_ id: String) -> Bool {
-        if id == "global" { return !c.global.isEmpty }
-        if id.hasPrefix("m:") { let m = String(id.dropFirst(2)); return !(c.modules[m] ?? "").isEmpty || !(c.sections[m] ?? []).isEmpty }
-        if id.hasPrefix("p:") { return !(c.purposes[String(id.dropFirst(2))] ?? "").isEmpty }
-        return !(c.tools[id] ?? "").isEmpty
-    }
-
-    func binding(_ id: String) -> Binding<String> {
-        Binding(get: {
-            if id == "global" { return c.global }
-            if id.hasPrefix("m:") { return c.modules[String(id.dropFirst(2))] ?? "" }
-            if id.hasPrefix("p:") { return c.purposes[String(id.dropFirst(2))] ?? "" }
-            return c.tools[id] ?? ""
-        }, set: { v in
-            if id == "global" { c.global = v } else if id.hasPrefix("m:") { c.modules[String(id.dropFirst(2))] = v }
-            else if id.hasPrefix("p:") { c.purposes[String(id.dropFirst(2))] = v } else { c.tools[id] = v }
-            dirty = true
-        })
-    }
-
-    func builtin(_ id: String) -> String {
-        if id == "global" { return state.engine.prompts.text("_system.md") }
-        if id.hasPrefix("m:"), let f = state.engine.prompts.modules().first(where: { $0.id == String(id.dropFirst(2)) }) { return state.engine.prompts.raw(f.fileName) }
-        if id.hasPrefix("p:") { let p = Purpose.get(String(id.dropFirst(2))); return p.guide + "\n\n" + p.style + "\n\n速读最后一节：" + p.ask }
-        if id.hasPrefix("sys:") { return state.engine.prompts.raw(String(id.dropFirst(4))) }
-        return state.engine.prompts.raw(id)
+    func current(_ id: String) -> Binding<String> {
+        Binding(get: { drafts[id] ?? pl.currentText(id) }, set: { v in drafts[id] = v == pl.currentText(id) ? nil : v })
     }
 
     @ViewBuilder var detail: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if sel.hasPrefix("sys:") {
-                Text("系统提示词决定了工作流程和输出格式，只能查看。它们会随 App 更新改进。").font(.caption).foregroundStyle(.secondary)
-                ScrollView { Text(builtin(sel)).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                    .padding(6).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
-            } else {
-                Text(sel == "global" ? "写给所有带读步骤和问答的偏好，例如「术语给出中英文对照」「多用表格对比」「举例优先用传播学的情境」。"
-                     : "补充要求接在自带提示词后面，更新 App 后照样生效，也不会挡住新版本的改进。和自带的格式、准确性要求冲突时以自带的为准。").font(.caption).foregroundStyle(.secondary)
-                Text("补充要求").font(.callout.weight(.semibold))
-                TextEditor(text: binding(sel)).font(.system(size: 12)).frame(minHeight: 90, maxHeight: 160)
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.12)))
-                if sel.hasPrefix("m:") { sectionsEditor(String(sel.dropFirst(2))) }
+        if sel.hasPrefix("sys:") {
+            let f = String(sel.dropFirst(4))
+            VStack(alignment: .leading, spacing: 8) {
+                Text(Self.names[f] ?? f).font(.headline)
+                Text("系统流程提示词决定工作流程和输出格式，只读，会随 App 更新改进。").font(.caption).foregroundStyle(.secondary)
+                promptBox(pl.raw(f))
+            }
+        } else if let it = items.first(where: { $0.id == sel }) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Button("清空这一项") { clear(sel) }.disabled(!has(sel))
+                    Text(it.name).font(.headline)
+                    Text(it.hint).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
-                    Button("保存") { state.engine.prompts.saveCustom(c); dirty = false; state.reloadModules() }.disabled(!dirty).keyboardShortcut("s")
+                    Text(pl.isEdited(it.id) ? "当前：已修改" : "当前：默认").font(.caption).foregroundStyle(pl.isEdited(it.id) ? .orange : .secondary)
                 }
-                DisclosureGroup("自带的提示词（只读）") {
-                    ScrollView { Text(builtin(sel)).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(minHeight: 160)
-                }.font(.caption)
+                if pl.defaultChanged(it.id) {
+                    Label("App 更新了这一项的默认提示词，你的当前提示词基于旧的默认。可以对照下面新的默认，决定是否恢复默认或手动合并。", systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                VSplitView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("默认提示词（只读）").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        promptBox(pl.defaultText(it.id))
+                    }.frame(minHeight: 110).padding(.bottom, 4)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("当前提示词（可以修改）").font(.caption.weight(.semibold))
+                        TextEditor(text: current(it.id)).font(.system(size: 12, design: .monospaced))
+                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(drafts[it.id] == nil ? 0.15 : 0.6)))
+                    }.frame(minHeight: 160).padding(.top, 4)
+                }
+                HStack {
+                    Button("恢复默认…") { confirmReset(it) }.disabled(!pl.isEdited(it.id) && drafts[it.id] == nil)
+                    if drafts[it.id] != nil { Button("撤销未保存的修改") { drafts[it.id] = nil } }
+                    Spacer()
+                    if it.id.hasPrefix("m:") { Text("保留 ## 小节标题：每个小节会单独撰写和复核").font(.caption2).foregroundStyle(.tertiary) }
+                    Button("保存") { save(it.id) }.disabled(drafts[it.id] == nil).keyboardShortcut("s")
+                }
             }
         }
     }
 
-    func sectionsEditor(_ mid: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("追加的小节").font(.callout.weight(.semibold))
-                Text("会和自带的小节一样逐节撰写、复核").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button { c.sections[mid, default: []].append(CustomSection(title: "", ask: "")); dirty = true } label: { Image(systemName: "plus") }.help("添加一节")
-            }
-            ForEach(Array((c.sections[mid] ?? []).enumerated()), id: \.element.id) { i, _ in
-                HStack(alignment: .top) {
-                    TextField("小节标题", text: Binding(get: { c.sections[mid]?[safe: i]?.title ?? "" }, set: { c.sections[mid]?[i].title = $0; dirty = true })).frame(width: 150)
-                    TextField("这一节要写什么", text: Binding(get: { c.sections[mid]?[safe: i]?.ask ?? "" }, set: { c.sections[mid]?[i].ask = $0; dirty = true }), axis: .vertical).lineLimit(1...3)
-                    Button { c.sections[mid]?.remove(at: i); dirty = true } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
-                }
-            }
-        }
+    func promptBox(_ text: String) -> some View {
+        ScrollView { Text(text).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(6) }
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
     }
 
-    func clear(_ id: String) {
-        if id == "global" { c.global = "" } else if id.hasPrefix("m:") { let m = String(id.dropFirst(2)); c.modules[m] = nil; c.sections[m] = nil }
-        else if id.hasPrefix("p:") { c.purposes[String(id.dropFirst(2))] = nil } else { c.tools[id] = nil }
-        dirty = true
+    func save(_ id: String) {
+        guard let t = drafts[id] else { return }
+        pl.saveEdit(id, t)
+        drafts[id] = nil
+        version += 1
+        state.reloadModules()
+    }
+
+    /// 只恢复这一项，先确认，防止误点
+    func confirmReset(_ it: PromptItem) {
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = "放弃对「\(it.name)」的修改，恢复默认提示词？"
+        a.informativeText = "只影响这一项，其他项的修改不变。恢复后不能撤销。"
+        a.addButton(withTitle: "恢复默认")
+        a.addButton(withTitle: "取消")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        pl.resetEdit(it.id)
+        drafts[it.id] = nil
+        version += 1
+        state.reloadModules()
     }
 }
 

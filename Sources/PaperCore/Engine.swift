@@ -138,24 +138,20 @@ public final class Engine: ObservableObject {
 
     // MARK: 全文
 
-    /// 带读步骤：自带的提示词，加上研究者追加的小节
+    /// 带读步骤：改过正文的用当前提示词
     public func modules() -> [ModuleDef] {
         let c = prompts.custom()
         return prompts.modules().map { m in
             var m = m
-            let extra = (c.sections[m.id] ?? []).filter { !$0.title.trimmingCharacters(in: .whitespaces).isEmpty }
-            if !extra.isEmpty { m.body += "\n\n" + extra.map { "## \($0.title)\n\($0.ask)" }.joined(separator: "\n\n"); m.customized = true }
-            if !(c.modules[m.id] ?? "").isEmpty { m.customized = true }
+            if let e = c.edits["m:" + m.id] { m.body = e.text; m.customized = true }
             return m
         }
     }
 
-    /// 辅助提示词加上研究者的补充要求（只对可以定制的追问、深挖、图表讲解、批注总结生效）
+    /// 辅助提示词：可以修改的用当前提示词，系统流程提示词始终用自带的
     public func promptText(_ name: String) -> String {
-        let c = prompts.custom()
-        let t = prompts.text(name)
-        guard PromptCustom.toolFiles.contains(where: { $0.file == name }) || name == "_annot_all.md" else { return t }
-        return t + PromptCustom.block([c.global, c.tools[name == "_annot_all.md" ? "_annot.md" : name] ?? ""])
+        guard PromptCustom.toolFiles.contains(where: { $0.file == name }) else { return prompts.text(name) }
+        return prompts.custom().edits[name]?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? prompts.text(name)
     }
     /// 正在生成身份设定的论文（见 Persona.swift）
     var personaTasks: [String: Task<Void, Never>] = [:]
@@ -418,9 +414,8 @@ public final class Engine: ObservableObject {
         let b = (body ?? m.body).replacingOccurrences(of: "{{focus}}", with: config.focus)
             .replacingOccurrences(of: "{{purpose}}", with: Purpose.get(purpose ?? config.purpose).ask).replacingOccurrences(of: "{{title}}", with: title)
         let pp = Purpose.get(purpose ?? config.purpose)
-        let c = prompts.custom()
-        return "<任务：\(m.title)>\n\(b)\n</任务>\n\n<写法：阅读目的「\(pp.name)」>\n\(pp.style)\n</写法>"
-            + PromptCustom.block([c.global, c.modules[m.id] ?? "", c.purposes[pp.id] ?? ""])
+        let style = pp.isCustom ? pp.style : (prompts.custom().edits["p:" + pp.id]?.text ?? pp.style)
+        return "<任务：\(m.title)>\n\(b)\n</任务>\n\n<写法：阅读目的「\(pp.name)」>\n\(style)\n</写法>"
     }
 
     // MARK: 模型调用
@@ -1056,7 +1051,7 @@ public final class Engine: ObservableObject {
                 if let r = self.store.moduleResult(pid, "review") { b.append("### 评审意见摘要\n\(r.text.prefix(4000))") }
                 blocks.append(b.joined(separator: "\n\n"))
             }
-            let body = self.prompts.text("_compare.md").replacingOccurrences(of: "{{focus}}", with: self.config.focus)
+            let body = self.promptText("_compare.md").replacingOccurrences(of: "{{focus}}", with: self.config.focus)
                 .replacingOccurrences(of: "{{question}}", with: question.trimmingCharacters(in: .whitespaces).isEmpty ? "" : "研究者的额外问题：\(question)")
             let msgs = [LLMMessage(role: "system", text: "<身份>\n\(Engine.fallbackPersona)\n</身份>\n\n" + self.prompts.text("_system.md")),
                         LLMMessage(role: "user", text: blocks.joined(separator: "\n\n") + "\n\n<任务>\n\(body)\n</任务>")]

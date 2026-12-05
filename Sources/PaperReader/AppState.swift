@@ -115,6 +115,7 @@ final class AppState: ObservableObject {
         if ProcessInfo.processInfo.environment["PAPER_SNAPSHOT"] == nil { Housekeeping.backupOnVersionChange(store: store, current: Updater.currentVersion) }
         // 旧版本整份覆盖的提示词移到 prompts/旧版改动/（不再生效），改为补充要求
         PromptLibrary(store: store).retireOverrides()
+        PromptLibrary(store: store).migrateAdditions()
         self.store = store
         self.secrets = secrets
         engine = Engine(store: store, secrets: secrets)
