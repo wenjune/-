@@ -345,6 +345,15 @@ struct JobRow: View {
 // MARK: - 发现：arXiv 每日新论文、顶会顶刊
 
 struct DiscoverSheet: View {
+    /// 作者 · 来源 · 被引 · 全文情况（拆出来，免得一个表达式太长编译器推断不过来）
+    static func metaLine(_ it: FeedItem, find: Bool) -> String {
+        var parts = [it.authors]
+        if it.venue != "arXiv" { parts.append(it.venue) }
+        if let c = it.cited { parts.append("被引 \(c)") }
+        if find { parts.append(it.pdfURL.isEmpty ? "没有开放获取的全文" : "可下载全文") }
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
     @EnvironmentObject var state: AppState
     @State private var source = "find"
     @AppStorage("findRequirement") private var requirement = ""
@@ -425,7 +434,7 @@ struct DiscoverSheet: View {
                     }
                     if let s = it.summary, !s.isEmpty { Text(s + (it.reason.map { "　〔\($0)〕" } ?? "")).font(.callout).foregroundStyle(.primary.opacity(0.85)) }
                     else if !it.abstract.isEmpty { Text(it.abstract).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-                    Text(it.authors + (it.venue == "arXiv" ? "" : " · " + it.venue) + (it.cited.map { " · 被引 \($0)" } ?? "") + (source == "find" ? (it.pdfURL.isEmpty ? " · 没有开放获取的全文" : " · 可下载全文") : ""))
+                    Text(Self.metaLine(it, find: source == "find"))
                         .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }.padding(.vertical, 2).tag(it.id)
             }
