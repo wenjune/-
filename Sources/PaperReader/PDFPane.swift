@@ -66,6 +66,30 @@ final class ReaderPDFView: PDFView {
         if tool == nil { showSelectionBar() }
     }
 
+    private var zoomMonitor: Any?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let m = zoomMonitor { NSEvent.removeMonitor(m); zoomMonitor = nil }
+        guard window != nil else { return }
+        // 滚轮事件由里面的滚动视图直接处理，到不了这个类，所以用事件监听：鼠标在原文上、按住 Control 或 Command 滚动时缩放
+        zoomMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
+            guard let self, let w = self.window, e.modifierFlags.contains(.control) || e.modifierFlags.contains(.command),
+                  e.window == nil || e.window === w else { return e }
+            let inWin = e.window == nil ? w.convertPoint(fromScreen: e.locationInWindow) : e.locationInWindow
+            guard self.bounds.contains(self.convert(inWin, from: nil)) else { return e }
+            let d = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY * 0.004 : e.scrollingDeltaY * 0.06
+            if d != 0 { self.zoom(by: 1 + max(-0.3, min(0.3, d))) }
+            return nil
+        }
+    }
+
+    /// 缩放原文（30%–600%）；缩放后不再自动适应宽度
+    func zoom(by f: CGFloat) {
+        autoScales = false
+        scaleFactor = min(max(scaleFactor * f, 0.3), 6)
+    }
+
     var lookupTranslation: ((String) -> String?)?
     var onTranslate: ((String, Int, @escaping (String?) -> Void) -> Void)?
 
@@ -198,7 +222,23 @@ struct PDFKitView: NSViewRepresentable {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak v] in
                     guard let v, let page = v.document?.page(at: 0), let sel = page.selection(for: NSRange(location: 0, length: 60)) else { return }
                     v.setCurrentSelection(sel, animate: false)
-                    if t == "drag" {
+                    if t == "zoom" {
+                        // 投三次"按住 Control 往上滚"的事件，看缩放比例有没有变
+                        NSApp.activate(ignoringOtherApps: true)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                            guard let w = v.window else { return }
+                            let before = v.scaleFactor
+                            let c = w.convertPoint(toScreen: v.convert(CGPoint(x: v.bounds.midX, y: v.bounds.midY), to: nil))
+                            let h = NSScreen.screens.first?.frame.height ?? 0
+                            for _ in 0..<3 {
+                                guard let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 40, wheel2: 0, wheel3: 0) else { continue }
+                                ev.flags = .maskControl
+                                ev.location = CGPoint(x: c.x, y: h - c.y)
+                                if let ne = NSEvent(cgEvent: ev) { NSApp.postEvent(ne, atStart: false) }
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { FileHandle.standardError.write(Data("ZOOM before=\(before) after=\(v.scaleFactor)\n".utf8)) }
+                        }
+                    } else if t == "drag" {
                         // 用真实的事件流程模拟一次往下拖选（事件直接投进窗口的队列，不动系统鼠标）
                         NSApp.activate(ignoringOtherApps: true)
                         if let p2 = v.document?.page(at: 1) { v.go(to: p2) }
