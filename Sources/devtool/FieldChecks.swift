@@ -333,16 +333,29 @@ extension Checks {
             try? "x".write(to: pf.appendingPathComponent("太短.txt"), atomically: true, encoding: .utf8)
             check("研究画像：读文件夹里的文档开头，太短的跳过", Engine.profileDocs(pf).map(\.name) == ["开题报告.md"])
             var pcfg = weng.config
-            pcfg.profileFolder = pf.path
             weng.config = pcfg
             var prof = ""
             MockLLM.reset()
-            await weng.summarizeProfile { prof = $0 }.wait()
+            await weng.summarizeProfile(folder: pf.path) { prof = $0 }.wait()
             check("研究画像：把文件内容交给模型总结", prof.contains("研究主题") && MockLLM.userText(MockLLM.seen.last).contains("算法可见性"))
-            pcfg.researchProfile = prof
+            let rp1 = ResearchProfile(name: "平台研究", text: prof), rp2 = ResearchProfile(name: "三维重建", text: "建筑三维重建与纹理")
+            pcfg.profiles = [rp1, rp2]
+            pcfg.activeProfile = rp1.id
             weng.config = pcfg
-            check("研究画像写进读者信息，带读各步都能看到", weng.system("p_wf").contains("研究画像") && weng.system("p_wf").contains("平台治理"))
-            pcfg.researchProfile = ""
+            check("研究画像写进读者信息：默认用默认画像", weng.system("p_wf").contains("研究画像「平台研究」") && weng.system("p_wf").contains("平台治理"))
+            wstore.updateMeta("p_wf") { $0.profile = rp2.id }
+            check("每篇论文可以单独选画像，也可以不用", weng.system("p_wf").contains("研究画像「三维重建」") && !weng.system("p_wf").contains("平台治理"))
+            wstore.updateMeta("p_wf") { $0.profile = "none" }
+            check("选了不使用画像就不带", !weng.system("p_wf").contains("研究画像"))
+            wstore.updateMeta("p_wf") { $0.profile = nil }
+            let os = Store(root: dir.appendingPathComponent("oldprofile"))
+            var oc = AppConfig()
+            oc.researchProfile = "旧的画像内容"
+            oc.profileFolder = "/tmp/x"
+            os.saveConfig(oc)
+            let lc = os.loadConfig()
+            check("旧版本的单份画像并入画像列表并设为默认", lc.profiles.count == 1 && lc.profiles[0].text == "旧的画像内容" && lc.profiles[0].folder == "/tmp/x" && lc.activeProfile == lc.profiles[0].id && lc.researchProfile.isEmpty)
+            pcfg.profiles = []
             weng.config = pcfg
             weng.deleteNote("p_wf", n2.id)
             check("删除批注", wstore.annotations("p_wf").count == 1)

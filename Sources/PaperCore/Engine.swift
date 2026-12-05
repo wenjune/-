@@ -411,8 +411,9 @@ public final class Engine: ObservableObject {
         let p = Purpose.get(store.meta(pid)?.purpose ?? config.purpose)
         var reader: [String] = []
         if !focus.isEmpty { reader.append("研究方向：\(focus)") }
-        let profile = config.researchProfile.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !profile.isEmpty { reader.append("研究画像（根据研究者自己的资料总结，比研究方向更具体；判断这篇论文对研究者有什么用、有什么启发时以它为准）：\n\(profile.prefix(3000))") }
+        if let rp = config.profile(for: store.meta(pid)?.profile), !rp.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            reader.append("研究画像「\(rp.name)」（研究者当前具体在做的工作，比研究方向更具体；判断这篇论文对研究者有什么用、有什么启发时以它为准）：\n\(rp.text.prefix(3000))")
+        }
         reader.append("这次读这篇论文的目的：\(p.name)。\(p.guide)")
         return "<身份>\n\(persona.isEmpty ? Engine.fallbackPersona : persona)\n</身份>\n\n" + prompts.text("_system.md") + "\n\n<读者>\n" + reader.joined(separator: "\n")
             + "\n</读者>\n按读者的目的取舍：和目的无关的内容一笔带过。读者熟悉自己的研究方向，这个方向里的常识不用解释；超出这个方向的概念才需要解释。"

@@ -426,6 +426,15 @@ public final class Store: @unchecked Sendable {
         if cfg.modes.isEmpty { cfg.modes = AppConfig.defaultModes }
         cfg.concurrency = min(max(cfg.concurrency, 1), 8)
         cfg.maxChars = max(cfg.maxChars, 20_000)
+        // 旧版本只有一份研究画像：并入画像列表
+        if cfg.profiles.isEmpty, !cfg.researchProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !cfg.profileFolder.isEmpty {
+            var p = ResearchProfile(name: "我的研究", text: cfg.researchProfile, folder: cfg.profileFolder)
+            p.updated = cfg.profileUpdated
+            cfg.profiles = [p]
+            cfg.activeProfile = p.id
+            cfg.researchProfile = ""
+            cfg.profileFolder = ""
+        }
         return cfg
     }
 

@@ -623,14 +623,22 @@ final class AppState: ObservableObject {
     /// 提示词定制保存后重新加载带读步骤（追加的小节会出现在里面）
     func reloadModules() { modules = engine.modules(); reloadDetail() }
 
-    /// 读指定的文件夹，让模型总结研究方向（研究画像）
-    func summarizeProfile() {
-        guard needModel() else { return }
-        engine.summarizeProfile { [weak self] t in
-            self?.config.researchProfile = t
-            self?.config.profileUpdated = Date().timeIntervalSince1970
-            self?.show("研究画像已更新，之后读论文时会用到")
+    /// 让模型读这份画像指定的文件夹，把总结填进画像内容
+    func summarizeProfile(_ id: String) {
+        guard needModel(), let p = config.profiles.first(where: { $0.id == id }) else { return }
+        engine.summarizeProfile(folder: p.folder) { [weak self] t in
+            guard let self, let i = self.config.profiles.firstIndex(where: { $0.id == id }) else { return }
+            self.config.profiles[i].text = t
+            self.config.profiles[i].updated = Date().timeIntervalSince1970
+            self.show("研究画像「\(self.config.profiles[i].name)」已更新")
         }
+    }
+
+    /// 给这篇论文选一份研究画像（nil 用默认的，"none" 不用）
+    func setProfile(_ pid: String, _ id: String?) {
+        store.updateMeta(pid) { $0.profile = id }
+        refreshRow(pid)
+        reloadDetail()
     }
 
     // MARK: 文件夹和标签

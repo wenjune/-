@@ -108,37 +108,71 @@ public enum PDFLayout {
         return true
     }
 
-    /// 生成译文 PDF：原页面作底（插图、公式、版式都不动），用纸面的颜色盖住原文段落，把译文按原来的位置和宽度排进去
+    static func isHeading(_ b: Placed) -> Bool { b.text.count < 40 && b.rect.height < b.size * 2.4 && !"。.；;，,：:".contains(b.text.last ?? " ") }
+
+    static func font(_ chinese: Bool, _ s: CGFloat, heading: Bool) -> NSFont {
+        let name = chinese ? (heading ? "PingFangSC-Semibold" : "STSongti-SC-Regular") : (heading ? "TimesNewRomanPS-BoldMT" : "TimesNewRomanPSMT")
+        return NSFont(name: name, size: s) ?? (heading ? .boldSystemFont(ofSize: s) : .systemFont(ofSize: s))
+    }
+
+    static func setter(_ text: String, _ font: NSFont, spacing: CGFloat) -> CTFramesetter {
+        let ps = NSMutableParagraphStyle()
+        ps.lineSpacing = spacing
+        ps.alignment = .justified
+        return CTFramesetterCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font, .paragraphStyle: ps, .foregroundColor: NSColor.black]))
+    }
+
+    static func height(_ fs: CTFramesetter, _ width: CGFloat) -> CGFloat {
+        CTFramesetterSuggestFrameSizeWithConstraints(fs, CFRange(), nil, CGSize(width: width, height: .greatestFiniteMagnitude), nil).height
+    }
+
+    /// 这段译文在原来的框里放得下的最大字号（不超过 cap）
+    static func fit(_ b: Placed, chinese: Bool, cap: CGFloat) -> CGFloat {
+        var s = max(cap, 5)
+        while s > 5 {
+            if height(setter(b.text, font(chinese, s, heading: isHeading(b)), spacing: s * 0.2), b.rect.width) <= b.rect.height + 1.5 { return s }
+            s -= 0.25
+        }
+        return 5
+    }
+
+    /// 生成译文 PDF。原页面作底，插图、公式、表格的位置不变；正文段落用纸面的颜色盖住后重新排版：
+    /// 全文正文统一字号（取各段放得下的字号里偏小的一档），标题用粗体，段落比原文短时把行距拉开占满原来的位置，不留大块空白
     public static func render(_ doc: PDFDocument, pages: [[Placed]], to url: URL, chinese: Bool) -> Bool {
-        eachPage(doc, to: url) { i, page, ctx in
+        let fits = pages.flatMap { $0 }.filter { $0.text.count >= 60 && !isHeading($0) }.map { fit($0, chinese: chinese, cap: min($0.size * 0.92, 13)) }.sorted()
+        let uniform = fits.isEmpty ? 9 : fits[fits.count / 5]
+        return eachPage(doc, to: url) { i, page, ctx in
             guard i < pages.count else { return }
             let bg = background(page)
             for b in pages[i] where !b.text.isEmpty {
                 ctx.setFillColor(bg(b.rect))
                 ctx.fill(b.rect.insetBy(dx: -1.5, dy: -1))
-                drawText(b.text, in: b.rect, size: b.size, chinese: chinese, ctx: ctx)
+                drawText(b, uniform: uniform, chinese: chinese, ctx: ctx)
             }
         }
     }
 
-    static func drawText(_ text: String, in rect: CGRect, size: CGFloat, chinese: Bool, ctx: CGContext) {
-        var s = max(5, min(size * 0.8, 12))
-        while true {
-            let font = NSFont(name: chinese ? "PingFangSC-Regular" : "TimesNewRomanPSMT", size: s) ?? .systemFont(ofSize: s)
-            let ps = NSMutableParagraphStyle()
-            ps.lineSpacing = s * 0.15
-            ps.alignment = .justified
-            let fs = CTFramesetterCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font, .paragraphStyle: ps, .foregroundColor: NSColor.black]))
-            let need = CTFramesetterSuggestFrameSizeWithConstraints(fs, CFRange(), nil, CGSize(width: rect.width, height: .greatestFiniteMagnitude), nil)
-            if need.height <= rect.height + 1.5 || s <= 5 {
-                // 放不下时往下多占一点，不截断
-                let h = max(rect.height, need.height) + 2
-                ctx.textMatrix = .identity
-                CTFrameDraw(CTFramesetterCreateFrame(fs, CFRange(), CGPath(rect: CGRect(x: rect.minX, y: rect.maxY - h, width: rect.width + 0.5, height: h), transform: nil), nil), ctx)
-                return
+    static func drawText(_ b: Placed, uniform: CGFloat, chinese: Bool, ctx: CGContext) {
+        let head = isHeading(b), rect = b.rect
+        let s = fit(b, chinese: chinese, cap: head ? min(b.size * 0.9, 22) : min(uniform, b.size * 0.92))
+        let f = font(chinese, s, heading: head)
+        var spacing = s * 0.2
+        var fs = setter(b.text, f, spacing: spacing)
+        var h = height(fs, rect.width)
+        if !head, h < rect.height - 2 {
+            // 译文比原文短：把行距拉开一些，占满原来的位置
+            let probe = CTFramesetterCreateFrame(fs, CFRange(), CGPath(rect: CGRect(x: 0, y: 0, width: rect.width, height: 20000), transform: nil), nil)
+            let n = CFArrayGetCount(CTFrameGetLines(probe))
+            if n > 1 {
+                spacing = min(spacing + (rect.height - h) / CGFloat(n - 1), s * 0.9)
+                fs = setter(b.text, f, spacing: spacing)
+                h = height(fs, rect.width)
             }
-            s -= 0.5
         }
+        // 放不下时往下多占一点，不截断
+        let boxH = max(rect.height, h) + 2
+        ctx.textMatrix = .identity
+        CTFrameDraw(CTFramesetterCreateFrame(fs, CFRange(), CGPath(rect: CGRect(x: rect.minX, y: rect.maxY - boxH, width: rect.width + 0.5, height: boxH), transform: nil), nil), ctx)
     }
 
     /// 把一页渲染成图片（文字识别用）
@@ -223,7 +257,7 @@ extension Engine {
         let items = blocks.enumerated().filter { PDFLayout.translatable($0.element.text) }
         guard !items.isEmpty else { return [:] }
         guard let data = try? JSONSerialization.data(withJSONObject: items.map { ["i": $0.offset, "t": $0.element.text] as [String: Any] }),
-              let c = try? await call(run, role: "fast", messages: [LLMMessage(role: "system", text: sys), LLMMessage(role: "user", text: String(decoding: data, as: UTF8.self))]) else { return nil }
+              let c = try? await call(run, role: "strong", messages: [LLMMessage(role: "system", text: sys), LLMMessage(role: "user", text: String(decoding: data, as: UTF8.self))]) else { return nil }
         return PDFLayout.parseTranslations(c.result.text)
     }
 
@@ -246,7 +280,15 @@ extension Engine {
             }
             let cjk = Double(sample.unicodeScalars.filter { $0.value >= 0x4E00 && $0.value <= 0x9FFF }.count) / Double(max(sample.unicodeScalars.count, 1))
             let chinese = cjk < 0.2
-            let sys = self.prompts.text("_translate_page.md").replacingOccurrences(of: "{{lang}}", with: chinese ? "中文" : "英文")
+            var sys = self.prompts.text("_translate_page.md").replacingOccurrences(of: "{{lang}}", with: chinese ? "中文" : "英文")
+                + "\n\n论文题目：\(self.store.meta(pid)?.title ?? "")"
+            // 先让模型看论文开头，定下术语表，全文按同一套译法翻译
+            run.addLog("整理术语表…")
+            if let g = try? await self.call(run, role: "strong", messages: [LLMMessage(role: "system", text: self.prompts.text("_translate_terms.md").replacingOccurrences(of: "{{lang}}", with: chinese ? "中文" : "英文")),
+                                                                              LLMMessage(role: "user", text: String(sample.prefix(12000)))]) {
+                let t = g.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { sys += "\n\n术语表（全文统一按这个译法）：\n" + t.prefix(2000) }
+            }
             let n = doc.pageCount, width = max(1, min(self.config.concurrency, 4))
             run.total = n
             run.addLog("共 \(n) 页，译成\(chinese ? "中文" : "英文")…")
@@ -357,9 +399,8 @@ extension Engine {
 
     /// 让模型读指定文件夹，总结研究者当前的研究方向。结果交给调用方保存（可以再手动修改）
     @discardableResult
-    public func summarizeProfile(onDone: @escaping @MainActor (String) -> Void) -> LiveRun {
+    public func summarizeProfile(folder: String, onDone: @escaping @MainActor (String) -> Void) -> LiveRun {
         start(kind: "profile", pid: nil, title: "总结研究方向", key: "profile") { [unowned self] run in
-            let folder = self.config.profileFolder
             guard !folder.isEmpty, FileManager.default.fileExists(atPath: folder) else { throw FetchError.failed("请先选择一个放着你自己的论文、开题报告或笔记的文件夹") }
             run.addLog("读取文件夹…")
             let docs = await Task.detached(priority: .utility) { Engine.profileDocs(URL(fileURLWithPath: folder)) }.value

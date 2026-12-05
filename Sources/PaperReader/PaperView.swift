@@ -68,6 +68,7 @@ struct HeaderView: View {
                         if d.isPDF, d.pdfState != "local" { Chip(text: d.pdfState == "archived" ? "PDF 在云端" : d.pdfState == "released" ? "PDF 已释放" : "无 PDF", color: .blue) }
                     } else { Chip(text: "缺全文", color: .orange) }
                     PurposeMenu(pid: pid, current: d.meta.purpose ?? state.config.purpose).help("这次为什么读这篇论文。之后生成的分析和问答会按这个目的取舍内容；已经生成的不会变，需要的话重新生成")
+                    ProfileMenu(pid: pid, current: d.meta.profile).help("读这篇论文时用哪份研究画像：「对你有什么用」和「启发」会按它来写。在设置 → 带读里新建和修改")
                     if !d.meta.score.isEmpty { Chip(text: "评分 \(d.meta.score)") }
                     if !d.meta.venue.isEmpty { Chip(text: d.meta.venue) }
                     ForEach(d.meta.tags, id: \.self) { Chip(text: $0) }
@@ -95,6 +96,29 @@ struct HeaderView: View {
 }
 
 /// 阅读目的：快速阅读、学习论文、评审论文，或者自己写一个（写过的会保存，下次直接选）
+/// 标题下面快速选研究画像
+struct ProfileMenu: View {
+    @EnvironmentObject var state: AppState
+    var pid: String
+    var current: String?
+
+    var body: some View {
+        let active = state.config.profile(for: current)
+        Menu("画像：" + (active.map { $0.name.isEmpty ? "未命名" : $0.name } ?? "无")) {
+            ForEach(state.config.profiles) { p in
+                Button((active?.id == p.id ? "✓ " : "　 ") + (p.name.isEmpty ? "未命名" : p.name) + (p.id == state.config.activeProfile ? "（默认）" : "")) { state.setProfile(pid, p.id == state.config.activeProfile ? nil : p.id) }
+            }
+            if !state.config.profiles.isEmpty {
+                Divider()
+                Button((active == nil ? "✓ " : "　 ") + "不使用画像") { state.setProfile(pid, "none") }
+            }
+            Divider()
+            SettingsLink { Text(state.config.profiles.isEmpty ? "新建研究画像…" : "管理研究画像…") }
+        }
+        .menuStyle(.borderlessButton).fixedSize()
+    }
+}
+
 struct PurposeMenu: View {
     @EnvironmentObject var state: AppState
     var pid: String

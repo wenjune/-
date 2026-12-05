@@ -243,43 +243,11 @@ struct ReadingSettings: View {
                     Button("发布页") { NSWorkspace.shared.open(Updater.releasesPage) }
                 }
             }
-            Section("个性化：研究画像") {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("让模型读你自己写的东西，弄清你具体在研究什么。之后读每篇论文时，「对你有什么用」和「启发」会按它来写。").font(.callout)
-                    Text("① 选一个文件夹，里面放你的论文、开题报告、基金申请或笔记　② 点「读取文件夹并总结」　③ 总结得不准，直接在下面的框里改").font(.caption).foregroundStyle(.secondary)
-                }
-                HStack {
-                    Text(state.config.profileFolder.isEmpty ? "还没有选择文件夹" : state.config.profileFolder).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("选择文件夹…") {
-                        let p = NSOpenPanel()
-                        p.canChooseDirectories = true
-                        p.canChooseFiles = false
-                        if p.runModal() == .OK, let u = p.url { state.config.profileFolder = u.path }
-                    }
-                }
-                Picker("用哪个模型总结", selection: $state.config.profileRole) { Text("读论文的模型").tag("strong"); Text("对话的模型").tag("chat"); Text("备用模型").tag("backup") }
-                Picker("思考强度", selection: $state.config.profileEffort) {
-                    Text("跟随模型的设置").tag("")
-                    ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
-                }
-                HStack {
-                    let run = state.engine.runs.first { $0.kind == "profile" && $0.isActive }
-                    Button(state.config.researchProfile.isEmpty ? "读取文件夹并总结" : "重新总结") { state.summarizeProfile() }.disabled(state.config.profileFolder.isEmpty || run != nil)
-                    if let run { ProgressView().controlSize(.small); Text(run.log.last ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                    Spacer()
-                    if state.config.profileUpdated > 0 { Text("上次总结：" + Date(timeIntervalSince1970: state.config.profileUpdated).formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary) }
-                }
-                TextEditor(text: $state.config.researchProfile).font(.system(size: 12)).frame(minHeight: 130)
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.12)))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("只读每个文件开头的一部分（最近修改的 40 个文件，支持 PDF、Markdown、txt、tex）；这部分内容会发给你选的模型。")
-                }.font(.caption).foregroundStyle(.secondary)
-            }
+            ProfilesSection()
             Section("偏好") {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("我的研究方向")
-                    Text("一两句话写大方向即可，可以写多个；更具体的内容用上面的研究画像。").font(.caption).foregroundStyle(.secondary)
+                    Text("一两句话写大方向即可，可以写多个，对所有论文都生效；具体的课题写在上面的研究画像里。").font(.caption).foregroundStyle(.secondary)
                     TextEditor(text: $state.config.focus).font(.system(size: 12)).frame(height: 56)
                         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.12)))
                 }
@@ -658,5 +626,81 @@ struct CapsBadges: View {
 
     func badge(_ t: String, _ c: Color) -> some View {
         Text(t).font(.caption2).padding(.horizontal, 5).padding(.vertical, 2).background(c.opacity(0.12), in: Capsule()).foregroundStyle(c)
+    }
+}
+
+
+/// 研究画像：可以建多份、各自命名；内容直接写，或者让模型读一个文件夹来写
+struct ProfilesSection: View {
+    @EnvironmentObject var state: AppState
+    @State private var sel = ""
+
+    var index: Int? { state.config.profiles.firstIndex { $0.id == sel } }
+
+    var body: some View {
+        Section("研究画像") {
+            Text("告诉模型你具体在研究什么。读论文时，「对你有什么用」和「启发」会按画像来写。可以建多份（比如不同的课题），在论文标题下面的「画像」里随时切换。").font(.callout)
+            HStack {
+                if !state.config.profiles.isEmpty {
+                    Picker("", selection: $sel) {
+                        ForEach(state.config.profiles) { p in Text((p.name.isEmpty ? "未命名" : p.name) + (p.id == state.config.activeProfile ? "（默认）" : "")).tag(p.id) }
+                    }.labelsHidden().frame(maxWidth: 280)
+                }
+                Button { add() } label: { Label("新建画像", systemImage: "plus") }
+                if index != nil { Button(role: .destructive) { remove() } label: { Image(systemName: "trash") }.help("删除这份画像") }
+                Spacer()
+            }
+            if let i = index, state.config.profiles.indices.contains(i) {
+                TextField("名称", text: $state.config.profiles[i].name, prompt: Text("例如：建筑三维重建"))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("画像内容")
+                    Text("直接写或粘贴几句：研究对象、正在做的问题、常用的方法和数据。不想自己写，可以展开下面让模型读你的资料来写。").font(.caption).foregroundStyle(.secondary)
+                    TextEditor(text: $state.config.profiles[i].text).font(.system(size: 12)).frame(minHeight: 120)
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.12)))
+                }
+                Toggle("设为默认画像（没有单独选过画像的论文都用它）", isOn: Binding(get: { state.config.activeProfile == sel }, set: { state.config.activeProfile = $0 ? sel : "" }))
+                DisclosureGroup("让模型读一个文件夹来写（可选）") {
+                    HStack {
+                        Text(state.config.profiles[i].folder.isEmpty ? "还没有选择文件夹" : state.config.profiles[i].folder).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("选择文件夹…") {
+                            let p = NSOpenPanel()
+                            p.canChooseDirectories = true
+                            p.canChooseFiles = false
+                            if p.runModal() == .OK, let u = p.url, let k = index { state.config.profiles[k].folder = u.path }
+                        }
+                    }
+                    Picker("用哪个模型", selection: $state.config.profileRole) { Text("读论文的模型").tag("strong"); Text("对话的模型").tag("chat"); Text("备用模型").tag("backup") }
+                    Picker("思考强度", selection: $state.config.profileEffort) {
+                        Text("跟随模型的设置").tag("")
+                        ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
+                    }
+                    HStack {
+                        let run = state.engine.runs.first { $0.kind == "profile" && $0.isActive }
+                        Button("读取文件夹并总结") { state.summarizeProfile(sel) }.disabled(state.config.profiles[i].folder.isEmpty || run != nil)
+                        if let run { ProgressView().controlSize(.small); Text(run.log.last ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                        Spacer()
+                        if state.config.profiles[i].updated > 0 { Text("上次总结：" + Date(timeIntervalSince1970: state.config.profiles[i].updated).formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    Text("文件夹里放你的论文、开题报告、基金申请或笔记。只读最近修改的 40 个文件的开头（PDF、Markdown、txt、tex），这部分内容会发给所选的模型。总结结果会替换上面框里的内容，之后可以再改。").font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                Text("还没有画像。点「新建画像」，写几句你的研究内容就可以用。").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .onAppear { if index == nil { sel = state.config.profiles.first { $0.id == state.config.activeProfile }?.id ?? state.config.profiles.first?.id ?? "" } }
+    }
+
+    func add() {
+        let p = ResearchProfile(name: "画像 \(state.config.profiles.count + 1)")
+        state.config.profiles.append(p)
+        if state.config.activeProfile.isEmpty { state.config.activeProfile = p.id }
+        sel = p.id
+    }
+
+    func remove() {
+        state.config.profiles.removeAll { $0.id == sel }
+        if state.config.activeProfile == sel { state.config.activeProfile = state.config.profiles.first?.id ?? "" }
+        sel = state.config.profiles.first?.id ?? ""
     }
 }

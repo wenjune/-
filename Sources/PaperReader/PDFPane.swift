@@ -160,6 +160,9 @@ struct PDFKitView: NSViewRepresentable {
     var tool: String? = nil
     var translationFor: (String) -> String? = { _ in nil }
     var onTranslate: (String, Int, @escaping (String?) -> Void) -> Void = { _, _, done in done(nil) }
+    /// 左右对照时用来同步页码
+    var syncPage: Int? = nil
+    var onPage: (Int) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -220,6 +223,7 @@ struct PDFKitView: NSViewRepresentable {
             c.matches = []
         }
         if c.shownNotes != notes { c.shownNotes = notes; c.renderNotes() }
+        if let sp = syncPage, let doc = v.document, let cur = v.currentPage, doc.index(for: cur) != sp, let pg = doc.page(at: sp) { v.go(to: pg) }
         if let t = target, c.lastTarget != t.id { c.lastTarget = t.id; c.jump(t) }
         if regionMode != (c.overlay != nil) { c.setOverlay(regionMode) }
         if c.findToken != findToken { c.findToken = findToken; c.find(findText) }
@@ -238,6 +242,7 @@ struct PDFKitView: NSViewRepresentable {
         var shownNotes: [PDFNote] = []
         var added: [PDFAnnotation] = []
         var token: NSObjectProtocol?
+        var pageToken: NSObjectProtocol?
 
         static func color(_ name: String) -> NSColor {
             switch name {
@@ -271,6 +276,10 @@ struct PDFKitView: NSViewRepresentable {
         /// 点到批注时打开它的编辑
         func observe() {
             guard token == nil, let v = view else { return }
+            pageToken = NotificationCenter.default.addObserver(forName: .PDFViewPageChanged, object: v, queue: .main) { [weak self] _ in
+                guard let self, let v = self.view, let doc = v.document, let cur = v.currentPage else { return }
+                self.parent?.onPage(doc.index(for: cur))
+            }
             token = NotificationCenter.default.addObserver(forName: .PDFViewAnnotationHit, object: v, queue: .main) { [weak self] note in
                 guard let a = note.userInfo?["PDFAnnotationHit"] as? PDFAnnotation, let id = a.userName, self?.added.contains(a) == true else { return }
                 self?.parent?.onNoteClick(id)
@@ -388,7 +397,9 @@ struct PDFPane: View {
     @State private var showNotes = ProcessInfo.processInfo.environment["PAPER_TEST_DRAWER"] != nil
     /// 批注工具：nil 是普通选择
     @State private var tool: String?
-    @State private var showTranslated = false
+    /// 0 原文，1 译文，2 左右对照
+    @State private var viewMode = 0
+    @State private var syncPage = 0
     @State private var editing: String?
 
     var findField: some View {
@@ -400,21 +411,34 @@ struct PDFPane: View {
 
     func hasTranslated(_ pid: String) -> Bool { FileManager.default.fileExists(atPath: state.store.translatedPDFURL(pid).path) }
 
-    /// 全文翻译、译文和原文切换、给扫描件加文字层
+    /// 全文翻译：没翻译过时是"翻译全文"按钮；翻译过之后是 原文 | 译文 | 对照 三个切换
     @ViewBuilder var pdfTools: some View {
         if let pid = state.currentID {
             let translating = state.engine.activeRun(pid, "trpdf") != nil
-            Menu {
-                if hasTranslated(pid) {
-                    Button(showTranslated ? "显示原文" : "显示译文") { showTranslated.toggle() }
-                    Button("重新翻译全文") { if state.needModel() { showTranslated = false; state.engine.translatePDF(pid) } }.disabled(translating)
-                } else {
-                    Button("翻译全文（保留版式和插图）") { if state.needModel() { state.engine.translatePDF(pid) } }.disabled(translating)
-                }
-            } label: { Image(systemName: "translate") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("全文翻译：默认英译中，保留版式和插图。扫描件会先自动识别文字")
+            if hasTranslated(pid) {
+                Picker("", selection: $viewMode) { Text("原文").tag(0); Text("译文").tag(1); Text("对照").tag(2) }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                    .help("在原文、译文和左右对照之间切换；对照时两边按页同步。右键可以重新翻译")
+                    .contextMenu { Button("重新翻译全文") { if state.needModel() { viewMode = 0; state.engine.translatePDF(pid) } }.disabled(translating) }
+            } else {
+                Button { if state.needModel() { state.engine.translatePDF(pid) } } label: { Label("翻译全文", systemImage: "translate") }
+                    .disabled(translating).help("用读论文的模型逐页翻译，默认英译中；插图和公式保留，译文重新排版。扫描件会先自动识别文字")
+            }
         }
+    }
+
+    /// 一个 PDF 视图：原文带批注和出处跳转；译文只用来阅读和对照
+    func pdfView(_ pid: String, _ d: PaperDetail, translated: Bool) -> some View {
+        PDFKitView(url: translated ? state.store.translatedPDFURL(pid) : state.store.pdfURL(pid), target: translated ? nil : state.citeTarget,
+                   regionMode: translated ? false : state.regionMode, findText: find, findToken: findToken,
+                   onAction: handle, onRegion: { data, page in region = (data, page); question = ""; state.regionMode = false },
+                   onEdited: { state.store.updateMeta(pid) { $0.pdfEdited = true } }, onFound: { found = $0 },
+                   notes: translated ? [] : d.notesList, onMark: { n, edit in if !translated { state.engine.addNote(pid, n); if edit { editing = n.id; showNotes = true } } },
+                   onNoteClick: { id in editing = id; showNotes = true }, tool: translated ? nil : tool,
+                   translationFor: { state.engine.savedTranslation(pid, $0) },
+                   onTranslate: { text, page, done in state.engine.translateSnippet(pid, text: text, page: page) { done($0) } },
+                   syncPage: viewMode == 2 ? syncPage : nil, onPage: { if viewMode == 2, syncPage != $0 { syncPage = $0 } })
+            .id(pid + (translated ? ":tr" : ""))
     }
 
     var toolButtons: some View {
@@ -447,13 +471,6 @@ struct PDFPane: View {
                     Spacer()
                     Button("停止") { run.cancel() }.controlSize(.small)
                 }.padding(.horizontal, 10).padding(.vertical, 4).background(Color.accentColor.opacity(0.08))
-            } else if showTranslated, let pid = state.currentID, hasTranslated(pid) {
-                HStack(spacing: 8) {
-                    Image(systemName: "translate")
-                    Text("正在看译文（机器翻译，版式按原文排）。批注请在原文上做").font(.caption)
-                    Spacer()
-                    Button("回到原文") { showTranslated = false }.controlSize(.small)
-                }.padding(.horizontal, 10).padding(.vertical, 4).background(Color.green.opacity(0.1))
             }
             if tool != nil {
                 HStack(spacing: 6) {
@@ -476,14 +493,10 @@ struct PDFPane: View {
             } else if state.pdfSuspended {
                 hint("为了节省内存，原文已暂时卸载，回到窗口后自动恢复。", icon: "moon.zzz")
             } else if state.store.hasPDF(pid) {
-                PDFKitView(url: showTranslated && hasTranslated(pid) ? state.store.translatedPDFURL(pid) : state.store.pdfURL(pid), target: state.citeTarget, regionMode: state.regionMode, findText: find, findToken: findToken,
-                           onAction: handle, onRegion: { data, page in region = (data, page); question = ""; state.regionMode = false },
-                           onEdited: { state.store.updateMeta(pid) { $0.pdfEdited = true } }, onFound: { found = $0 },
-                           notes: showTranslated && hasTranslated(pid) ? [] : d.notesList, onMark: { n, edit in state.engine.addNote(pid, n); if edit { editing = n.id; showNotes = true } },
-                           onNoteClick: { id in editing = id; showNotes = true }, tool: tool,
-                           translationFor: { state.engine.savedTranslation(pid, $0) },
-                           onTranslate: { text, page, done in state.engine.translateSnippet(pid, text: text, page: page) { done($0) } })
-                    .id(pid + (showTranslated && hasTranslated(pid) ? ":tr" : ""))
+if viewMode == 2, hasTranslated(pid) {
+                    // 左原文、右译文，翻页时另一边跟着走
+                    HSplitView { pdfView(pid, d, translated: false).frame(minWidth: 200); pdfView(pid, d, translated: true).frame(minWidth: 200) }
+                } else { pdfView(pid, d, translated: viewMode == 1 && hasTranslated(pid)) }
                 if showNotes { NotesDrawer(pid: pid, notes: d.notesList, editing: $editing) }
             } else if let run = state.engine.activeRun(pid, "pdf") {
                 RunStatusView(run: run, title: "正在取回 PDF…")

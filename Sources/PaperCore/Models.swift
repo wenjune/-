@@ -30,6 +30,8 @@ public struct PaperMeta: Codable, Identifiable, Hashable, Sendable {
     public var localFile: String?
     /// 论文信息最近一次修改的时间（多设备同步时新的为准）
     public var updated: Double?
+    /// 读这篇论文时用哪份研究画像（nil 用默认的，"none" 不用）
+    public var profile: String?
     /// 来源和等级（见 Venue.swift）
     public var venueInfo: VenueInfo?
     /// 重要程度 1–5（0 或 nil 表示没标）
@@ -51,6 +53,24 @@ public struct Library: Codable {
     /// 文件夹（像 Zotero 的分类）。一篇论文可以同时放在几个文件夹里
     public var collections: [PaperCollection]?
     public init() {}
+}
+
+/// 研究画像：研究者具体在研究什么。可以直接写，也可以让模型读一个文件夹来总结
+public struct ResearchProfile: Codable, Identifiable, Hashable, Sendable {
+    public var id: String = "rp_" + UUID().uuidString.prefix(8).lowercased()
+    public var name: String
+    public var text: String = ""
+    public var folder: String = ""
+    public var updated: Double = 0
+    public init(name: String, text: String = "", folder: String = "") { self.name = name; self.text = text; self.folder = folder }
+}
+
+extension AppConfig {
+    /// 某篇论文实际使用的画像：论文单独选过就用选的，否则用默认的
+    public func profile(for paper: String?) -> ResearchProfile? {
+        if paper == "none" { return nil }
+        return profiles.first { $0.id == paper } ?? profiles.first { $0.id == activeProfile }
+    }
 }
 
 public struct PaperCollection: Codable, Identifiable, Hashable, Sendable {
@@ -266,7 +286,10 @@ public struct AppConfig: Codable, Equatable {
     public var archive: ArchiveConfig = ArchiveConfig()
     /// 本地缓存上限（MB），0 表示不限制。设置了云存储时指整个本地资料库，超出后把最久没打开的论文整篇移到云端；没有云存储时只管 PDF。
     public var pdfCapMB: Int = 1024
-    /// 研究画像：指定的文件夹、总结出来的内容（可以手动改）、用哪个模型和思考强度总结
+    /// 研究画像可以有多份（不同的方向或课题），每份有自己的名字；activeProfile 是默认用的那一份
+    public var profiles: [ResearchProfile] = []
+    public var activeProfile: String = ""
+    /// 以下三项是只有一份画像时的旧字段，读取配置时会并入 profiles
     public var profileFolder: String = ""
     public var researchProfile: String = ""
     public var profileRole: String = "strong"
