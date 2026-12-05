@@ -244,6 +244,10 @@ struct ReadingSettings: View {
                 }
             }
             Section("个性化：研究画像") {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("让模型读你自己写的东西，弄清你具体在研究什么。之后读每篇论文时，「对你有什么用」和「启发」会按它来写。").font(.callout)
+                    Text("① 选一个文件夹，里面放你的论文、开题报告、基金申请或笔记　② 点「读取文件夹并总结」　③ 总结得不准，直接在下面的框里改").font(.caption).foregroundStyle(.secondary)
+                }
                 HStack {
                     Text(state.config.profileFolder.isEmpty ? "还没有选择文件夹" : state.config.profileFolder).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
                     Spacer()
@@ -268,11 +272,17 @@ struct ReadingSettings: View {
                 }
                 TextEditor(text: $state.config.researchProfile).font(.system(size: 12)).frame(minHeight: 130)
                     .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.12)))
-                Text("把你自己的论文、开题报告、基金申请或笔记放在一个文件夹里，模型会读每个文件的开头（最近修改的 40 个，支持 PDF、Markdown、txt、tex），总结出你当前具体的研究方向。总结出来的内容可以直接在上面修改。读论文时，「对你有什么用」和「启发」会以它为准；下面的「我的研究方向」是更宏观的一句话，两者一起用。注意：文件开头的内容会发送给你选择的模型服务商。")
-                    .font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("只读每个文件开头的一部分（最近修改的 40 个文件，支持 PDF、Markdown、txt、tex）；这部分内容会发给你选的模型。")
+                }.font(.caption).foregroundStyle(.secondary)
             }
             Section("偏好") {
-                TextField("我的研究方向（可以写多个方向）", text: $state.config.focus, axis: .vertical).lineLimit(2...4)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("我的研究方向")
+                    Text("一两句话写大方向即可，可以写多个；更具体的内容用上面的研究画像。").font(.caption).foregroundStyle(.secondary)
+                    TextEditor(text: $state.config.focus).font(.system(size: 12)).frame(height: 56)
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.12)))
+                }
                 Picker("默认的阅读目的", selection: $state.config.purpose) {
                     ForEach(Purpose.all) { Text($0.name).tag($0.id) }
                     ForEach(state.config.customPurposes, id: \.self) { Text($0).tag($0) }

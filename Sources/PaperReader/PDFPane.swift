@@ -411,11 +411,9 @@ struct PDFPane: View {
                 } else {
                     Button("翻译全文（保留版式和插图）") { if state.needModel() { state.engine.translatePDF(pid) } }.disabled(translating)
                 }
-                Divider()
-                Button("给扫描件加文字层") { state.engine.makeSearchable(pid) }.disabled(state.engine.activeRun(pid, "ocrpdf") != nil)
             } label: { Image(systemName: "translate") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("全文翻译（默认英译中，保留版式和插图）；纯图片的 PDF 可以加文字层，之后才能选中、标注和翻译")
+                .help("全文翻译：默认英译中，保留版式和插图。扫描件会先自动识别文字")
         }
     }
 

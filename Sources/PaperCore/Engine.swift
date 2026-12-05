@@ -49,6 +49,7 @@ public final class Engine: ObservableObject {
     /// 云端同步的状态（见 CloudSync.swift）
     @Published public internal(set) var syncStatus = ""
     var syncing = false
+    var triedTextLayer = Set<String>()
     var pendingSync = Set<String>()
     var syncTimer: Task<Void, Never>?
     var localTasks: [String: Task<Void, Error>] = [:]

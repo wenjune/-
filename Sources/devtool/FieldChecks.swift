@@ -318,6 +318,12 @@ extension Checks {
                         let ok = PDFLayout.addTextLayer(scan, lines: [lines], to: layerURL)
                         let got = PDFDocument(url: layerURL)?.page(at: 0)?.string ?? ""
                         check("纯图片的 PDF 加文字层：原来没有文字，处理后可以取到文字", (scan.page(at: 0)?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count < 5 && (lines.isEmpty || (ok && got.lowercased().contains("attention"))), "识别到 \(lines.count) 行，取到 \(got.count) 字")
+                        wstore.upsert([PaperMeta(id: "p_scan", title: "Scan")])
+                        try? fm.createDirectory(at: wstore.paperDir("p_scan"), withIntermediateDirectories: true)
+                        try? fm.copyItem(at: imgURL, to: wstore.pdfURL("p_scan"))
+                        let sr = weng.translatePDF("p_scan")
+                        await sr.wait()
+                        check("扫描件翻译全文：先自动加文字层（原文件留作 paper.orig.pdf），再翻译", lines.isEmpty || (sr.status == .done && fm.fileExists(atPath: wstore.paperDir("p_scan").appendingPathComponent("paper.orig.pdf").path) && fm.fileExists(atPath: wstore.translatedPDFURL("p_scan").path)), sr.error)
                     }
                 }
             }

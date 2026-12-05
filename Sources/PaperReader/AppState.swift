@@ -234,6 +234,7 @@ final class AppState: ObservableObject {
     func open(_ pid: String, tab: String? = nil) {
         guard store.meta(pid) != nil else { return }
         if engine.isInCloud(pid) { engine.fetchFromCloud(pid) }
+        engine.autoTextLayer(pid)
         if !openTabs.contains(pid) {
             var t = openTabs
             if let cur = currentID, let i = t.firstIndex(of: cur) { t.insert(pid, at: i + 1) } else { t.append(pid) }

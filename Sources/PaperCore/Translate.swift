@@ -232,10 +232,17 @@ extension Engine {
     public func translatePDF(_ pid: String) -> LiveRun {
         start(kind: "trpdf", pid: pid, title: "翻译全文", key: "\(pid):trpdf") { [unowned self] run in
             try await self.ensurePDF(pid)
-            guard let doc = PDFDocument(url: self.store.pdfURL(pid)) else { throw FetchError.failed("打不开这篇论文的 PDF") }
-            let sample = (0..<min(3, doc.pageCount)).compactMap { doc.page(at: $0)?.string }.joined()
-            guard sample.trimmingCharacters(in: .whitespacesAndNewlines).count > 100 else {
-                throw FetchError.failed("这个 PDF 没有文字层（可能是扫描件）。请先在原文工具栏的菜单里选「给扫描件加文字层」，再翻译")
+            guard var doc = PDFDocument(url: self.store.pdfURL(pid)) else { throw FetchError.failed("打不开这篇论文的 PDF") }
+            func head(_ d: PDFDocument) -> String { (0..<min(3, d.pageCount)).compactMap { d.page(at: $0)?.string }.joined() }
+            var sample = head(doc)
+            if sample.trimmingCharacters(in: .whitespacesAndNewlines).count <= 100 {
+                // 扫描件：先自动识别文字、加上文字层，再翻译
+                run.addLog("这个 PDF 是纯图片，先识别文字…")
+                _ = try await self.buildTextLayer(pid, run)
+                guard let d2 = PDFDocument(url: self.store.pdfURL(pid)) else { throw FetchError.failed("打不开这篇论文的 PDF") }
+                doc = d2
+                sample = head(doc)
+                guard sample.trimmingCharacters(in: .whitespacesAndNewlines).count > 100 else { throw FetchError.failed("没能从这个 PDF 里识别出文字，无法翻译") }
             }
             let cjk = Double(sample.unicodeScalars.filter { $0.value >= 0x4E00 && $0.value <= 0x9FFF }.count) / Double(max(sample.unicodeScalars.count, 1))
             let chinese = cjk < 0.2
@@ -272,11 +279,33 @@ extension Engine {
     /// 纯图片的 PDF（扫描件）：识别每一页的文字，生成带文字层的 PDF 替换原文件，原文件保留为 paper.orig.pdf
     @discardableResult
     public func makeSearchable(_ pid: String) -> LiveRun {
-        start(kind: "ocrpdf", pid: pid, title: "给扫描件加文字层", key: "\(pid):ocrpdf") { [unowned self] run in
+        start(kind: "ocrpdf", pid: pid, title: "识别扫描件的文字", key: "\(pid):ocrpdf") { [unowned self] run in
+            _ = try await self.buildTextLayer(pid, run)
+        }
+    }
+
+    /// 打开论文时调用：PDF 是纯图片、还没有文字层的，自动补上（每次运行每篇只试一次）
+    public func autoTextLayer(_ pid: String) {
+        guard config.autoTextLayer, store.hasPDF(pid), !triedTextLayer.contains(pid), !isBusy(pid) else { return }
+        triedTextLayer.insert(pid)
+        let url = store.pdfURL(pid)
+        Task { @MainActor [weak self] in
+            let scanned = await Task.detached(priority: .utility) { () -> Bool in
+                guard let d = PDFDocument(url: url), d.pageCount > 0 else { return false }
+                return !(0..<min(d.pageCount, 5)).contains { (d.page(at: $0)?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count > 30 }
+            }.value
+            if scanned { self?.makeSearchable(pid) }
+        }
+    }
+
+    /// 识别每一页的文字并生成带文字层的 PDF。已经有文字层时返回 false，什么都不做
+    @discardableResult
+    func buildTextLayer(_ pid: String, _ run: LiveRun) async throws -> Bool {
+        do {
             let fm = FileManager.default, url = self.store.pdfURL(pid)
             guard self.store.hasPDF(pid), let doc = PDFDocument(url: url) else { throw FetchError.failed("本地没有这篇论文的 PDF") }
             let hasText = (0..<min(doc.pageCount, 5)).contains { (doc.page(at: $0)?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count > 30 }
-            guard !hasText else { run.addLog("这个 PDF 已经有文字层，不需要处理"); return }
+            guard !hasText else { return false }
             run.total = doc.pageCount
             var lines: [[(CGRect, String)]] = []
             for i in 0..<doc.pageCount {
@@ -298,6 +327,7 @@ extension Engine {
             let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? nil
             self.store.updateMeta(pid) { $0.pdfBytes = size ?? $0.pdfBytes; $0.pdfEdited = true }
             self.onPaperChanged?(pid)
+            return true
         }
     }
 
