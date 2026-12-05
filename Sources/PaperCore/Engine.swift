@@ -601,7 +601,9 @@ public final class Engine: ObservableObject {
             if let old = store.moduleResult(pid, m.id) { base += "\n\n<这一部分的上一版分析>\n\(old.text.prefix(12000))\n</这一部分的上一版分析>" }
             extra = "\n\n研究者读了上一版之后提出的要求（必须满足）：\(instruction)\n在上一版的基础上修改：要求涉及的地方按要求重写，其余部分保留原来的判断和出处，不要无故改动。"
         }
-        let rule = extra + (m.id == "brief" ? "" : "\n\n写作要求：详略按上面〈写法〉。在前序带读结果的基础上深入，不要复述前面已经说过的结论，不要铺垫和总结套话。如果发现前序带读结果里有和原文不符、推理有误或说过头的地方，在这一节最前面加一节「## 对前面分析的更正」，逐条写明是哪一步的哪个说法、原文实际怎么说【出处】、应该怎么改；没有发现就不要写这一节。")
+        let rule = extra + (m.id == "brief" ? "" : "\n\n写作要求：详略按上面〈写法〉。在前序带读结果的基础上深入，不要复述前面已经说过的结论，不要铺垫和总结套话。")
+        // 只在这一步的第一次调用里检查前面的分析，免得逐节撰写时每一节前面都冒出一段更正
+        let correction = m.id == "brief" ? "" : "\n\n如果发现前序带读结果里有和原文不符、推理有误或说过头的地方，在最前面加一节「## 对前面分析的更正」，逐条写明是哪一步的哪个说法、原文实际怎么说【出处】、应该怎么改；没有发现就不要写这一节。"
         // 速读本身就短，一次写完；深读各步按小节分几次写
         let groups = m.id == "brief" ? [(intro: m.body, body: "")] : Engine.sectionGroups(m.body, per: 1)
         // 深读分三段走（像 Claude Code、Codex 那样先摸清情况、再动手、最后自查）：
@@ -623,7 +625,7 @@ public final class Engine: ObservableObject {
             try Task.checkCancellation()
             run.resetLive()
         }
-        var user = base + "\n\n" + taskPrompt(m, title: title, purpose: store.meta(pid)?.purpose) + rule
+        var user = base + "\n\n" + taskPrompt(m, title: title, purpose: store.meta(pid)?.purpose) + rule + correction
         var c: Call
         if groups.count <= 1 {
             c = try await callStrippingImages(run, role: role, messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user, images: ctx.images)])
@@ -634,7 +636,7 @@ public final class Engine: ObservableObject {
             if staged { run.addLog("第 2 步：逐节撰写…") }
             for (i, g) in groups.enumerated() {
                 try Task.checkCancellation()
-                user = base + "\n\n" + taskPrompt(m, body: g.intro + "\n\n本次只写下面这几节，标题保持原样，写完就停，不要写其他节：\n\n" + g.body, title: title, purpose: store.meta(pid)?.purpose) + rule
+                user = base + "\n\n" + taskPrompt(m, body: g.intro + "\n\n本次只写下面这几节，标题保持原样，写完就停，不要写其他节：\n\n" + g.body, title: title, purpose: store.meta(pid)?.purpose) + rule + (i == 0 ? correction : "\n\n不要写「对前面分析的更正」，也不要重复前面几节已经写过的内容。")
                 var msgs = [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user, images: i == 0 ? ctx.images : [])]
                 if !done.isEmpty { msgs[1].text += "\n\n<已经写好的部分（不要重复）>\n\(done.suffix(6000))\n</已经写好的部分>" }
                 let part = try await callStrippingImages(run, role: role, messages: msgs)
