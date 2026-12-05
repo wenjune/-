@@ -74,6 +74,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if env["PAPER_SHEET"] == "discover" { state?.sheet = .discover }
+        // 自检：启动后相当于点一次"AI 整理"
+        if env["PAPER_TEST_ACTION"] == "organize" { DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak state] in state?.organize() } }
         if env["PAPER_SHOW_SETTINGS"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                 // 设置窗口的菜单项在应用菜单里，直接触发它

@@ -369,7 +369,17 @@ extension Checks {
             weng.deleteNote("p_wf", nl.id)
             let tp = Finder.directPlan("建筑立面纹理重建", force: true), cp = Finder.directPlan("互动仪式链视域下青少年饭圈身份认同建构研究")
             check("按标题找：强制按标题查；中文标题会到知网和万方里找", tp?.direct == true && cp?.queries.contains { $0.q.contains("site:cnki.net") } == true && cp?.queries.contains { $0.q.contains("wanfangdata") } == true)
+            // 自动整理正在进行时，手动点的也要真正执行并给出结果
+            let autoRun = weng.organize(["p_wf"])
+            var manualDone = false
+            let manualRun = weng.organize(["p_wf"], manual: true) { _ in manualDone = true }
+            for _ in 0..<50 where weng.activity("p_wf") == nil { await Task.yield() }
+            let during = weng.activity("p_wf")
+            await autoRun.wait(); await manualRun.wait()
+            check("手动整理不会被正在进行的自动整理挡住；进行中列表显示「正在执行 AI 分类」，结束后恢复", autoRun !== manualRun && manualDone && during == "正在执行 AI 分类" && weng.activity("p_wf") == nil, "\(during ?? "nil") \(manualDone)")
+            wstore.updateMeta("p_wf") { $0.suggest = nil; $0.collections = [] }
             let cr = weng.runModule("p_wf", "insight")
+            check("带读某一步时列表显示这一步的名字", weng.activity("p_wf") == "正在执行启发", weng.activity("p_wf") ?? "nil")
             cr.cancel()
             check("停止任务后立刻算停了，可以马上重新开始", !cr.isActive)
             await cr.wait()

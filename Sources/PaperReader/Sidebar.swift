@@ -250,7 +250,7 @@ struct RowView: View {
             if !row.summary.isEmpty { Text(row.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
             HStack(spacing: 5) {
                 Circle().fill(color).frame(width: 7, height: 7)
-                Text(PaperRow.stateText[row.state] ?? "").font(.caption2).foregroundStyle(.secondary)
+                Text(row.busy && !row.activity.isEmpty ? row.activity : (PaperRow.stateText[row.state] ?? "")).font(.caption2).foregroundStyle(row.busy ? Color.orange : Color.secondary).lineLimit(1)
                 if row.hasText { Text("\(row.done)/\(row.total)").font(.caption2).foregroundStyle(.secondary) }
                 if !row.meta.score.isEmpty { Text(row.meta.score).font(.caption2).foregroundStyle(.secondary) }
                 if row.hasTranslated { Text("译").font(.system(size: 9, weight: .semibold)).padding(.horizontal, 3).foregroundStyle(.green).background(Color.green.opacity(0.14), in: RoundedRectangle(cornerRadius: 3)).help("有译文 PDF") }

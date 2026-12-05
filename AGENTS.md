@@ -20,3 +20,4 @@
 - PDF 相关在 `Sources/PaperCore/Translate.swift`：`PDFLayout`（分段、译文排版、文字层）、选中翻译和翻译笔记（translations.json）、全文翻译（paper.translated.pdf）、扫描件加文字层（原文件留作 paper.orig.pdf）、研究画像。`devtool --layout-demo <in.pdf> <out.pdf>` 不调模型检查译文排版。
 - 选中文字的操作条是 `FloatingBar`（自己的 NSPanel，屏幕坐标定位）。自检：`PAPER_TEST_ANNOT=drag` 用真实的事件流程模拟拖选并打印面板位置（自检不要移动窗口：窗口位置和用户正在用的 App 共用记录）。
 - AI 整理和拖入 PDF 的识别在 `Sources/PaperCore/Organize.swift`：建议记在 `PaperMeta.suggest`，接受时才移动（`Store.acceptSuggestion`）；改名建议在 `Library.renames`。`Engine.classifyAttachment` 判断拖到条目上的 PDF 是原文、译文还是别的论文。
+- 列表里每篇论文的状态文字来自 `Engine.activity(pid)`（Organize.swift）。界面自检可以加 `PAPER_TEST_ACTION=organize` 让 App 启动后点一次"AI 整理"；要看真实流程，把演示库 config.json 里服务商的 baseURL 指到本机的一个假模型服务（返回 OpenAI 流式格式）。

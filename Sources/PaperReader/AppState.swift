@@ -18,6 +18,8 @@ struct PaperRow: Identifiable, Equatable {
     var inCloud = false
     /// 有译文 PDF
     var hasTranslated = false
+    /// 正在做什么（例如"正在执行速读"）
+    var activity = ""
     var id: String { meta.id }
 
     /// run / finished / notext / ready / partial / done
@@ -184,7 +186,8 @@ final class AppState: ObservableObject {
         r.total = want.count
         r.done = want.filter { done.contains($0.id) }.count
         r.finished = store.progress(m.id).finished
-        r.busy = engine.isBusy(m.id)
+        r.activity = engine.activity(m.id) ?? ""
+        r.busy = engine.isBusy(m.id) || !r.activity.isEmpty
         r.summary = store.readString(m.id, "summary.txt")
         r.pdfState = engine.pdfState(m.id)
         r.hasTranslated = FileManager.default.fileExists(atPath: store.translatedPDFURL(m.id).path)
@@ -207,8 +210,10 @@ final class AppState: ObservableObject {
 
     func syncBusy() {
         for i in rows.indices {
-            let b = engine.isBusy(rows[i].id)
+            let act = engine.activity(rows[i].id) ?? ""
+            let b = engine.isBusy(rows[i].id) || !act.isEmpty
             if rows[i].busy != b { rows[i].busy = b }
+            if rows[i].activity != act { rows[i].activity = act }
         }
         NSApp.dockTile.badgeLabel = engine.activeCount > 0 ? "\(engine.activeCount)" : nil
     }
@@ -654,12 +659,28 @@ final class AppState: ObservableObject {
 
     // MARK: AI 整理
 
-    func organize() { if needModel() { engine.organize(); show("正在整理，建议会显示在每篇论文下面") } }
+    func organize() {
+        guard needModel() else { return }
+        let all = collectionFilter == "_none" ? rows.filter { ($0.meta.collections ?? []).isEmpty }.map(\.id) : rows.map(\.id)
+        guard !all.isEmpty else { show("没有可以整理的论文"); return }
+        let ids = all.filter { !engine.organizing.contains($0) }
+        guard !ids.isEmpty else { show("这些论文正在分类中，请稍候"); return }
+        show("正在给 \(ids.count) 篇论文分类…")
+        // 当成主动要求：每篇都重新判断，结束后说明结果
+        engine.organize(ids, manual: true) { [weak self] kept in
+            self?.reloadRows()
+            self?.show(kept == ids.count ? "整理完成：现在的分类都合适，没有新的建议" : "整理完成：\(ids.count - kept) 篇有新的建议，显示在论文下面")
+        }
+        syncBusy()
+    }
 
     /// 右键"重新推荐类别"：重新判断一次，当前类别合适时也给出明确的结果
     func reorganize(_ ids: [String]) {
         guard needModel() else { return }
+        let ids = ids.filter { !engine.organizing.contains($0) }
+        guard !ids.isEmpty else { show("正在分类中，请稍候"); return }
         show("正在重新推荐类别…")
+        defer { syncBusy() }
         engine.organize(ids, manual: true) { [weak self] kept in
             self?.reloadRows()
             self?.show(kept == ids.count ? (ids.count == 1 ? "当前类别合适，不需要调整" : "这 \(ids.count) 篇的类别都合适") : "新的建议显示在论文下面")

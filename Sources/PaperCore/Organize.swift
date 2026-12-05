@@ -72,12 +72,16 @@ extension Engine {
     /// 给论文建议文件夹。ids 为空时整理整个资料库；onlyNew 只看还没分类、也没有建议过的（导入后自动跑）
     @discardableResult
     public func organize(_ ids: [String]? = nil, onlyNew: Bool = false, manual: Bool = false, onKept: (@MainActor (Int) -> Void)? = nil) -> LiveRun {
-        start(kind: "organize", pid: nil, title: "AI 整理", key: ids?.count == 1 ? "organize:\(ids![0])" : "organize") { [unowned self] run in
+        start(kind: "organize", pid: nil, title: "AI 整理", key: manual ? nil : (ids?.count == 1 ? "organize:\(ids![0])" : "organize")) { [unowned self] run in
             let lib = self.store.library()
             var targets = (ids ?? lib.order).compactMap { lib.papers[$0] }
             if onlyNew { targets = targets.filter { ($0.collections ?? []).isEmpty && $0.suggest == nil && $0.ignoredSuggest == nil && !self.organized.contains($0.id) } }
-            guard !targets.isEmpty else { return }
+            guard !targets.isEmpty else { onKept?(0); return }
             targets.forEach { self.organized.insert($0.id) }
+            // 标出正在分类的论文，列表里能看到状态
+            let tids = targets.map(\.id)
+            self.organizing.formUnion(tids)
+            defer { self.organizing.subtract(tids) }
             // 研究者主动要求重新推荐：以前忽略过的不再屏蔽
             if manual { targets.forEach { m in self.store.updateMeta(m.id) { $0.ignoredSuggest = nil; $0.suggest = nil } } }
             var kept = 0
@@ -125,6 +129,26 @@ extension Engine {
             self.store.setRenames(renames)
             self.onPaperChanged?(targets[0].id)
             onKept?(kept)
+        }
+    }
+
+    /// 这篇论文现在在做什么（列表里显示）；没有任务时返回 nil
+    public func activity(_ pid: String) -> String? {
+        if organizing.contains(pid) { return "正在执行 AI 分类" }
+        let mine = runs.filter { $0.isActive && $0.paperID == pid }
+        if let m = mine.first(where: { $0.moduleID != nil }) { return "正在执行" + (modules().first { $0.id == m.moduleID }?.title ?? "带读") }
+        guard let r = mine.first else { return nil }
+        switch r.kind {
+        case "fetch", "local": return "正在获取全文"
+        case "restore": return "正在取回 PDF"
+        case "trpdf": return "正在翻译全文"
+        case "ocrpdf": return "正在识别扫描件的文字"
+        case "translate": return "正在翻译"
+        case "attach": return "正在识别拖入的 PDF"
+        case "note": return "正在总结批注"
+        case "pipeline", "batch": return store.hasText(pid) ? "正在带读" : "正在获取全文"
+        case "questions", "suggest": return nil
+        default: return "正在" + r.title
         }
     }
 
