@@ -16,6 +16,8 @@ struct PaperRow: Identifiable, Equatable {
     var pdfState = "none"
     /// 只在云端，本地已经移除
     var inCloud = false
+    /// 有译文 PDF
+    var hasTranslated = false
     var id: String { meta.id }
 
     /// run / finished / notext / ready / partial / done
@@ -88,6 +90,8 @@ final class AppState: ObservableObject {
     /// 只看重要程度不低于这个分数的（0 表示不筛）
     @Published var importanceFilter = 0
     @Published var collections: [PaperCollection] = []
+    /// AI 整理建议的文件夹改名
+    @Published var renames: [FolderRename] = []
     /// 打标签窗口作用的论文
     var tagTargets: [String] = []
     /// 列表排序，默认按导入时间（新的在前），选择会记住
@@ -183,12 +187,14 @@ final class AppState: ObservableObject {
         r.busy = engine.isBusy(m.id)
         r.summary = store.readString(m.id, "summary.txt")
         r.pdfState = engine.pdfState(m.id)
+        r.hasTranslated = FileManager.default.fileExists(atPath: store.translatedPDFURL(m.id).path)
         return r
     }
 
     func reloadRows() {
         let lib = store.library()
         collections = store.collections()
+        renames = store.renames()
         let cloud = engine.syncState().cloud
         rows = lib.order.compactMap { lib.papers[$0] }.map { row(for: $0, cloud: cloud) }
     }
@@ -315,7 +321,7 @@ final class AppState: ObservableObject {
         }
         if ["pipeline", "batch", "fetch"].contains(run.kind) {
             Task { await refreshStorage(enforce: true) }
-            if config.isConfigured { engine.identifyVenues() }
+            if config.isConfigured { engine.identifyVenues(); engine.organize(onlyNew: true) }   // 新导入的自动识别来源、建议文件夹
         }
     }
 
@@ -642,6 +648,84 @@ final class AppState: ObservableObject {
         store.updateMeta(pid) { $0.profile = id }
         refreshRow(pid)
         reloadDetail()
+    }
+
+    // MARK: AI 整理
+
+    func organize() { if needModel() { engine.organize(); show("正在整理，建议会显示在每篇论文下面") } }
+
+    func acceptSuggestion(_ ids: [String]) {
+        ids.forEach { store.acceptSuggestion($0) }
+        reloadRows()
+        if let c = currentID, ids.contains(c) { reloadDetail() }
+    }
+
+    func ignoreSuggestion(_ pid: String) { store.ignoreSuggestion(pid); refreshRow(pid) }
+
+    func acceptRename(_ id: String) { store.acceptRename(id); reloadRows() }
+
+    func ignoreRename(_ id: String) { store.setRenames(store.renames().filter { $0.id != id }); reloadRows() }
+
+    // MARK: 把 PDF 拖到一个条目上
+
+    func dropPDFs(_ providers: [NSItemProvider], on pid: String) {
+        final class Box: @unchecked Sendable { var urls: [URL] = [] }
+        let box = Box(), group = DispatchGroup()
+        for p in providers {
+            group.enter()
+            _ = p.loadObject(ofClass: URL.self) { u, _ in DispatchQueue.main.async { if let u { box.urls.append(u) }; group.leave() } }
+        }
+        group.notify(queue: .main) { self.attachPDFs(box.urls.filter { $0.pathExtension.lowercased() == "pdf" }, to: pid) }
+    }
+
+    /// 模型判断拖进来的 PDF 是这个条目的原文、译文还是别的论文；判断不了时，拖到哪条就算哪条的（已有原文就当译文）
+    func attachPDFs(_ urls: [URL], to pid: String) {
+        guard !urls.isEmpty, let title = store.meta(pid)?.title else { return }
+        Task { @MainActor in
+            for u in urls {
+                let hasOrig = store.hasPDF(pid)
+                show("正在识别 \(u.lastPathComponent)…")
+                var rel = await engine.classifyAttachment(pid, url: u)
+                if rel == "unsure" { rel = hasOrig ? "translation" : "original" }
+                if rel == "other" {
+                    let a = NSAlert()
+                    a.messageText = "这份 PDF 看起来是另一篇论文"
+                    a.informativeText = "「\(u.lastPathComponent)」和「\(title)」对不上。"
+                    a.addButton(withTitle: "作为新论文导入")
+                    a.addButton(withTitle: "仍然放到这一篇")
+                    a.addButton(withTitle: "取消")
+                    let r = a.runModal()
+                    if r == .alertFirstButtonReturn { importFile(u); continue }
+                    if r != .alertSecondButtonReturn { continue }
+                    rel = hasOrig ? "translation" : "original"
+                }
+                if rel == "original", hasOrig {
+                    let a = NSAlert()
+                    a.messageText = "替换这篇论文的原文 PDF？"
+                    a.informativeText = "「\(u.lastPathComponent)」看起来是同一篇论文的另一个版本。替换后会重新提取文字；笔记、批注和已有的分析都保留。"
+                    a.addButton(withTitle: "替换原文")
+                    a.addButton(withTitle: "作为译文")
+                    a.addButton(withTitle: "取消")
+                    let r = a.runModal()
+                    if r == .alertSecondButtonReturn { rel = "translation" } else if r != .alertFirstButtonReturn { continue }
+                }
+                if rel == "translation" {
+                    if FileManager.default.fileExists(atPath: store.translatedPDFURL(pid).path) {
+                        let a = NSAlert()
+                        a.messageText = "替换已有的译文？"
+                        a.informativeText = "这篇论文已经有一份译文，用「\(u.lastPathComponent)」替换它？"
+                        a.addButton(withTitle: "替换")
+                        a.addButton(withTitle: "取消")
+                        if a.runModal() != .alertFirstButtonReturn { continue }
+                    }
+                    do { try engine.setTranslatedPDF(pid, from: u); show("已作为译文添加，原文工具栏可以切换「原文 | 译文」") } catch { show("添加失败：\(error.localizedDescription)") }
+                } else {
+                    importFile(u, into: pid)
+                    show("已作为原文添加")
+                }
+            }
+            reloadRows()
+        }
     }
 
     // MARK: 文件夹和标签

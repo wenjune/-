@@ -30,6 +30,9 @@ public struct PaperMeta: Codable, Identifiable, Hashable, Sendable {
     public var localFile: String?
     /// 论文信息最近一次修改的时间（多设备同步时新的为准）
     public var updated: Double?
+    /// AI 整理给出的文件夹建议，和研究者忽略过的那个文件夹名
+    public var suggest: FolderSuggestion?
+    public var ignoredSuggest: String?
     /// 读这篇论文时用哪份研究画像（nil 用默认的，"none" 不用）
     public var profile: String?
     /// 来源和等级（见 Venue.swift）
@@ -52,6 +55,8 @@ public struct Library: Codable {
     public var papers: [String: PaperMeta] = [:]
     /// 文件夹（像 Zotero 的分类）。一篇论文可以同时放在几个文件夹里
     public var collections: [PaperCollection]?
+    /// AI 整理建议的文件夹改名
+    public var renames: [FolderRename]?
     public init() {}
 }
 

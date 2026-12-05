@@ -373,6 +373,27 @@ extension Checks {
             cr.cancel()
             check("停止任务后立刻算停了，可以马上重新开始", !cr.isActive)
             await cr.wait()
+            // AI 整理
+            let misc = wstore.addCollection("杂项")
+            wstore.setCollection(["p_wf"], misc.id, member: true)
+            wstore.writeString("p_wf", "notes.md", "整理前的笔记")
+            await weng.organize(["p_wf"]).wait()
+            let sg = wstore.meta("p_wf")?.suggest
+            check("AI 整理：给出文件夹建议和改名建议，不自动移动", sg?.folder == "序列建模" && sg?.isNew == true && wstore.meta("p_wf")?.collections == [misc.id] && wstore.renames().first?.to == "注意力机制")
+            wstore.acceptSuggestion("p_wf")
+            let newCol = wstore.collections().first { $0.name == "序列建模" }
+            check("接受建议：新建文件夹并移过去，原来的文件夹里不再有它，笔记不受影响", newCol != nil && wstore.meta("p_wf")?.collections == [newCol!.id] && wstore.meta("p_wf")?.suggest == nil && wstore.readString("p_wf", "notes.md") == "整理前的笔记")
+            wstore.acceptRename(misc.id)
+            check("接受改名建议", wstore.collections().first { $0.id == misc.id }?.name == "注意力机制" && wstore.renames().isEmpty)
+            wstore.updateMeta("p_wf") { $0.suggest = FolderSuggestion(folder: "别的", isNew: true, reason: "") }
+            wstore.ignoreSuggestion("p_wf")
+            check("忽略建议后记住，不再建议同一个文件夹", wstore.meta("p_wf")?.suggest == nil && wstore.meta("p_wf")?.ignoredSuggest == "别的")
+            check("拖入的 PDF：解析模型的判断，解析不出来算拿不准", Engine.parseRelation("好的 {\"relation\": \"translation\", \"reason\": \"x\"}") == "translation" && Engine.parseRelation("不知道") == "unsure" && Engine.parseRelation("{\"relation\": \"别的\"}") == "unsure")
+            let trOut = wstore.translatedPDFURL("p_wf")
+            if fm.fileExists(atPath: trOut.path) {
+                let rel1 = await weng.classifyAttachment("p_wf", url: trOut), rel2 = await weng.classifyAttachment("p_wf", url: wstore.pdfURL("p_wf"))
+                check("拖入的 PDF：译文识别为译文，原文识别为原文", rel1 == "translation" && rel2 == "original", "\(rel1) \(rel2)")
+            }
             weng.deleteNote("p_wf", n2.id)
             check("删除批注", wstore.annotations("p_wf").count == 1)
         }

@@ -69,6 +69,7 @@ struct SidebarView: View {
                 ForEach(state.visibleRows) { r in
                     RowView(row: r).tag(r.id).contextMenu { menu(for: r) }
                         .simultaneousGesture(TapGesture(count: 2).onEnded { state.selection = [r.id]; state.open(r.id) })
+                        .onDrop(of: [.fileURL], isTargeted: nil) { providers in state.dropPDFs(providers, on: r.id); return true }
                         .onDrag {
                             // 拖到左边的文件夹里：选中了几篇就一起拖
                             let ids = state.selection.contains(r.id) ? Array(state.selection) : [r.id]
@@ -118,6 +119,8 @@ struct SidebarView: View {
     @ViewBuilder func menu(for r: PaperRow) -> some View {
         let ids = state.selection.contains(r.id) ? Array(state.selection) : [r.id]
         if ids.count > 1 { Button("在标签页中打开这 \(ids.count) 篇") { state.openMany(ids) } } else { Button("在新标签页中打开") { state.open(r.id) } }
+        if ids.count == 1, r.hasTranslated { Button("移除译文 PDF") { state.engine.removeTranslatedPDF(r.id); state.refreshRow(r.id) } }
+        Button("AI 建议文件夹") { if state.needModel() { state.engine.organize(ids) } }
         Button("重新识别来源和等级") { state.engine.identifyVenues(ids, force: true) }
         Menu("重要程度") {
             ForEach((1...5).reversed(), id: \.self) { i in Button(String(repeating: "●", count: i) + String(repeating: "○", count: 5 - i) + "  \(i)") { state.setImportance(ids, i) } }
@@ -250,11 +253,22 @@ struct RowView: View {
                 Text(PaperRow.stateText[row.state] ?? "").font(.caption2).foregroundStyle(.secondary)
                 if row.hasText { Text("\(row.done)/\(row.total)").font(.caption2).foregroundStyle(.secondary) }
                 if !row.meta.score.isEmpty { Text(row.meta.score).font(.caption2).foregroundStyle(.secondary) }
+                if row.hasTranslated { Text("译").font(.system(size: 9, weight: .semibold)).padding(.horizontal, 3).foregroundStyle(.green).background(Color.green.opacity(0.14), in: RoundedRectangle(cornerRadius: 3)).help("有译文 PDF") }
                 if row.meta.starred == true { Image(systemName: "star.fill").font(.system(size: 8)).foregroundStyle(.yellow) }
                 if row.hasText, row.pdfState == "archived" || row.pdfState == "released" { Image(systemName: "icloud").font(.system(size: 9)).foregroundStyle(.secondary).help("PDF 不在本地，需要时自动取回") }
                 ForEach(row.meta.tags.prefix(2), id: \.self) { Text($0).font(.caption2).padding(.horizontal, 4).background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 3)) }
             }
             VenueLine(meta: row.meta)
+            if let sg = row.meta.suggest {
+                // AI 整理的建议：接受就移过去（没有这个文件夹就新建），忽略后不再建议
+                HStack(spacing: 4) {
+                    Image(systemName: "sparkles").font(.system(size: 9)).foregroundStyle(.purple)
+                    Text("建议放进「\(sg.folder)」" + (sg.isNew ? "（新建）" : "")).font(.caption2).foregroundStyle(.purple).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Button("接受") { state.acceptSuggestion([row.id]) }.controlSize(.mini)
+                    Button { state.ignoreSuggestion(row.id) } label: { Image(systemName: "xmark") }.buttonStyle(.borderless).controlSize(.mini).help("忽略这条建议")
+                }.help(sg.reason)
+            }
         }
         .padding(.vertical, 2)
         .onHover { hover = $0 }
@@ -295,6 +309,10 @@ struct CollectionsList: View {
             HStack {
                 Text("文件夹").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer()
+                let pending = state.rows.filter { $0.meta.suggest != nil }.map(\.id)
+                if !pending.isEmpty { Button("全部接受 \(pending.count)") { state.acceptSuggestion(pending) }.controlSize(.mini).help("接受所有文件夹建议") }
+                Button { state.organize() } label: { Image(systemName: "sparkles") }.buttonStyle(.borderless)
+                    .help("AI 整理：按内容给每篇论文建议文件夹，由你决定是否接受")
                 Button { if let n = askName("新建文件夹", "") { state.newCollection(n) } } label: { Image(systemName: "folder.badge.plus") }
                     .buttonStyle(.borderless).help("新建文件夹")
             }.padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 2)
@@ -303,6 +321,15 @@ struct CollectionsList: View {
             ScrollView {
                 VStack(spacing: 1) { ForEach(state.collections) { c in row(c.id, c.name, "folder") } }
             }.frame(height: min(160, CGFloat(state.collections.count) * 27))
+            ForEach(state.renames) { r in
+                HStack(spacing: 4) {
+                    Image(systemName: "sparkles").font(.system(size: 9)).foregroundStyle(.purple)
+                    Text("「\(r.from)」建议改名为「\(r.to)」").font(.caption2).foregroundStyle(.purple).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Button("接受") { state.acceptRename(r.id) }.controlSize(.mini)
+                    Button { state.ignoreRename(r.id) } label: { Image(systemName: "xmark") }.buttonStyle(.borderless).controlSize(.mini).help("忽略")
+                }.padding(.horizontal, 12).help(r.reason)
+            }
         }.padding(.bottom, 4)
     }
 

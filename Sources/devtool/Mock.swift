@@ -170,6 +170,12 @@ final class MockLLM: URLProtocol {
             text = String(decoding: (try? JSONSerialization.data(withJSONObject: out)) ?? Data(), as: UTF8.self)
         }
         if sys0.contains("总结 TA 当前的研究方向") { text = "**研究主题**：平台治理\n**正在做的具体问题**：算法可见性" }
+        if sys0.contains("帮研究者整理论文资料库") {
+            let ids = Rx(#"<论文 id="([^"]+)">"#).all(user).compactMap { m in Range(m.range(at: 1), in: user).map { String(user[$0]) } }
+            let ps = ids.map { ["id": $0, "folder": "序列建模", "new": !user.contains("- 序列建模"), "reason": "都在做序列建模"] as [String: Any] }
+            text = String(decoding: (try? JSONSerialization.data(withJSONObject: ["papers": ps, "renames": [["folder": "杂项", "to": "注意力机制", "reason": "名字太宽"]]])) ?? Data(), as: UTF8.self)
+        }
+        if sys0.contains("拖到了资料库里的一个条目上") { text = user.contains("注意力机制") ? "{\"relation\": \"translation\", \"reason\": \"内容对应\"}" : "{\"relation\": \"original\"}" }
         if sys0.contains("通读阶段") { text = "- 作者称并行化更好【P2 \"The Transformer allows for significantly more parallelization\"】\n- 存疑：长序列代价" }
         if sys0.contains("复核阶段") { text = MockLLM.noIssues ? "{\"issues\": []}" : "{\"issues\": [\"漏了作者承认的局限（第 9 页）\"]}" }
         if user.contains("<复核发现的问题>") { text = "- 稿子漏了局限：作者承认长序列代价【P2 \"The Transformer allows for significantly more parallelization\"】" }

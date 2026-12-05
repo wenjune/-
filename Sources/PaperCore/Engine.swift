@@ -50,6 +50,8 @@ public final class Engine: ObservableObject {
     @Published public internal(set) var syncStatus = ""
     var syncing = false
     var triedTextLayer = Set<String>()
+    /// 这次运行里已经让模型整理过的论文（避免导入后反复问）
+    var organized = Set<String>()
     var pendingSync = Set<String>()
     var syncTimer: Task<Void, Never>?
     var localTasks: [String: Task<Void, Error>] = [:]

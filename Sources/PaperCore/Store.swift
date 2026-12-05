@@ -34,7 +34,7 @@ public final class Store: @unchecked Sendable {
     public static var shared = Store()
 
     public let root: URL
-    private let lock = NSRecursiveLock()
+    let lock = NSRecursiveLock()
     let fm = FileManager.default
 
     /// 资料库位置的优先级：显式传入 > 环境变量 PAPER_DATA_DIR > 用户在设置里选的位置 > 默认的 Application Support
