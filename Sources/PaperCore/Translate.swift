@@ -235,7 +235,7 @@ extension Engine {
     public func translateSnippet(_ pid: String, text: String, page: Int, onDone: @escaping @MainActor (String?) -> Void) -> LiveRun {
         start(kind: "translate", pid: pid, title: "翻译选中的文字", key: "\(pid):tr:\(Engine.transKey(text).hashValue)") { [unowned self] run in
             do {
-                let c = try await self.call(run, role: "fast", messages: [LLMMessage(role: "system", text: self.prompts.text("_translate.md")), LLMMessage(role: "user", text: String(text.prefix(6000)))])
+                let c = try await self.call(run, role: "util", messages: [LLMMessage(role: "system", text: self.prompts.text("_translate.md")), LLMMessage(role: "user", text: String(text.prefix(6000)))])
                 let t = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !t.isEmpty else { throw LLMError.empty }
                 let k = Engine.transKey(text)
@@ -257,7 +257,7 @@ extension Engine {
         let items = blocks.enumerated().filter { PDFLayout.translatable($0.element.text) }
         guard !items.isEmpty else { return [:] }
         guard let data = try? JSONSerialization.data(withJSONObject: items.map { ["i": $0.offset, "t": $0.element.text] as [String: Any] }),
-              let c = try? await call(run, role: "strong", messages: [LLMMessage(role: "system", text: sys), LLMMessage(role: "user", text: String(decoding: data, as: UTF8.self))]) else { return nil }
+              let c = try? await call(run, role: "util", messages: [LLMMessage(role: "system", text: sys), LLMMessage(role: "user", text: String(decoding: data, as: UTF8.self))]) else { return nil }
         return PDFLayout.parseTranslations(c.result.text)
     }
 
@@ -284,7 +284,7 @@ extension Engine {
                 + "\n\n论文题目：\(self.store.meta(pid)?.title ?? "")"
             // 先让模型看论文开头，定下术语表，全文按同一套译法翻译
             run.addLog("整理术语表…")
-            if let g = try? await self.call(run, role: "strong", messages: [LLMMessage(role: "system", text: self.prompts.text("_translate_terms.md").replacingOccurrences(of: "{{lang}}", with: chinese ? "中文" : "英文")),
+            if let g = try? await self.call(run, role: "util", messages: [LLMMessage(role: "system", text: self.prompts.text("_translate_terms.md").replacingOccurrences(of: "{{lang}}", with: chinese ? "中文" : "英文")),
                                                                               LLMMessage(role: "user", text: String(sample.prefix(12000)))]) {
                 let t = g.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !t.isEmpty { sys += "\n\n术语表（全文统一按这个译法）：\n" + t.prefix(2000) }

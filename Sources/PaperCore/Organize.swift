@@ -106,7 +106,7 @@ extension Engine {
                 }.joined(separator: "\n\n")
                 let user = "已有的文件夹：\n\(folders.isEmpty ? "（还没有文件夹）" : folders)" + (proposed.isEmpty ? "" : "\n\n这一轮已经提出的新文件夹（合适就继续用，不要再造相近的）：\(proposed.joined(separator: "、"))")
                     + (self.config.focus.isEmpty ? "" : "\n\n研究者的方向：\(self.config.focus)") + (manual ? "\n\n研究者主动要求重新判断这些论文的类别：请给出最合适的文件夹，可以和现在的一样（一样时 folder 写现在的文件夹名）。" : "") + "\n\n待整理的论文：\n\n" + items
-                let c = try await self.call(run, role: "strong", messages: [LLMMessage(role: "system", text: self.prompts.text("_organize.md")), LLMMessage(role: "user", text: user)])
+                let c = try await self.call(run, role: "util", messages: [LLMMessage(role: "system", text: self.prompts.text("_organize.md")), LLMMessage(role: "user", text: user)])
                 self.lastOrganizeReply = c.result.text
                 let out = Engine.parseOrganize(c.result.text)
                 for p in out.papers where batch.contains(where: { $0.id == p.id }) {
@@ -177,7 +177,7 @@ extension Engine {
             let sum = self.store.readString(pid, "summary.txt")
             let user = "条目的标题：\(m.title)\n条目的摘要或总结：\(sum.isEmpty ? m.note.prefix(400) : sum.prefix(400))\n"
                 + (orig.isEmpty ? "这个条目还没有原文 PDF。" : "条目已有的原文首页：\n\(orig)") + "\n\n拖进来的 PDF（\(url.lastPathComponent)）的开头：\n\(head)"
-            let c = try await self.call(run, role: "fast", messages: [LLMMessage(role: "system", text: self.prompts.text("_attach.md")), LLMMessage(role: "user", text: user)])
+            let c = try await self.call(run, role: "util", messages: [LLMMessage(role: "system", text: self.prompts.text("_attach.md")), LLMMessage(role: "user", text: user)])
             box.v.setString(Engine.parseRelation(c.result.text))
         }
         await run.wait()

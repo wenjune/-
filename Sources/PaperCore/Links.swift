@@ -351,7 +351,7 @@ extension Engine {
             try await self.ensureText(pid, run)
             let brief = self.store.moduleResult(pid, "brief")?.text ?? ""
             let user = "论文题目：\(self.store.meta(pid)?.title ?? "")\n\n" + (brief.isEmpty ? "" : "<速读>\n\(brief.prefix(3000))\n</速读>\n\n") + "<论文原文>\n\(self.linkSource(pid))\n</论文原文>"
-            let c = try await self.call(run, role: "strong", messages: [LLMMessage(role: "system", text: self.prompts.text("_links.md")), LLMMessage(role: "user", text: user)])
+            let c = try await self.call(run, role: "util", messages: [LLMMessage(role: "system", text: self.prompts.text("_links.md")), LLMMessage(role: "user", text: user)])
             guard var l = Relations.parse(c.result.text) else { throw FetchError.failed("模型没有给出可用的结果，可以再试一次") }
             l.updated = Date().timeIntervalSince1970
             self.store.saveLinks(pid, l)

@@ -325,7 +325,8 @@ public struct AppConfig: Codable, Equatable {
         ReadingMode(id: "review", name: "审稿", modules: ["brief", "deep", "review", "realreview"]),
     ]
 
-    /// 研究者只配置两个模型：读论文（roles["strong"]）和对话（roles["chat"]，不填就用读论文的）。其余用途由它们推出来：
+    /// 研究者配置三个模型：读论文（roles["strong"]，最好的模型，只用在带读和笔记整理上）、对话（roles["chat"]，不填就用读论文的）、
+    /// 杂活（roles["util"]，翻译、找论文、分类这类不需要深度思考的工作，不填就用对话模型）。其余用途由它们推出来：
     /// - fast：速读、阅读身份、筛选论文、引文修正这类轻量任务，用读论文的模型、取它支持的最低思考强度
     /// - vision：框选图表讲解，在两个模型里选确认支持图像的（优先对话模型）；都不支持时用对话模型，只发文字
     /// - backup：旧配置里设过的备用模型，界面上不再出现
@@ -343,6 +344,11 @@ public struct AppConfig: Codable, Equatable {
             if caps(provider: chat.provider, model: chat.model)?.vision == true { return chat }
             if caps(provider: reading.provider, model: reading.model)?.vision == true { return reading }
             return chat
+        case "util":
+            // 杂活（翻译、找论文、分类、识别来源、整理关联等）：单独配了就用它；没配时用对话模型，对话模型也没配就用读论文模型的最低思考强度
+            if let u = set(roles["util"]) { return u }
+            if let c = set(roles["chat"]) { return c }
+            return role("fast")
         case "backup": return set(roles["backup"]) ?? reading
         default: return reading
         }

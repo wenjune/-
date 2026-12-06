@@ -608,9 +608,29 @@ extension Checks {
             await ceng.chat("p_caps", message: "hi").wait()
             await ceng.runModule("p_caps", "deep").wait()
             let bodies = MockLLM.seen.map(\.body)
-            check("请求里只发模型支持的档位：轻量任务用最低档，确认不了的模型不发", bodies.count >= 3 && bodies[0]["model"] as? String == "mock-strong" && bodies.contains { $0["reasoning_effort"] as? String == "low" }
+            check("请求里只发模型支持的档位：读论文模型的最低档可用，确认不了的模型不发；杂活（引文修正）走对话模型", bodies.count >= 3 && bodies[0]["model"] as? String == "mock-strong" && ccfg.role("fast").effort == "low" && ceng.config.effectiveEffort(ccfg.role("fast")) == "low"
                   && bodies[1]["model"] as? String == "mock-fast" && bodies[1]["reasoning_effort"] == nil
                   && bodies[2]["model"] as? String == "mock-strong" && bodies[2]["reasoning_effort"] as? String == "high", "\(bodies.map { "\($0["model"] ?? "") \($0["reasoning_effort"] ?? "无")" })")
+            // 杂活单独指定模型：翻译、分类、整理关联走它；带读还是读论文的模型，问答还是对话的模型
+            var ucfg = ccfg
+            ucfg.roles["util"] = RoleConfig(provider: "po", model: "mock-util")
+            ceng.config = ucfg
+            MockLLM.reset()
+            await ceng.translateSnippet("p_caps", text: "hello world", page: 1) { _ in }.wait()
+            await ceng.extractLinks("p_caps").wait()
+            await ceng.organize(["p_caps"], manual: true).wait()
+            let utilModels = Set(MockLLM.seen.compactMap { $0.body["model"] as? String })
+            MockLLM.reset()
+            await ceng.runModule("p_caps", "brief").wait()
+            // 带读正文（通读、撰写）用读论文的模型；引文修正是机械活，走杂活模型
+            var readModels = Set(MockLLM.seen.filter { MockLLM.userText($0).contains("这一步要写的内容") || MockLLM.userText($0).contains("<任务：速读>") }.compactMap { $0.body["model"] as? String })
+            MockLLM.reset()
+            await ceng.makeMindmap("p_caps").wait()
+            readModels.formUnion(MockLLM.seen.compactMap { $0.body["model"] as? String })
+            MockLLM.reset()
+            await ceng.chat("p_caps", message: "hi").wait()
+            check("三个模型各管各的：翻译、整理关联、分类用杂活模型；速读和思维导图用读论文的模型；问答用对话模型",
+                  utilModels == ["mock-util"] && readModels == ["mock-strong"] && MockLLM.seen.first?.body["model"] as? String == "mock-fast", "\(utilModels) \(readModels)")
         }
 
         section("模型只配两个：读论文和对话")
@@ -621,6 +641,12 @@ extension Checks {
         two.roles["vision"] = rcfg("old-vision-model", "high")
         check("对话不填时用读论文的模型；旧的快速、多模态设置不再使用", two.role("chat").model == "deepseek-flash" && two.role("fast").model == "deepseek-flash" && two.role("vision").model == "deepseek-flash")
         check("轻量任务用读论文模型支持的最低思考强度", two.role("fast").effort == "low" && two.role("strong").effort == "max")
+        check("杂活模型没配时：没有对话模型就用读论文模型的最低思考强度", two.role("util").model == "deepseek-flash" && two.role("util").effort == "low")
+        var three = two
+        three.roles["chat"] = rcfg("chat-model", "medium")
+        check("杂活模型没配、配了对话模型时用对话模型", three.role("util").model == "chat-model")
+        three.roles["util"] = rcfg("cheap-model", "low")
+        check("配了杂活模型就用它，读论文和对话的模型不受影响", three.role("util").model == "cheap-model" && three.role("strong").model == "deepseek-flash" && three.role("chat").model == "chat-model")
         check("最大输出按模型上限自动设置，不超过 64000", two.role("strong").maxTokens == 64000 && two.role("chat").maxTokens == 64000)
         two.roles["chat"] = rcfg("some-unknown-model", "high")
         check("框选图表：对话模型能力未知、读论文模型支持图像时用读论文的", two.role("vision").model == "deepseek-flash" && two.visionNote.contains("支持图像"))

@@ -159,7 +159,7 @@ extension Engine {
                         "[\(b * 20 + i)] \(it.title)\n\(it.abstract.isEmpty ? "（没有摘要，只根据标题判断）" : String(it.abstract.prefix(1500)))"
                     }.joined(separator: "\n\n")
                     group.addTask { @MainActor in
-                        try await self.call(run, role: "fast", messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: list)]) { _ in }.result.text
+                        try await self.call(run, role: "util", messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: list)]) { _ in }.result.text
                     }
                 }
                 var finished = 0

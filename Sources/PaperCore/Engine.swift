@@ -310,7 +310,7 @@ public final class Engine: ObservableObject {
         }
         guard !hits.isEmpty else { run.addLog("联网搜索没有结果"); return nil }
         let list = hits.prefix(20).map { "- \($0.title)\n  \($0.pdfURL.isEmpty ? $0.url : $0.pdfURL)\n  \($0.abstract.prefix(120))" }.joined(separator: "\n")
-        guard let c = try? await call(run, role: "fast", messages: [LLMMessage(role: "system", text: prompts.text("_fulltext.md")),
+        guard let c = try? await call(run, role: "util", messages: [LLMMessage(role: "system", text: prompts.text("_fulltext.md")),
                                                                     LLMMessage(role: "user", text: "要找的论文：\(meta.title)\n\n搜索结果：\n\(list)")]),
               let a = c.result.text.firstIndex(of: "{"), let b = c.result.text.lastIndex(of: "}"), a < b,
               let d = try? JSONSerialization.jsonObject(with: Data(c.result.text[a...b].utf8)) as? [String: Any], let urls = d["urls"] as? [String] else { return nil }
@@ -1079,7 +1079,7 @@ public final class Engine: ObservableObject {
         let want = Set(bad.flatMap { [ex.cites[$0].page - 1, ex.cites[$0].page, ex.cites[$0].page + 1] }).filter { $0 >= 1 && $0 <= pp.raw.count }.sorted().prefix(8)
         let paper = want.map { "[[P\($0)]]\n\(pp.raw[$0 - 1].prefix(7000))" }.joined(separator: "\n\n")
         run.addLog("引文自检：\(bad.count) 条引句没有在原文里找到，对照原文修正…")
-        let c = try await call(run, role: "fast", messages: [
+        let c = try await call(run, role: "util", messages: [
             LLMMessage(role: "system", text: prompts.text("_repair.md")),
             LLMMessage(role: "user", text: "<页面原文>\n\(paper)\n</页面原文>\n\n<需要修正的出处>\n\(items.joined(separator: "\n\n"))\n</需要修正的出处>")]) { _ in }
         var fixes: [Int: (page: Int, quote: String)] = [:]

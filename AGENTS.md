@@ -10,7 +10,7 @@
 - `devtool --caps`（不读钥匙串）列出各用途的模型支持哪些思考强度、实际发什么；`--caps --keys` 再向服务商的模型列表接口确认；`--probe <用途>` 逐档发极短的请求看服务端接受哪些档位；`--vision` 给读论文和对话的模型各发一张小图，看能不能读图。模型能力的内置摘录在 `Sources/PaperCore/ModelCaps.swift`，新增模型时按官方文档补充。
 - API Key 由 `FileSecrets` 存在 `~/Library/Application Support/com.wenjune.paperreader/secrets.json`（0600）。第一次运行时会从旧的钥匙串条目迁移一次（这一次可能弹授权窗口），之后不再访问钥匙串。`devtool --live / --ask / --dig / --find / --quota / --caps --keys / --probe` 读的也是这个文件。
 - 代码注释和界面文案用中文。
-- 模型只有两个用途：读论文（roles["strong"]）和对话（roles["chat"]，可空），外加备用（roles["backup"]，额度用尽时自动切换、恢复后切回，见 `Engine.call`）。fast、vision 由 `AppConfig.role(_:)` 推出来，不要再在界面上加单独的用途。
+- 模型有三个用途，外加备用：读论文（roles["strong"]，最好的模型：带读各步、阅读身份、多篇对比、整理批注、思维导图）、对话（roles["chat"]，可空：问答、深挖、图表讲解、单条批注总结）、杂活（roles["util"]，可空：翻译、找论文和筛选、AI 分类、来源识别、整理关联、找全文、引文修正、追问建议；没配时用对话模型，再没有就用读论文模型的最低思考强度）。备用（roles["backup"]）在额度用尽时自动切换、恢复后切回，见 `Engine.call`。fast、vision 由 `AppConfig.role(_:)` 推出来。新增的模型调用按这个分工选 role，不要默认用 strong。
 - 云端同步在 `Sources/PaperCore/CloudSync.swift`：同步记录在资料库的 `.sync/state.json`（上传过的文件的大小和修改时间、只在云端的论文），云端结构和本地资料库一致。对论文发起任何任务前，`Engine.start` 会先 `ensureLocal` 把只在云端的论文取回。`devtool --sync` 用真实配置同步并下载回来比对（不删本地文件）；devtool 不读 App 的资料库位置设置，要用 `PAPER_DATA_DIR` 指定，否则会用默认位置。
 - 版本号在 `VERSION`，构建时写进 Info.plist；发布用 `./release.sh`（测试版）或 `./release.sh --stable`，更新说明写在 `CHANGELOG.md`。App 内更新逻辑在 `Sources/PaperCore/Updater.swift`：查 GitHub Releases，下载 `PaperReader-<版本>-arm64.zip`，核对 Bundle ID 和版本号后用脚本替换并重启。安装包文件名必须保持这个格式。
 - CI：`.github/workflows/ci.yml`，每次推送到 main 都会下载测试 PDF、跑 `swift run devtool` 和 `./build.sh`。

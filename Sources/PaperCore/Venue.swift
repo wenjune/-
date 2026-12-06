@@ -36,7 +36,7 @@ extension Engine {
                     let head = self.pages(for: pid)?.raw.first.map { String($0.prefix(700)) } ?? ""
                     return "<论文 id=\"\(pid)\">\n题目：\(m.title)\n题录里的来源：\(m.venue.isEmpty ? "（无）" : m.venue)\n年份：\(m.extra["year"] ?? "")\n链接：\(m.url.isEmpty ? (m.pdfSource ?? "") : m.url)\n首页开头：\(head)\n</论文>"
                 }
-                let c = try await self.call(run, role: "strong", messages: [LLMMessage(role: "system", text: self.prompts.text("_venue.md")),
+                let c = try await self.call(run, role: "util", messages: [LLMMessage(role: "system", text: self.prompts.text("_venue.md")),
                                                                             LLMMessage(role: "user", text: items.joined(separator: "\n\n"))])
                 var found = Engine.parseVenues(c.result.text).filter { batch.contains($0.0) }
                 // 第二步：联网核实。按题目查发表情况，按刊名或会议名查等级和收录，再让模型根据搜索结果定稿
@@ -55,7 +55,7 @@ extension Engine {
                         }
                         if !lines.isEmpty { evidence.append("<论文 id=\"\(pid)\">\n第一次识别：\(v.short) \(v.year) \(v.badges.joined(separator: " / "))\n联网搜索结果：\n" + lines.joined(separator: "\n") + "\n</论文>") }
                     }
-                    if !evidence.isEmpty, let c2 = try? await self.call(run, role: "strong", messages: [
+                    if !evidence.isEmpty, let c2 = try? await self.call(run, role: "util", messages: [
                         LLMMessage(role: "system", text: self.prompts.text("_venue.md")),
                         LLMMessage(role: "user", text: items.joined(separator: "\n\n") + "\n\n下面是联网搜索的结果。以搜索结果里可靠的来源（期刊或会议官网、出版社、知网、CCF 目录、学校或学会公布的名单、JCR/中科院分区的公开页面）为准修正第一次识别，搜索结果里查不到、你也不确定的等级不要写；在 note 里写一句依据。\n\n" + evidence.joined(separator: "\n\n"))]) {
                         let second = Engine.parseVenues(c2.result.text).filter { batch.contains($0.0) }

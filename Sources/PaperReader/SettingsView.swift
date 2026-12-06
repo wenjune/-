@@ -36,8 +36,9 @@ struct ModelSettings: View {
     @State private var advanced = false
 
     static let roles: [(String, String, String)] = [
-        ("strong", "读论文", "速读、思想与方法、启发、审稿评价、全文翻译、找论文"),
-        ("chat", "对话", "问答、逐点深挖、框选图表讲解。不填就用读论文的模型"),
+        ("strong", "读论文", "速读、思想与方法、启发、审稿评价、多篇对比，以及笔记整理（整理批注、思维导图）。把最好的模型放在这里"),
+        ("chat", "对话", "问答、逐点深挖、框选图表讲解、单条批注的总结。不填就用读论文的模型"),
+        ("util", "杂活", "翻译、找论文和筛选、AI 分类、识别来源和等级、整理关联、找全文、追问建议等。选一个又快又便宜的；不填就用对话的模型"),
         ("backup", "备用", "上面的模型额度用尽或被限流时自动切过来，额度恢复后自动切回。不填则不启用"),
     ]
 
@@ -59,7 +60,7 @@ struct ModelSettings: View {
 
                 Divider().padding(.vertical, 4)
                 Text("模型").font(.headline)
-                Text("读论文和对话两个模型，对话可以不填；备用模型在额度用尽时自动顶上。速读、筛选这类轻量任务自动用读论文模型的最低思考强度；最大输出按模型的上限自动设置。").font(.caption).foregroundStyle(.secondary)
+                Text("按工作分三个模型：读论文用最好的，对话和杂活可以各配一个更快、更便宜的，不填时依次往上借用。备用模型在任何一个额度用尽时自动顶上。最大输出按模型的上限自动设置。").font(.caption).foregroundStyle(.secondary)
                 ForEach(Self.roles, id: \.0) { id, name, hint in roleRow(id, name, hint) }
                 if !state.config.visionNote.isEmpty { Text(state.config.visionNote).font(.caption).foregroundStyle(.secondary) }
 
@@ -164,13 +165,13 @@ struct ModelSettings: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(name).font(.headline)
-                    Text(hint).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(hint).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     Spacer()
                     CapsBadges(rc: rc.wrappedValue)
                 }
                 HStack(spacing: 8) {
                     Picker("", selection: rc.provider) {
-                        Text(id == "strong" ? "选择服务商" : id == "backup" ? "不启用" : "同读论文").tag("")
+                        Text(id == "strong" ? "选择服务商" : id == "backup" ? "不启用" : id == "util" ? "同对话" : "同读论文").tag("")
                         ForEach(state.config.providers) { Text($0.name).tag($0.id) }
                     }.labelsHidden().frame(minWidth: 130, maxWidth: 190)
                     HStack(spacing: 2) {
@@ -689,7 +690,7 @@ struct ProfilesSection: View {
                             if p.runModal() == .OK, let u = p.url, let k = index { state.config.profiles[k].folder = u.path }
                         }
                     }
-                    Picker("用哪个模型", selection: $state.config.profileRole) { Text("读论文的模型").tag("strong"); Text("对话的模型").tag("chat"); Text("备用模型").tag("backup") }
+                    Picker("用哪个模型", selection: $state.config.profileRole) { Text("读论文的模型").tag("strong"); Text("对话的模型").tag("chat"); Text("杂活的模型").tag("util"); Text("备用模型").tag("backup") }
                     Picker("思考强度", selection: $state.config.profileEffort) {
                         Text("跟随模型的设置").tag("")
                         ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }

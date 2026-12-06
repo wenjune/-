@@ -343,7 +343,7 @@ extension Engine {
                 let system = self.prompts.text("_find_plan.md")
                     .replacingOccurrences(of: "{{today}}", with: f.string(from: Date())).replacingOccurrences(of: "{{focus}}", with: focus.isEmpty ? "未填写" : focus)
                 do {
-                    let c = try await self.call(run, role: "fast", messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: requirement)], onEvent: { _ in })
+                    let c = try await self.call(run, role: "util", messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: requirement)], onEvent: { _ in })
                     if let p = Finder.parsePlan(c.result.text) { plan = p } else { run.addLog("模型没有给出可用的检索计划，改用原话直接检索") }
                 } catch let e as LLMError where e.isAuth {
                     // Key 不对时不要悄悄退回到原话检索，那样结果很差又看不出原因
@@ -396,7 +396,7 @@ extension Engine {
                     let user = "研究者的要求：\(requirement)\n入选标准：\n" + plan.criteria.map { "- " + $0 }.joined(separator: "\n")
                         + "\n\n已经执行的检索（共 \(round - 1) 轮）：\n\(ran)\n\n目前找到 \(items.count) 篇，前 50 篇：\n\(found.isEmpty ? "（没有）" : found)"
                     let sys = self.prompts.text("_find_more.md").replacingOccurrences(of: "{{web}}", with: web == nil ? "不可用，不要用 web" : "可用")
-                    guard let c = try? await self.call(run, role: "fast", messages: [LLMMessage(role: "system", text: sys), LLMMessage(role: "user", text: user)], onEvent: { _ in }) else { break }
+                    guard let c = try? await self.call(run, role: "util", messages: [LLMMessage(role: "system", text: sys), LLMMessage(role: "user", text: user)], onEvent: { _ in }) else { break }
                     let more = Finder.parseMore(c.result.text)
                     let add = more.queries.filter { q in (web != nil || q.source != "web") && !plan.queries.contains { $0.source == q.source && $0.q == q.q } }
                         .map { q -> FindQuery in var q = q; q.round = round; return q }
@@ -442,7 +442,7 @@ extension Engine {
                 run.addLog("写检索报告…")
                 let list = good.enumerated().map { i, it in "[\(i + 1)] \(it.title)（\(it.venue)\(it.cited.map { "，被引 \($0)" } ?? "")）相关度 \(it.score ?? 0)/5：\(it.summary ?? "")〔\(it.reason ?? "")〕" }.joined(separator: "\n")
                 let user = "研究者的要求：\(requirement)\n入选标准：\n" + plan.criteria.map { "- " + $0 }.joined(separator: "\n") + "\n\n检索过程：\(plan.queries.count) 条检索式，\(plan.queries.filter { $0.round != nil }.count) 条是补搜；找到 \(items.count) 篇，其中下面这些相关度在 3 分以上：\n\(list)"
-                if let c = try? await self.call(run, role: "strong", messages: [LLMMessage(role: "system", text: self.prompts.text("_find_report.md")), LLMMessage(role: "user", text: user)], onEvent: { _ in }) {
+                if let c = try? await self.call(run, role: "util", messages: [LLMMessage(role: "system", text: self.prompts.text("_find_report.md")), LLMMessage(role: "user", text: user)], onEvent: { _ in }) {
                     plan.report = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
                     onPlan(plan)
                 }
