@@ -331,7 +331,6 @@ struct RootView: View {
                         Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([state.store.paperDir(pid)]) }
                     } label: { Label("更多", systemImage: "ellipsis.circle") }
                 }
-                Button { state.sheet = .compare } label: { Label("对比", systemImage: "square.split.2x1") }.help("多篇对比")
                 Button { showJobs.toggle() } label: {
                     Label("任务", systemImage: state.engine.activeCount > 0 ? "arrow.triangle.2.circlepath.circle.fill" : "list.bullet.circle")
                 }
@@ -342,7 +341,6 @@ struct RootView: View {
             Group {
                 switch kind {
                 case .importer: ImportSheet()
-                case .compare: CompareSheet()
                 case .search: SearchSheet()
                 case .storage: StorageSheet()
                 case .editMeta: EditMetaSheet()

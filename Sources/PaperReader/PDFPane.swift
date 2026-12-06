@@ -454,8 +454,8 @@ struct PDFPane: View {
             if hasTranslated(pid) {
                 Picker("", selection: $viewMode) { Text("原文").tag(0); Text("译文").tag(1) }
                     .pickerStyle(.segmented).labelsHidden().fixedSize()
-                    .help("在原文和译文之间切换。右键可以重新翻译")
-                    .contextMenu { Button("重新翻译全文") { if state.needModel() { viewMode = 0; state.engine.translatePDF(pid) } }.disabled(translating) }
+                    .help("在原文和译文之间切换。右键可以重新翻译、换成别的译文或删除译文")
+                    .contextMenu { TranslationMenu(ids: [pid]) }
             } else {
                 Button { if state.needModel() { state.engine.translatePDF(pid) } } label: { Label("翻译全文", systemImage: "translate") }
                     .disabled(translating).help("用读论文的模型逐页翻译，默认英译中；插图和公式保留，译文重新排版。扫描件会先自动识别文字")

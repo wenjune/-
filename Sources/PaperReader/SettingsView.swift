@@ -36,7 +36,7 @@ struct ModelSettings: View {
     @State private var advanced = false
 
     static let roles: [(String, String, String)] = [
-        ("strong", "读论文", "速读、精读、多篇对比，以及笔记整理（AI 整理笔记、整理批注、思维导图）。把最好的模型放在这里"),
+        ("strong", "读论文", "速读、精读，以及笔记整理（AI 整理笔记、整理批注、思维导图）。把最好的模型放在这里"),
         ("chat", "对话", "问答、逐点深挖、框选图表讲解、单条批注的总结。不填就用读论文的模型"),
         ("util", "杂活", "翻译、找论文和筛选、AI 分类、识别来源和等级、整理关联、找全文、追问建议等。选一个又快又便宜的；不填就用对话的模型"),
         ("backup", "备用", "上面的模型额度用尽或被限流时自动切过来，额度恢复后自动切回。不填则不启用"),
@@ -239,11 +239,11 @@ struct PromptSettings: View {
     @State private var sel = ProcessInfo.processInfo.environment["PAPER_PROMPT_SEL"] ?? "guide"
     /// 每一项正在编辑、还没保存的内容（切换到别的项不会丢）
     @State private var drafts: [String: String] = [:]
-    @State private var addDrafts: [String: String] = [:]
     /// 阅读边界正在编辑、还没保存的内容
     @State private var ruleYes: String?
     @State private var ruleNo: String?
-    @State private var showEdit = ProcessInfo.processInfo.environment["PAPER_PROMPT_EXPAND"] != nil
+    /// 看默认提示词（只读）还是当前提示词（可改）
+    @State private var showDefault = false
     @State private var version = 0
 
     var pl: PromptLibrary { state.engine.prompts }
@@ -277,7 +277,6 @@ struct PromptSettings: View {
                                 Text(it.name).lineLimit(1)
                                 Spacer()
                                 if dirty(it.id) { Circle().fill(Color.accentColor).frame(width: 6, height: 6).help("有没保存的修改") }
-                                if !pl.addition(it.id).isEmpty { Text("有补充").font(.caption2).foregroundStyle(.blue) }
                                 if pl.isEdited(it.id) { Text(pl.defaultChanged(it.id) ? "已修改 · 有新默认" : "已修改").font(.caption2).foregroundStyle(.orange) }
                             }.tag(it.id)
                         }
@@ -296,11 +295,7 @@ struct PromptSettings: View {
         Binding(get: { drafts[id] ?? pl.currentText(id) }, set: { v in drafts[id] = v == pl.currentText(id) ? nil : v })
     }
 
-    func addition(_ id: String) -> Binding<String> {
-        Binding(get: { addDrafts[id] ?? pl.addition(id) }, set: { v in addDrafts[id] = v == pl.addition(id) ? nil : v })
-    }
-
-    func dirty(_ id: String) -> Bool { drafts[id] != nil || addDrafts[id] != nil }
+    func dirty(_ id: String) -> Bool { drafts[id] != nil }
 
     var rulesDirty: Bool {
         guard let y = ruleYes, let n = ruleNo else { return false }
@@ -313,7 +308,7 @@ struct PromptSettings: View {
         let r = pl.rules()
         return VStack(alignment: .leading, spacing: 10) {
             Text("阅读边界").font(.headline)
-            Text("告诉 AI 带读时要怎么写、不要怎么写。对速读、思想与方法、启发、问答等所有带读内容生效。每行一条，可以改、删默认的，也可以加自己的；你写的内容更新 App 后会保留，以后新增的默认条目会补在后面。")
+            Text("告诉 AI 带读时要怎么写、不要怎么写。对速读、精读、问答等所有带读内容生效。每行一条，可以改、删默认的，也可以加自己的；你写的内容更新 App 后会保留，以后新增的默认条目会补在后面。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("要这样写").font(.callout.weight(.semibold))
             TextEditor(text: Binding(get: { ruleYes ?? r.yes.joined(separator: "\n") }, set: { ruleYes = $0; if ruleNo == nil { ruleNo = r.no.joined(separator: "\n") } }))
@@ -379,56 +374,38 @@ struct PromptSettings: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(Self.names[f] ?? f).font(.headline)
                 Text("系统流程提示词决定工作流程和输出格式，只读，会随 App 更新自动改进。").font(.caption).foregroundStyle(.secondary)
-                promptBox(pl.raw(f))
+                promptBox(pl.raw(f)).frame(maxHeight: .infinity)
             }
         } else if let it = items.first(where: { $0.id == sel }) {
-            // 内容放在可以滚动的区域里，操作按钮固定在底部：窗口再小也不会被挤出去
-            VStack(spacing: 0) {
-            ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
+            // 一个编辑框占满剩下的空间，只有它自己滚动；操作按钮固定在底部
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(it.name).font(.headline)
-                    Text(it.hint).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(pl.isEdited(it.id) ? "已修改" : "默认").font(.caption).foregroundStyle(pl.isEdited(it.id) ? .orange : .secondary)
                     Spacer()
+                    Picker("", selection: $showDefault) { Text("当前（可改）").tag(false); Text("默认（只读）").tag(true) }
+                        .pickerStyle(.segmented).labelsHidden().fixedSize()
+                        .help("默认提示词随 App 更新自动改进；你改过的项会一直用你改的版本")
                 }
-                // 补充：最常用、最简单
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("补充要求").font(.callout.weight(.semibold))
-                    Text("写下你额外的要求，会接在提示词后面一起发给模型，App 更新后照样生效。例如：「术语给出中英文对照」「多举传播学的例子」「方法部分重点讲可复现的细节」。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    TextEditor(text: addition(it.id)).font(.system(size: 13)).frame(height: 72)
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(addDrafts[it.id] == nil ? 0.15 : 0.6)))
+                Text(it.hint).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                if pl.defaultChanged(it.id) {
+                    Label("这一项有新的默认提示词。你改过这一项，所以仍在用你改的版本；可以切到「默认」对照，决定是否恢复默认。", systemImage: "sparkles")
+                        .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
-                if it.id != "all" {
-                    if pl.defaultChanged(it.id) {
-                        HStack(alignment: .top) {
-                            Label("这一项有新的默认提示词。你改过这一项，所以仍在用你改的版本；可以展开下面对照新的默认，决定是否恢复默认。", systemImage: "sparkles")
-                                .font(.caption).foregroundStyle(.orange)
-                        }
-                    }
-                    DisclosureGroup(isExpanded: $showEdit) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("默认提示词（只读，没改过时会随 App 更新自动用最新版）").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                            promptBox(pl.defaultText(it.id)).frame(height: 120)
-                            Text("当前提示词（直接修改）").font(.caption.weight(.semibold)).padding(.top, 4)
-                            TextEditor(text: current(it.id)).font(.system(size: 12, design: .monospaced))
-                                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(drafts[it.id] == nil ? 0.15 : 0.6)))
-                                .frame(height: 240)
-                        }
-                        if it.id.hasPrefix("m:") { Text("每个 ## 标题是一节，会单独撰写和复核").font(.caption2).foregroundStyle(.tertiary) }
-                    } label: {
-                        HStack {
-                            Text("修改提示词本身").font(.callout.weight(.semibold))
-                            Text(pl.isEdited(it.id) ? "已修改" : "未修改，使用默认").font(.caption).foregroundStyle(pl.isEdited(it.id) ? .orange : .secondary)
-                        }
-                    }
+                if showDefault {
+                    promptBox(pl.defaultText(it.id)).frame(maxHeight: .infinity)
+                } else {
+                    TextEditor(text: current(it.id)).font(.system(size: 13, design: .monospaced))
+                        .scrollContentBackground(.hidden).padding(4)
+                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor.opacity(drafts[it.id] == nil ? 0.2 : 0.6)))
+                        .frame(maxHeight: .infinity)
                 }
-            }.padding(.trailing, 6)
-            }
-                Divider().padding(.vertical, 6)
+                if it.id.hasPrefix("m:") { Text("每个 ## 标题是一节。想加自己的要求，直接写进提示词里即可；对所有步骤都生效的要求写在「阅读边界」。").font(.caption2).foregroundStyle(.tertiary) }
+                Divider()
                 HStack {
-                    if it.id != "all" { Button("恢复默认…") { confirmReset(it) }.disabled(!pl.isEdited(it.id) && drafts[it.id] == nil).help("只恢复这一项的提示词本身，补充要求保留") }
-                    if dirty(it.id) { Button("撤销未保存的修改") { drafts[it.id] = nil; addDrafts[it.id] = nil } }
+                    Button("恢复默认…") { confirmReset(it) }.disabled(!pl.isEdited(it.id) && drafts[it.id] == nil).help("只恢复这一项")
+                    if dirty(it.id) { Button("撤销未保存的修改") { drafts[it.id] = nil } }
                     Spacer()
                     Button("保存") { save(it.id) }.disabled(!dirty(it.id)).keyboardShortcut("s")
                 }
@@ -437,12 +414,11 @@ struct PromptSettings: View {
     }
 
     func promptBox(_ text: String) -> some View {
-        ScrollView { Text(text).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(6) }
+        ScrollView { Text(text).font(.system(size: 12, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(6) }
             .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
     }
 
     func save(_ id: String) {
-        if let a = addDrafts[id] { pl.saveAddition(id, a); addDrafts[id] = nil }
         if let t = drafts[id] { pl.saveEdit(id, t); drafts[id] = nil }
         version += 1
         state.reloadModules()
@@ -453,7 +429,7 @@ struct PromptSettings: View {
         let a = NSAlert()
         a.alertStyle = .warning
         a.messageText = "放弃对「\(it.name)」的修改，恢复默认提示词？"
-        a.informativeText = "只影响这一项的提示词本身；这一项的补充要求和其他项都不变。恢复后不能撤销。"
+        a.informativeText = "只影响这一项，其他项都不变。恢复后不能撤销。"
         a.addButton(withTitle: "恢复默认")
         a.addButton(withTitle: "取消")
         guard a.runModal() == .alertFirstButtonReturn else { return }

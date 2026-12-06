@@ -125,7 +125,6 @@ struct SidebarView: View {
     @ViewBuilder func menu(for r: PaperRow) -> some View {
         let ids = state.selection.contains(r.id) ? Array(state.selection) : [r.id]
         if ids.count > 1 { Button("在标签页中打开这 \(ids.count) 篇") { state.openMany(ids) } } else { Button("在新标签页中打开") { state.open(r.id) } }
-        if ids.count == 1, r.hasTranslated { Button("移除译文 PDF") { state.engine.removeTranslatedPDF(r.id); state.refreshRow(r.id) } }
         Button("重新推荐类别") { state.reorganize(ids) }
         Button("重新识别来源和等级") { state.engine.identifyVenues(ids, force: true) }
         Menu("重要程度") {
@@ -146,7 +145,7 @@ struct SidebarView: View {
         let many = ids.count > 1 ? "（\(ids.count) 篇）" : ""
         Button("带读\(many)") { runBatch(ids) }
         Button("获取全文\(many)") { state.engine.runBatch(ids.filter { !state.store.hasText($0) }, fetchOnly: true); state.syncBusy() }
-        if ids.count > 1 { Button("对比这 \(ids.count) 篇…") { state.selection = Set(ids); state.sheet = .compare } }
+        TranslationMenu(ids: ids)
         Divider()
         Button(r.meta.starred == true ? "取消星标" : "加星标") { ids.forEach(state.toggleStar) }
         Button("导出 Markdown\(many)") { state.export(ids) }
@@ -411,6 +410,59 @@ struct CollectionsList: View {
                 Button("删除文件夹（论文和子文件夹归到上一级）", role: .destructive) { state.deleteCollection(id) }
             }
         }
+    }
+}
+
+/// 右键菜单里的"译文"：翻译、换成别的译文、删除译文、清空翻译笔记，可以多选一起处理
+struct TranslationMenu: View {
+    @EnvironmentObject var state: AppState
+    var ids: [String]
+
+    var body: some View {
+        let fm = FileManager.default
+        let withTr = ids.filter { fm.fileExists(atPath: state.store.translatedPDFURL($0).path) }
+        let withNotes = ids.filter { !state.store.translations($0).isEmpty }
+        let canTranslate = ids.filter { state.store.hasPDF($0) && !withTr.contains($0) }
+        Menu("译文") {
+            if !canTranslate.isEmpty {
+                Button("翻译全文" + (canTranslate.count > 1 ? "（\(canTranslate.count) 篇）" : "")) {
+                    guard state.needModel() else { return }
+                    canTranslate.forEach { state.engine.translatePDF($0) }; state.syncBusy()
+                }
+            }
+            if ids.count == 1, !withTr.isEmpty { Button("重新翻译全文") { if state.needModel() { state.engine.translatePDF(ids[0]); state.syncBusy() } } }
+            if ids.count == 1, state.store.hasPDF(ids[0]) {
+                Button(withTr.isEmpty ? "选择译文 PDF…" : "换成另一份译文 PDF…") { pickTranslation(ids[0]) }
+            }
+            if !withTr.isEmpty || !withNotes.isEmpty { Divider() }
+            if !withTr.isEmpty {
+                Button("删除译文 PDF" + (withTr.count > 1 ? "（\(withTr.count) 篇）" : "") + "…", role: .destructive) { confirm(withTr, notes: false) }
+            }
+            if !withNotes.isEmpty {
+                Button("清空翻译笔记" + (withNotes.count > 1 ? "（\(withNotes.count) 篇）" : "") + "…", role: .destructive) { confirm(withNotes, notes: true) }
+            }
+        }
+        .disabled(canTranslate.isEmpty && withTr.isEmpty && withNotes.isEmpty && !(ids.count == 1 && state.store.hasPDF(ids[0])))
+    }
+
+    func pickTranslation(_ pid: String) {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.pdf]
+        p.message = "选择这篇论文的译文 PDF（例如外部翻译软件导出的）"
+        guard p.runModal() == .OK, let url = p.url else { return }
+        do { try state.engine.setTranslatedPDF(pid, from: url); state.refreshRow(pid); state.show("已设为译文") } catch { state.show("没有设置成功：\(error.localizedDescription)") }
+    }
+
+    func confirm(_ list: [String], notes: Bool) {
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = notes ? "清空\(list.count > 1 ? "这 \(list.count) 篇" : "这篇")论文的翻译笔记？" : "删除\(list.count > 1 ? "这 \(list.count) 篇" : "这篇")论文的译文 PDF？"
+        a.informativeText = notes ? "选中文字翻译时记下的译文会被删除。原文、批注和笔记不受影响。" : "译文上的批注会一起删除。原文、原文上的批注、分析和笔记都不受影响；之后可以重新翻译或拖入新的译文。"
+        a.addButton(withTitle: notes ? "清空" : "删除")
+        a.addButton(withTitle: "取消")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        for id in list { if notes { state.engine.clearTranslationNotes(id) } else { state.engine.removeTranslatedPDF(id) }; state.refreshRow(id) }
+        if state.currentID.map(list.contains) == true { state.reloadDetail() }
     }
 }
 

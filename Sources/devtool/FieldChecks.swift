@@ -39,15 +39,17 @@ extension Checks {
             cc.edits["m:deep"]?.base = "旧指纹"
             try? JSONEncoder().encode(cc).write(to: cs.userPromptsDir.appendingPathComponent("custom.json"))
             check("App 更新了默认提示词时能看出来", ce2.prompts.defaultChanged("m:deep") && !ce2.prompts.defaultChanged("_chat.md"))
-            ce2.prompts.saveAddition("all", "术语给出中英文对照")
-            ce2.prompts.saveAddition("m:deep", "重点讲可复现的细节")
-            ce2.prompts.saveAddition("_dig.md", "多举例子")
+            // 以前的"补充要求"：合并进提示词本身（单项的接在末尾，所有步骤的并进阅读边界），一条不丢
+            var oc = ce2.prompts.custom()
+            oc.adds = ["all": "术语给出中英文对照", "m:brief": "重点讲可复现的细节", "_dig.md": "多举例子"]
+            try? JSONEncoder().encode(oc).write(to: cs.userPromptsDir.appendingPathComponent("custom.json"))
+            ce2.prompts.mergeAdds()
             let e3 = Engine(store: Store(root: dir.appendingPathComponent("custom")), secrets: MemorySecrets())
-            let tm = e3.taskPrompt(e3.modules().first { $0.id == "deep" }!, title: "T", purpose: "triage"), tb2 = e3.taskPrompt(e3.modules().first { $0.id == "brief" }!, title: "T", purpose: "triage")
-            check("补充：接在提示词后面，所有步骤的补充对每一步生效，单项的只对这一项", tm.contains("<研究者的补充要求") && tm.contains("术语给出中英文对照") && tm.contains("重点讲可复现的细节") && tb2.contains("术语给出中英文对照") && !tb2.contains("重点讲可复现的细节") && e3.promptText("_dig.md").hasSuffix("</研究者的补充要求>"))
-            e3.prompts.resetEdit("m:deep")
-            check("修改和补充是两种操作：恢复默认只丢掉修改，补充保留", !e3.prompts.isEdited("m:deep") && e3.prompts.addition("m:deep") == "重点讲可复现的细节" && e3.modules().first { $0.id == "deep" }!.body == e3.prompts.defaultText("m:deep"))
-            check("没改过的项直接用最新的默认，不会提示", !e3.prompts.defaultChanged("_dig.md") && e3.prompts.currentText("_dig.md") == e3.prompts.text("_dig.md"))
+            let tb2 = e3.taskPrompt(e3.modules().first { $0.id == "brief" }!, title: "T")
+            check("旧的补充要求合并进提示词：单项的接在这一项末尾，所有步骤的并进阅读边界；不再单独存", e3.prompts.custom().adds.isEmpty && e3.prompts.currentText("m:brief").hasSuffix("研究者的要求：\n重点讲可复现的细节")
+                  && e3.prompts.currentText("_dig.md").hasSuffix("多举例子") && e3.prompts.rules().yes.contains("术语给出中英文对照") && tb2.contains("重点讲可复现的细节") && tb2.contains("- 术语给出中英文对照") && !tb2.contains("补充要求"))
+            e3.prompts.resetEdit("_dig.md")
+            check("恢复默认后直接用最新的默认，不会提示", !e3.prompts.defaultChanged("_dig.md") && e3.prompts.currentText("_dig.md") == e3.prompts.text("_dig.md"))
             // 阅读边界：要这样写 / 不要这样写
             let rs = Store(root: dir.appendingPathComponent("rules"))
             let re = Engine(store: rs, secrets: MemorySecrets())
@@ -488,6 +490,17 @@ extension Checks {
             weng.addNote("p_wf", nl)
             check("译文上的批注单独记（layer），和原文的批注分开", wstore.annotations("p_wf").filter { $0.layer == "tr" }.count == 1 && wstore.annotations("p_wf").filter { $0.layer == nil }.count >= 1)
             weng.deleteNote("p_wf", nl.id)
+            // 删除译文：译文上的批注跟着删，原文的批注不动；清空翻译笔记
+            if let img = Bundle.main.url(forResource: "x", withExtension: "pdf") ?? Optional(wstore.pdfURL("p_wf")) { try? weng.setTranslatedPDF("p_wf", from: img) }
+            var trn = PDFNote(kind: "highlight", page: 1, rects: [[1, 1, 10, 10]], text: "译文批注")
+            trn.layer = "tr"
+            weng.addNote("p_wf", trn)
+            let origN = wstore.annotations("p_wf").filter { $0.layer == nil }.count
+            weng.removeTranslatedPDF("p_wf")
+            check("删除译文：译文 PDF 和译文上的批注都删掉，原文的批注不动", !fm.fileExists(atPath: wstore.translatedPDFURL("p_wf").path) && !wstore.annotations("p_wf").contains { $0.layer == "tr" } && wstore.annotations("p_wf").filter { $0.layer == nil }.count == origN)
+            wstore.writeString("p_wf", "translations.json", "[{\"id\":\"1\",\"text\":\"a\",\"translation\":\"b\",\"page\":1,\"time\":1}]")
+            weng.clearTranslationNotes("p_wf")
+            check("清空翻译笔记", wstore.translations("p_wf").isEmpty)
             let tp = Finder.directPlan("建筑立面纹理重建", force: true)
             var cp = Finder.directPlan("互动仪式链视域下青少年饭圈身份认同建构研究") ?? FindPlan()
             Finder.applySources(&cp, off: ["wanfang"], requirement: "互动仪式链视域下青少年饭圈身份认同建构研究", hasWeb: true)

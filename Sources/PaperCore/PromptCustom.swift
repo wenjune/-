@@ -65,7 +65,7 @@ public struct PromptCustom: Codable, Equatable, Sendable {
     /// 可以修改的辅助提示词
     public static let toolFiles: [(file: String, name: String, hint: String)] = [
         ("_chat.md", "追问", "下方问答框里的回答"), ("_dig.md", "逐点深挖", "分析里每条后面 ⊕ 的展开"), ("_figure.md", "图表讲解", "在原文上框选图、表、公式后的讲解"),
-        ("_annot.md", "批注总结", "单条批注的 AI 总结"), ("_annot_all.md", "整理全部批注", "把所有批注整理进笔记"), ("_compare.md", "多篇对比", "选几篇论文做横向对比")]
+        ("_annot.md", "批注总结", "单条批注的 AI 总结"), ("_annot_all.md", "整理全部批注", "把所有批注整理进笔记")]
 
     /// 补充要求接在提示词后面的写法
     public static func block(_ items: [String]) -> String {
@@ -93,8 +93,7 @@ extension PromptLibrary {
 
     /// 可以修改的项，按分组排好
     public func editableItems() -> [PromptItem] {
-        [PromptItem(id: "all", name: "所有带读步骤", group: "带读步骤", hint: "对每一步都生效的补充要求，例如「术语给出中英文对照」")]
-            + modules().map { PromptItem(id: "m:" + $0.id, name: $0.title, group: "带读步骤", hint: $0.desc) }
+        modules().map { PromptItem(id: "m:" + $0.id, name: $0.title, group: "带读步骤", hint: $0.desc) }
             + PromptCustom.toolFiles.map { PromptItem(id: $0.file, name: $0.name, group: "问答与工具", hint: $0.hint) }
     }
 
@@ -193,19 +192,32 @@ extension PromptLibrary {
         saveCustomFile(c)
     }
 
-    public func addition(_ id: String) -> String { custom().adds[id] ?? "" }
-
-    public func saveAddition(_ id: String, _ text: String) {
-        var c = custom()
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        c.adds[id] = t.isEmpty ? nil : t
-        saveCustomFile(c)
-    }
-
     /// 只恢复这一项
     public func resetEdit(_ id: String) {
         var c = custom()
         c.edits[id] = nil
+        saveCustomFile(c)
+    }
+
+    /// 以前的"补充要求"（接在提示词后面的额外要求）不再单独存在：对所有步骤生效的那条并进阅读边界的"要这样写"，
+    /// 每一项的补充接到这一项的当前提示词末尾。研究者写的内容一条不丢
+    public func mergeAdds() {
+        var c = custom()
+        guard !c.adds.isEmpty else { return }
+        if let all = c.adds["all"]?.trimmingCharacters(in: .whitespacesAndNewlines), !all.isEmpty {
+            let r = rules(), d = defaultRules()
+            let extra = PromptLibrary.lines(all).filter { !r.yes.contains($0) }
+            if !extra.isEmpty { c.rules = PromptRules(yes: r.yes + extra, no: r.no, baseYes: d.yes, baseNo: d.no) }
+        }
+        for (id, add) in c.adds where id != "all" && !id.hasPrefix("p:") {
+            let t = add.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty else { continue }
+            let d = defaultText(id)
+            guard !d.isEmpty else { continue }
+            let cur = c.edits[id]?.text ?? d
+            c.edits[id] = PromptEdit(text: cur + "\n\n研究者的要求：\n" + t, base: c.edits[id]?.base ?? PromptCustom.fingerprint(d), updated: Date().timeIntervalSince1970)
+        }
+        c.adds = [:]
         saveCustomFile(c)
     }
 

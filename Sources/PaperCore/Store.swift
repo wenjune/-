@@ -58,14 +58,13 @@ public final class Store: @unchecked Sendable {
         } else {
             self.root = Store.defaultRoot
         }
-        for d in [self.root, papersDir, userPromptsDir, compareDir, exportsDir] {
+        for d in [self.root, papersDir, userPromptsDir, exportsDir] {
             try? fm.createDirectory(at: d, withIntermediateDirectories: true)
         }
     }
 
     public var papersDir: URL { root.appendingPathComponent("papers") }
     public var userPromptsDir: URL { root.appendingPathComponent("prompts") }
-    public var compareDir: URL { root.appendingPathComponent("compare") }
     public var exportsDir: URL { root.appendingPathComponent("exports") }
     var libraryURL: URL { root.appendingPathComponent("library.json") }
     var configURL: URL { root.appendingPathComponent("config.json") }
@@ -525,25 +524,6 @@ public final class Store: @unchecked Sendable {
 
     // MARK: 对比记录
 
-    public struct CompareRecord: Codable, Identifiable, Hashable {
-        public var id: String
-        public var pids: [String]
-        public var titles: [String]
-        public var question: String
-        public var model: String
-        public var time: Double
-        public var text: String
-    }
-
-    public func compares() -> [CompareRecord] {
-        let files = ((try? fm.contentsOfDirectory(at: compareDir, includingPropertiesForKeys: nil)) ?? [])
-            .filter { $0.pathExtension == "json" }
-        return files.compactMap { readJSON(CompareRecord.self, from: $0) }.sorted { $0.time > $1.time }
-    }
-
-    public func saveCompare(_ r: CompareRecord) {
-        writeJSON(r, to: compareDir.appendingPathComponent("\(r.id).json"))
-    }
 }
 
 // MARK: - 提示词

@@ -197,8 +197,18 @@ extension Engine {
         autoTextLayer(pid)   // 外部翻译的 PDF 常常是图片：自动加文字层
     }
 
+    /// 删除译文 PDF。译文上的批注跟着删掉（没有译文它们就对不上位置了），原文和原文上的批注不动
     public func removeTranslatedPDF(_ pid: String) {
         try? FileManager.default.removeItem(at: store.translatedPDFURL(pid))
+        try? FileManager.default.removeItem(at: store.paperDir(pid).appendingPathComponent(".translating.pdf"))
+        let notes = store.annotations(pid)
+        if notes.contains(where: { $0.layer == "tr" }) { store.saveAnnotations(pid, notes.filter { $0.layer != "tr" }) }
+        onPaperChanged?(pid)
+    }
+
+    /// 清空选中文字翻译留下的翻译笔记
+    public func clearTranslationNotes(_ pid: String) {
+        try? FileManager.default.removeItem(at: store.paperDir(pid).appendingPathComponent("translations.json"))
         onPaperChanged?(pid)
     }
 }

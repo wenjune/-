@@ -86,7 +86,7 @@ extension Engine {
         var done = st.files[Engine.sharedKey] ?? [:]
         var local: [String: SyncFile] = [:]
         if let f = Engine.scan(store.root)["library.json"] { local["library.json"] = f }
-        for (sub, dir) in [("prompts", store.userPromptsDir), ("compare", store.compareDir)] {
+        for (sub, dir) in [("prompts", store.userPromptsDir)] {
             for (rel, f) in Engine.scan(dir) { local[sub + "/" + rel] = f }
         }
         for (rel, f) in local.sorted(by: { $0.key < $1.key }) where done[rel] != f {

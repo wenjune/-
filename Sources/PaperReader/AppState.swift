@@ -64,7 +64,7 @@ struct PaperDetail {
 }
 
 enum SheetKind: String, Identifiable {
-    case importer, compare, search, storage, editMeta, discover, tags
+    case importer, search, storage, editMeta, discover, tags
     var id: String { rawValue }
 }
 
@@ -127,6 +127,7 @@ final class AppState: ObservableObject {
         // 旧版本整份覆盖的提示词移到 prompts/旧版改动/（不再生效），改为补充要求
         PromptLibrary(store: store).retireOverrides()
         PromptLibrary(store: store).migrateAdditions()
+        PromptLibrary(store: store).mergeAdds()
         // 带读步骤调整后，旧步骤留下的分析清掉一次（每个资料库只做一次）
         let cleaned = store.root.appendingPathComponent(".cleaned-retired-v2")
         if !FileManager.default.fileExists(atPath: cleaned.path) { store.cleanRetiredAnalyses(); try? Data().write(to: cleaned) }
@@ -321,7 +322,7 @@ final class AppState: ObservableObject {
             if run.status != .done, chatDraft.isEmpty { chatDraft = pendingQuestion.components(separatedBy: "\n\n").last ?? "" }
             pendingQuestion = ""
         }
-        if ["pipeline", "batch", "compare"].contains(run.kind), run.status != .cancelled {
+        if ["pipeline", "batch"].contains(run.kind), run.status != .cancelled {
             notify(run.status == .done ? "\(run.title)完成" : "\(run.title)没有全部完成",
                    run.paperID.flatMap { store.meta($0)?.title } ?? run.error)
         }

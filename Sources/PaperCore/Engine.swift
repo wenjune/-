@@ -165,7 +165,7 @@ public final class Engine: ObservableObject {
     public func promptText(_ name: String) -> String {
         guard PromptCustom.toolFiles.contains(where: { $0.file == name }) else { return prompts.text(name) }
         let c = prompts.custom()
-        return (c.edits[name]?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? prompts.text(name)) + prompts.rulesBlock() + PromptCustom.block([c.adds[name] ?? ""])
+        return (c.edits[name]?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? prompts.text(name)) + prompts.rulesBlock()
     }
     /// 正在生成身份设定的论文（见 Persona.swift）
     var personaTasks: [String: Task<Void, Never>] = [:]
@@ -480,12 +480,7 @@ public final class Engine: ObservableObject {
     public func taskPrompt(_ m: ModuleDef, body: String? = nil, title: String, purpose: String? = nil) -> String {
         let b = (body ?? m.body).replacingOccurrences(of: "{{focus}}", with: config.focus)
             .replacingOccurrences(of: "{{purpose}}", with: Purpose.get(purpose ?? config.purpose).ask).replacingOccurrences(of: "{{title}}", with: title)
-        let pp = Purpose.get(purpose ?? config.purpose)
-        let c = prompts.custom()
-        let style = pp.isCustom ? pp.style : (c.edits["p:" + pp.id]?.text ?? pp.style)
-        _ = style
         return "<任务：\(m.title)>\n\(b)\n</任务>" + prompts.rulesBlock()
-            + PromptCustom.block([c.adds["all"] ?? "", c.adds["m:" + m.id] ?? "", pp.isCustom ? "" : (c.adds["p:" + pp.id] ?? "")])
     }
 
     // MARK: 模型调用
@@ -1047,36 +1042,6 @@ public final class Engine: ObservableObject {
     }
 
     // MARK: 多篇对比
-
-    @discardableResult
-    public func compare(_ pids: [String], question: String) -> LiveRun {
-        start(kind: "compare", pid: nil, title: "多篇对比（\(pids.count) 篇）", key: nil) { [unowned self] run in
-            for pid in pids where self.store.moduleResult(pid, "brief") == nil {
-                run.addLog("先为《\((self.store.meta(pid)?.title ?? pid).prefix(40))》生成速读…")
-                let sub = self.runPipeline(pid, only: ["brief"])
-                run.children.append(sub)
-                await sub.task?.value
-                guard sub.status == .done else { throw FetchError.failed("生成速读失败：\(sub.error)") }
-            }
-            var blocks: [String] = []
-            for (i, pid) in pids.enumerated() {
-                var b = ["## [论文\(i + 1)] \(self.store.meta(pid)?.title ?? pid)", String(self.store.moduleResult(pid, "brief")?.text.prefix(12000) ?? "")]
-                if let r = self.store.moduleResult(pid, "deep") { b.append("### 思想与方法（节选）\n\(r.text.prefix(4000))") }
-                blocks.append(b.joined(separator: "\n\n"))
-            }
-            let body = self.promptText("_compare.md").replacingOccurrences(of: "{{focus}}", with: self.config.focus)
-                .replacingOccurrences(of: "{{question}}", with: question.trimmingCharacters(in: .whitespaces).isEmpty ? "" : "研究者的额外问题：\(question)")
-            let msgs = [LLMMessage(role: "system", text: "<身份>\n\(Engine.fallbackPersona)\n</身份>\n\n" + self.prompts.text("_system.md")),
-                        LLMMessage(role: "user", text: blocks.joined(separator: "\n\n") + "\n\n<任务>\n\(body)\n</任务>")]
-            let c = try await self.call(run, role: "strong", messages: msgs)
-            try Task.checkCancellation()
-            let df = DateFormatter()
-            df.dateFormat = "yyyyMMdd-HHmmss"
-            self.store.saveCompare(Store.CompareRecord(id: df.string(from: Date()), pids: pids, titles: pids.map { self.store.meta($0)?.title ?? $0 },
-                                                       question: question, model: c.role.model, time: Date().timeIntervalSince1970,
-                                                       text: c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)))
-        }
-    }
 
     // MARK: 引文核验用的页面文本
 

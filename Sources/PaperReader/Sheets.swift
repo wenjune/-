@@ -91,66 +91,6 @@ struct ImportSheet: View {
 
 // MARK: - 对比
 
-struct CompareSheet: View {
-    @EnvironmentObject var state: AppState
-    @State private var question = ""
-    @State private var run: LiveRun?
-    @State private var shown: Store.CompareRecord?
-    @State private var history: [Store.CompareRecord] = []
-
-    var body: some View {
-        let ids = state.visibleRows.map(\.id).filter(state.selection.contains)
-        SheetFrame(title: "多篇对比", width: 860, height: 640) {
-            if let run, run.isActive || shown == nil {
-                LiveCompare(run: run) { rec in shown = rec; history = state.store.compares() }
-            } else if let shown {
-                HStack {
-                    Text(shown.titles.map { String($0.prefix(28)) }.joined(separator: " / ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    Spacer()
-                    Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(shown.text, forType: .string) }
-                    Button("返回") { self.shown = nil; run = nil }
-                }
-                MarkdownView(source: .doc(shown.text, streaming: false), pages: nil, identity: shown.id).padding(.horizontal, -18)
-            } else {
-                Text("基于每篇的速读做横向对比，没有速读的会自动先生成。在左侧列表里按住 ⌘ 多选 2 篇以上。").font(.callout).foregroundStyle(.secondary)
-                ForEach(Array(ids.enumerated()), id: \.1) { i, id in Text("\(i + 1). \(state.store.meta(id)?.title ?? id)").font(.callout).lineLimit(1) }
-                TextField("可选：你最关心的问题，例如「哪种表示更适合城市级场景生成？」", text: $question).textFieldStyle(.roundedBorder)
-                HStack {
-                    Spacer()
-                    Button("开始对比") { if state.needModel() { run = state.engine.compare(ids, question: question) } }.disabled(ids.count < 2).keyboardShortcut(.defaultAction)
-                }
-                if !history.isEmpty {
-                    Divider()
-                    Text("历史对比").font(.headline)
-                    List(history) { h in
-                        Button { shown = h } label: { Text("\(h.id) · \(h.titles.count) 篇 · \(h.titles.map { String($0.prefix(24)) }.joined(separator: " / "))").lineLimit(1) }.buttonStyle(.plain)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-        }.onAppear { history = state.store.compares() }
-    }
-}
-
-struct LiveCompare: View {
-    @EnvironmentObject var state: AppState
-    @ObservedObject var run: LiveRun
-    var onDone: (Store.CompareRecord?) -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                ProgressView().controlSize(.small)
-                Text(run.log.last ?? "准备中…").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("停止") { run.cancel() }
-            }
-            MarkdownView(source: .doc(run.text, streaming: true), pages: nil, identity: "compare-live").padding(.horizontal, -18)
-        }
-        .onChange(of: run.status) { _, s in if s != .running, s != .queued { onDone(s == .done ? state.store.compares().first : nil) } }
-    }
-}
-
 // MARK: - 全库搜索
 
 struct SearchSheet: View {
@@ -295,7 +235,7 @@ struct EditMetaSheet: View {
 
 struct JobsPopover: View {
     @EnvironmentObject var state: AppState
-    static let kind = ["batch": "批量", "pipeline": "一键带读", "module": "模块", "fetch": "获取全文", "compare": "对比", "chat": "问答", "dig": "逐点深挖", "find": "找论文", "persona": "阅读身份", "screen": "筛选", "openreview": "OpenReview", "restore": "取回 PDF"]
+    static let kind = ["batch": "批量", "pipeline": "一键带读", "module": "模块", "fetch": "获取全文", "chat": "问答", "dig": "逐点深挖", "find": "找论文", "persona": "阅读身份", "screen": "筛选", "openreview": "OpenReview", "restore": "取回 PDF"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {

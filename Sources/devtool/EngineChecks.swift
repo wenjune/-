@@ -257,16 +257,13 @@ extension Checks {
         check("额度接口用订阅 Key 鉴权", MockLLM.seen.first { $0.path.hasSuffix("/token_plan/remains") }?.headers["Authorization"] == "Bearer sk-cp-test")
         check("额度用尽时不盲目重试（最多 2 次请求后就去查额度）", Date().timeIntervalSince(t0) < 20 && MockLLM.seen.prefix(3).map(\.path).last?.hasSuffix("/token_plan/remains") == true, "\(MockLLM.seen.map(\.path))")
 
-        // 对比、导出、搜索
+        // 导出、搜索
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "mock-strong")
         eng.config = cfg
         var m2 = PaperMeta(id: "p_second", title: "Second Paper")
         m2.tags = ["测试"]
         store.upsert([m2])
         _ = try? await eng.ingest(m2.id, data: pdf, source: "测试")
-        let cmp = eng.compare([m.id, m2.id], question: "谁更好？")
-        await cmp.wait()
-        check("多篇对比：自动补速读并保存结果", cmp.status == .done && store.compares().count == 1 && store.moduleResult(m2.id, "brief") != nil, cmp.error)
         let md = eng.exportMarkdown(m.id)
         check("导出 Markdown 含各模块和问答", md.contains("# 精读") && md.contains("# 问答记录") && md.hasPrefix("# Attention Is All You Need"))
         store.writeString(m.id, "notes.md", "这里记一下：位置编码很关键")
@@ -274,7 +271,7 @@ extension Checks {
         check("全库搜索命中笔记", hits.contains { $0.place == "notes" && $0.paperID == m.id })
         check("全库搜索命中分析内容和标签", !LibrarySearch.search("模拟输出", store: store, modules: eng.modules()).isEmpty && LibrarySearch.search("测试", store: store, modules: eng.modules()).contains { $0.place == "title" })
         let est = eng.estimate([m2.id], modeID: "deep")
-        check("批量前估算调用次数和 token", est.calls == 1 && est.inputTokens > 10_000, "\(est)")
+        check("批量前估算调用次数和 token", est.calls == 2 && est.inputTokens > 20_000, "\(est)")
 
         // 取消
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "fail500")
