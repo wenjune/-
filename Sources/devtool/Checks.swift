@@ -85,6 +85,11 @@ enum Checks {
         check("编造的引句 → 未找到", e.status == .missing, "\(e)")
         check("只有页码", pages.check(Citation(page: 3, label: "表1", quote: "")).status == .pageOnly)
         check("页码越界", pages.check(Citation(page: 30, label: "", quote: "")).status == .badPage)
+        let numbers = PaperPages(pages: ["The measured difference was −2.5% under the same conditions."])
+        let right = Citation(page: 1, label: "", quote: "The measured difference was -2.5% under the same conditions.")
+        let wrong = Citation(page: 1, label: "", quote: "The measured difference was +2.5% under the same conditions.")
+        check("引文保留符号、单位和小数点", numbers.check(right).status == .exact && numbers.check(wrong).status != .exact &&
+              numbers.check(Citation(page: 1, label: "", quote: "The measured difference was -25 under the same conditions.")).status != .exact)
         let st = pages.stats([Citation(page: 2, label: "", quote: "we adaptively control the number of Gaussians"), Citation(page: 2, label: "", quote: "completely invented sentence that is not there")])
         check("统计", st.total == 2 && st.exact == 1 && st.missing == 1)
     }

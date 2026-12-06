@@ -118,7 +118,7 @@ extension Checks {
         let eng = Engine(store: Store(), secrets: FileSecrets())
         print("—— 给模型的材料 ——\n\(eng.guideMaterial())\n——")
         var out = ""
-        let r = eng.updateGuide { out = $0 }
+        let r = eng.updateGuide { out = $0.preferences.text }
         await r.wait()
         print(r.status == .done ? "—— 带读指引 ——\n\(out)" : "失败：\(r.error)")
     }

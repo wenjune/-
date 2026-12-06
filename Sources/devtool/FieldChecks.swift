@@ -15,7 +15,7 @@ extension Checks {
         let pl = PromptLibrary(store: store)
         let mods = pl.modules()
         check("一套提示词，带读只有速读和精读两步，不分学科", mods.map(\.id) == ["brief", "deep"] && mods.map(\.title) == ["速读", "精读"], "\(mods.map(\.title))")
-        check("总原则不再写死身份，只留通用规则", pl.text("_system.md").contains("准确性底线") && pl.text("_system.md").contains("〈身份〉") && !pl.text("_system.md").contains("你是一位资深") && !pl.text("_persona.md").isEmpty)
+        check("总原则不再写死身份，只留通用规则", pl.text("_system.md").contains("先定位证据") && !pl.text("_system.md").contains("〈身份〉") && !pl.text("_system.md").contains("你是一位资深") && !pl.text("_persona.md").isEmpty)
         do {
             let cs = Store(root: dir.appendingPathComponent("custom"))
             let ce = Engine(store: cs, secrets: MemorySecrets())
@@ -47,15 +47,14 @@ extension Checks {
             let e3 = Engine(store: Store(root: dir.appendingPathComponent("custom")), secrets: MemorySecrets())
             let tb2 = e3.taskPrompt(e3.modules().first { $0.id == "brief" }!, title: "T")
             check("旧的补充要求合并进提示词：单项的接在这一项末尾，所有步骤的并进阅读边界；不再单独存", e3.prompts.custom().adds.isEmpty && e3.prompts.currentText("m:brief").hasSuffix("研究者的要求：\n重点讲可复现的细节")
-                  && e3.prompts.currentText("_dig.md").hasSuffix("多举例子") && e3.prompts.rules().yes.contains("术语给出中英文对照") && tb2.contains("重点讲可复现的细节") && tb2.contains("- 术语给出中英文对照") && !tb2.contains("补充要求"))
+                  && e3.prompts.currentText("_dig.md").hasSuffix("多举例子") && e3.prompts.rules().yes.contains("术语给出中英文对照") && tb2.contains("重点讲可复现的细节") && e3.readingContext("p_test").contains("- 术语给出中英文对照") && !tb2.contains("补充要求"))
             e3.prompts.resetEdit("_dig.md")
             check("恢复默认后直接用最新的默认，不会提示", !e3.prompts.defaultChanged("_dig.md") && e3.prompts.currentText("_dig.md") == e3.prompts.text("_dig.md"))
             // 阅读边界：要这样写 / 不要这样写
             let rs = Store(root: dir.appendingPathComponent("rules"))
             let re = Engine(store: rs, secrets: MemorySecrets())
             let rp = re.prompts, rd = rp.defaultRules()
-            let rbrief = re.modules().first { $0.id == "brief" }!
-            check("阅读边界：自带默认条目，带读每一步和问答都带上", rd.yes.count >= 3 && rd.no.count >= 3 && !rp.rulesEdited && re.taskPrompt(rbrief, title: "T").contains("<边界>\n要这样写：\n- " + rd.yes[0]) && re.taskPrompt(rbrief, title: "T").contains("不要这样写：\n- " + rd.no[0]) && re.promptText("_chat.md").contains("<边界>") && !rp.systemFiles().contains("_rules.md"))
+            check("阅读边界：自带默认条目，带读每一步和问答都带上", rd.yes.count >= 3 && rd.no.count >= 3 && !rp.rulesEdited && re.readingContext("p_test").contains("<边界>\n要这样写：\n- " + rd.yes[0]) && re.readingContext("p_test").contains("不要这样写：\n- " + rd.no[0]) && !re.promptText("_chat.md").contains("<边界>") && !rp.systemFiles().contains("_rules.md"))
             rp.saveRules(yes: Array(rd.yes.dropFirst()) + ["多举传播学的例子"], no: rd.no + ["不要用英文缩写"])
             let r2 = Engine(store: Store(root: dir.appendingPathComponent("rules")), secrets: MemorySecrets()).prompts
             check("阅读边界：自己加的、删掉的都保存下来，换一个 Engine（相当于更新后）照样生效", r2.rulesEdited && r2.rules().yes.last == "多举传播学的例子" && !r2.rules().yes.contains(rd.yes[0]) && r2.rules().no.last == "不要用英文缩写")
@@ -102,32 +101,32 @@ extension Checks {
             await eng.runModule(m.id, "deep").wait()
             let pc = personaCalls(), pu = MockLLM.userText(pc.first)
             check("第一次生成之前先定身份：只看题目、来源、开头、章节标题和结尾", pc.count == 1 && MockLLM.seen.first.map { sysOf($0).contains("身份设定") } == true && pu.contains("标题：Attention Is All You Need") && pu.contains("来源：NeurIPS 2017")
-                  && pu.contains("正文语言：英文") && pu.contains("<开头>") && pu.contains("<章节标题>") && pu.contains("<结尾>") && pu.count < 9000 && !pu.contains("<论文全文>"), "\(pc.count) \(pu.count)")
-            check("身份设定存在论文文件夹里", eng.persona(m.id).hasPrefix("**身份**：你是序列建模方向的审稿人") && fm.fileExists(atPath: store.paperDir(m.id).appendingPathComponent("persona.md").path), eng.persona(m.id))
+                  && pu.contains("<开头>") && pu.contains("<章节标题>") && pu.contains("<结尾>") && pu.count < 9000 && !pu.contains("<论文全文>"), "\(pc.count) \(pu.count)")
+            check("身份设定存在论文文件夹里", eng.persona(m.id).hasPrefix("**身份**：序列建模方向的研究者") && fm.fileExists(atPath: store.paperDir(m.id).appendingPathComponent("persona.md").path), eng.persona(m.id))
             let req = MockLLM.seen.first { MockLLM.userText($0).contains("<任务：精读>") }
             let sys = sysOf(req)
-            check("之后的调用以这份身份开头，再接通用规则和读者", sys.hasPrefix("<身份>\n**身份**：你是序列建模方向的审稿人") && sys.contains("- 消融是否覆盖每个核心设计") && sys.contains("准确性底线") && sys.contains("<读者>") && !sys.contains("学科："), String(sys.prefix(120)))
-            store.updateMeta(m.id) { $0.purpose = "use" }
+            let reading = MockLLM.userText(req)
+            check("系统只定义流程，阅读视角和查证标准作为本次资料", !sys.contains("序列建模") && sys.contains("先定位证据") && reading.contains("<阅读资料>") && reading.contains("消融是否覆盖每个核心设计"))
+            store.updateMeta(m.id) { $0.purpose = "cite" }
             cfg.focus = "平台治理与数字劳动"
             eng.config = cfg
             MockLLM.reset()
             await eng.runModule(m.id, "brief").wait()
-            let bsys = sysOf(MockLLM.seen.first)
-            check("已经有身份时不再重新生成", personaCalls().isEmpty && bsys.hasPrefix("<身份>\n**身份**：你是序列建模方向的审稿人"))
-            check("读者信息里带上研究方向", bsys.contains("研究方向：平台治理与数字劳动"))
             let briefReq = MockLLM.userText(MockLLM.seen.first { MockLLM.userText($0).contains("<任务：速读>") })
-            check("速读正文一次写完（先通读记笔记，不做复核），篇幅写在任务里", MockLLM.seen.filter { MockLLM.userText($0).contains("<任务：速读>") }.count == 1 && briefReq.contains("## 问题：以前卡在哪") && briefReq.contains("## 对你有什么用") && briefReq.contains("篇幅：凝练") && !briefReq.contains("<写法"))
+            check("已有阅读计划直接复用", personaCalls().isEmpty && briefReq.contains("序列建模方向的研究者"))
+            check("带入研究方向及当次阅读目的", briefReq.contains("平台治理与数字劳动") && briefReq.contains("主张原句"))
+            check("速读一次写完并留下阅读入口", MockLLM.seen.filter { MockLLM.userText($0).contains("<任务：速读>") }.count == 1 && briefReq.contains("## 问题和切入点") && briefReq.contains("## 对你有什么用"))
             eng.savePersona(m.id, "**身份**：你是一位只关心可复现性的工程师。")
             MockLLM.reset()
             await eng.chat(m.id, message: "怎么复现？").wait()
-            check("研究者改过的身份会被采用，问答也用它", sysOf(MockLLM.seen.last).hasPrefix("<身份>\n**身份**：你是一位只关心可复现性的工程师。") && personaCalls().isEmpty)
+            check("研究者改过的身份会被采用，问答也用它", ((MockLLM.seen.last?.body["messages"] as? [[String: Any]]) ?? []).contains { ($0["content"] as? String)?.contains("只关心可复现性的工程师") == true } && personaCalls().isEmpty)
             MockLLM.personaFail = true
             let re1 = eng.regeneratePersona(m.id)
             await re1.wait()
             check("重新生成失败时保留原来的身份", re1.status == .error && eng.persona(m.id).contains("可复现性的工程师"))
             MockLLM.personaFail = false
             await eng.regeneratePersona(m.id).wait()
-            check("重新生成身份", eng.persona(m.id).hasPrefix("**身份**：你是序列建模方向的审稿人"))
+            check("重新生成身份", eng.persona(m.id).hasPrefix("**身份**：序列建模方向的研究者"))
             eng.config = cfg
 
             // 同一篇论文的几个模块同时开始时，身份只生成一次；生成失败时用通用身份，不影响带读
@@ -147,8 +146,8 @@ extension Checks {
             let r3 = eng.runModule(m3.id, "brief")
             await r3.wait()
             MockLLM.personaFail = false
-            let s3 = sysOf(MockLLM.seen.first { MockLLM.userText($0).contains("<任务：速读>") })
-            check("身份没生成出来时用通用身份，带读照常完成，下次再试", r3.status == .done && eng.persona(m3.id).isEmpty && s3.contains("严谨的学术论文评审人") && r3.log.contains { $0.contains("通用身份") }, "\(r3.error) \(r3.log)")
+            let s3 = MockLLM.userText(MockLLM.seen.first { MockLLM.userText($0).contains("<任务：速读>") })
+            check("身份没生成出来时用通用身份，带读照常完成，下次再试", r3.status == .done && eng.persona(m3.id).isEmpty && s3.contains("学术论文带读") && r3.log.contains { $0.contains("阅读计划格式无效") }, "\(r3.error) \(r3.log)")
         }
         // 旧配置：两个学科的研究方向合并成一条
         let old = Store(root: dir.appendingPathComponent("old"))
@@ -248,6 +247,53 @@ extension Checks {
             MockLLM.files = [:]
         }
 
+        section("资料安全与版本兼容")
+        do {
+            let local = Store(root: dir.appendingPathComponent("switch-local"))
+            let e = Engine(store: local, secrets: MemorySecrets())
+            var c = e.config
+            c.archive.kind = "folder"
+            let a = dir.appendingPathComponent("archive-a"), b = dir.appendingPathComponent("archive-b")
+            c.archive.path = a.path
+            e.config = c
+            let m = PaperMeta(id: "same-stem", title: "Sample")
+            let valid = Data(String(repeating: "A long paragraph for the synthetic reading fixture. ", count: 20).utf8)
+            _ = try? await e.ingest(m.id, data: valid, source: "合成测试", inserting: m)
+            local.writeString(m.id, "notes.md", "已存在的笔记")
+            let firstTime = local.textInfo(m.id)?.time
+            _ = try? await e.ingest(m.id, data: Data(), source: "空文件", inserting: m)
+            check("同 ID 的解析失败保留旧论文和笔记", local.textInfo(m.id)?.time == firstTime && local.readString(m.id, "notes.md") == "已存在的笔记")
+            _ = try? await e.ingest("empty-new", data: Data(), source: "空文件", inserting: PaperMeta(id: "empty-new", title: "Empty"))
+            check("新文件解析失败时不建立条目", local.meta("empty-new") == nil)
+            let collection = local.addCollection("我的分类")
+            await e.syncAll()
+            local.deleteCollection(collection.id)
+            await e.syncAll()
+            check("同步后被删除的文件夹不会复活", local.collections().isEmpty)
+            try? await e.evictPaper(m.id)
+            c.archive.path = b.path; e.config = c
+            let wrongTarget = (try? await e.ensureLocal(m.id)) != nil
+            c.archive.path = a.path; e.config = c
+            let oldTarget = (try? await e.ensureLocal(m.id)) != nil
+            check("仅在云端的论文保留原来的存储位置", !wrongTarget && oldTarget && local.readString(m.id, "notes.md") == "已存在的笔记")
+            c.archive.path = b.path; e.config = c
+            let uploaded = await e.syncAll()
+            try? await e.evictPaper(m.id)
+            let restored = (try? await e.ensureLocal(m.id)) != nil
+            check("换云存储后重传再清理，新位置可恢复笔记", uploaded.uploaded > 0 && restored && local.readString(m.id, "notes.md") == "已存在的笔记")
+            var original = ModuleMeta()
+            original.sourceTime = firstTime
+            _ = try? await e.ingest(m.id, data: valid + Data("A revised argument.".utf8), source: "新版本", inserting: m)
+            check("原文换版后旧带读可被识别", local.textInfo(m.id).map { original.isFromOlderVersion(than: $0.time) } == true)
+
+            let migrated = Store(root: dir.appendingPathComponent("old-reading-memory"))
+            var legacy = AppConfig()
+            legacy.readingGuide = "不要丢掉用户手写的指引"
+            migrated.saveConfig(legacy)
+            let memory = migrated.loadConfig().memory(for: "")
+            check("旧指引迁移到手写要求，二次打开不重复复制", memory.instructions == legacy.readingGuide && migrated.loadConfig().memory(for: "") == memory)
+        }
+
         section("深读分三步：通读、撰写、复核")
         do {
             let wstore = Store(root: dir.appendingPathComponent("wf"))
@@ -266,20 +312,28 @@ extension Checks {
             let notesIdx = texts.firstIndex { $0.contains("通读阶段") }, writeIdx = texts.firstIndex { $0.contains("本次只写下面这几节") }, checkIdx = texts.firstIndex { $0.contains("复核阶段") }
             check("先通读记笔记，再逐节撰写（带着笔记），最后复核", notesIdx != nil && writeIdx != nil && checkIdx != nil && notesIdx! < writeIdx! && writeIdx! < checkIdx! && texts[writeIdx!].contains("<研究笔记"), "\(String(describing: notesIdx)) \(String(describing: writeIdx)) \(String(describing: checkIdx))")
             let out = wstore.moduleResult("p_wf", "deep")?.text ?? ""
-            check("复核发现问题时补一节复核补充，引文照常核验", out.contains("## 复核更正") && out.contains("稿子漏了局限") && wr1.log.contains { $0.contains("第 3 步") }, String(out.suffix(200)))
+            check("复核发现问题时补一节复核补充，引文照常核验", out.contains("## 复核更正") && out.contains("稿子漏了局限") && wr1.log.contains { $0.contains("对照原文复核") }, String(out.suffix(200)))
             MockLLM.noIssues = true
             await weng.runModule("p_wf", "deep").wait()
             MockLLM.noIssues = false
             check("复核没有问题时不加复核补充", !(wstore.moduleResult("p_wf", "deep")?.text ?? "").contains("复核更正"))
             let wb = weng.runModule("p_wf", "brief")
             await wb.wait()
-            check("速读先通读记笔记再写，不做复核", wb.status == .done && wb.log.contains { $0.contains("第 1 步") } && !wb.log.contains { $0.contains("第 3 步") }, wb.log.joined(separator: " | "))
-            check("解析复核结果（容忍多余文字，最多 5 条）", Engine.parseIssues("好的 {\"issues\": [\"a\", {\"problem\": \"b\", \"fix\": \"c\"}, \"\"]}") == ["a", "b　建议：c"] && Engine.parseIssues("没有 JSON").isEmpty)
+            check("速读不走通读与复核", wb.status == .done && !wb.log.contains { $0.contains("证据") && $0.contains("复核") }, wb.log.joined(separator: " | "))
+            check("无效复核与零问题分别处理", Engine.parseIssues(#"好的 {"issues": ["a", {"problem": "b", "fix": "c"}], "gaps": []}"#) == ["a", "b　建议：c"] && Engine.parseIssues("没有 JSON") == nil && Engine.parseIssues(#"{"issues":[]}"#) == [])
             wcfg.deepWorkflow = false
             weng.config = wcfg
             MockLLM.reset()
             await weng.runModule("p_wf", "deep").wait()
             check("可以关掉三步流程", !MockLLM.seen.contains { (($0.body["messages"] as? [[String: Any]])?.first?["content"] as? String ?? "").contains("通读阶段") })
+            let completeText = wstore.moduleResult("p_wf", "deep")?.text
+            var cutConfig = wcfg
+            cutConfig.roles["strong"] = RoleConfig(provider: "po", model: "cut-model")
+            weng.config = cutConfig
+            let cutRun = weng.runModule("p_wf", "deep")
+            await cutRun.wait()
+            check("精读某节持续截断会尝试续写并保留完整上一版", cutRun.status == .error && cutRun.log.contains { $0.contains("续写本节") } && wstore.moduleResult("p_wf", "deep")?.text == completeText)
+            weng.config = wcfg
 
             section("文件夹、标签、批注")
             let c1 = wstore.addCollection("待读")
@@ -368,11 +422,11 @@ extension Checks {
             pcfg.profiles = [rp1, rp2]
             pcfg.activeProfile = rp1.id
             weng.config = pcfg
-            check("研究画像写进读者信息：默认用默认画像", weng.system("p_wf").contains("研究画像「平台研究」") && weng.system("p_wf").contains("平台治理"))
+            check("研究画像写进读者信息：默认用默认画像", weng.readingContext("p_wf").contains("平台研究") && weng.readingContext("p_wf").contains("平台治理"))
             wstore.updateMeta("p_wf") { $0.profile = rp2.id }
-            check("每篇论文可以单独选画像，也可以不用", weng.system("p_wf").contains("研究画像「三维重建」") && !weng.system("p_wf").contains("平台治理"))
+            check("每篇论文可以单独选画像，也可以不用", weng.readingContext("p_wf").contains("三维重建") && !weng.readingContext("p_wf").contains("平台治理"))
             wstore.updateMeta("p_wf") { $0.profile = "none" }
-            check("选了不使用画像就不带", !weng.system("p_wf").contains("研究画像「"))
+            check("选了不使用画像就不带", !weng.readingContext("p_wf").contains("平台研究") && !weng.readingContext("p_wf").contains("三维重建"))
             wstore.updateMeta("p_wf") { $0.profile = nil }
             let os = Store(root: dir.appendingPathComponent("oldprofile"))
             var oc = AppConfig()
@@ -437,21 +491,39 @@ extension Checks {
             wstore.acceptSuggestion("p_wf")
             check("接受带层级的建议：在上级下面新建子文件夹并移过去", wstore.meta("p_wf")?.collections?.first.map { wstore.collectionPath($0) } == "三维重建 / 新方向")
             wstore.moveToCollection(["p_wf"], nil)
-            // 带读指引
+            // 阅读记忆按画像隔离，手写要求与学习到的偏好分别保存。
             var gcfg = weng.config
             gcfg.focus = "建筑三维重建"
-            gcfg.readingGuide = ""
+            let archProfile = ResearchProfile(name: "建筑", text: "关注立面纹理")
+            let mediaProfile = ResearchProfile(name: "传播", text: "仅传播画像材料")
+            gcfg.profiles = [archProfile, mediaProfile]
+            gcfg.activeProfile = archProfile.id
+            var memory = ReadingMemory()
+            memory.instructions = "讲清条件与边界"
+            memory.includeQuestions = true
+            memory.includeNotes = true
+            memory.selectedPapers = ["p_wf"]
+            gcfg.readingMemories[archProfile.id] = memory
             weng.config = gcfg
-            wstore.logUsage("rewrite", "别列那么多数字，讲讲为什么")
-            wstore.logUsage("dig", "位置编码为什么用正弦函数")
-            let gm = weng.guideMaterial()
-            check("带读指引的材料：研究方向、文件夹、最近读的论文、改写要求、细看的要点、阅读边界", gm.contains("研究方向：建筑三维重建") && gm.contains("三维重建 / 新方向") && gm.contains("别列那么多数字") && gm.contains("位置编码为什么用正弦函数") && gm.contains("研究者定的〈边界〉") && weng.canWriteGuide)
-            var guide = ""
-            await weng.updateGuide { guide = $0 }.wait()
-            gcfg.readingGuide = guide
+            weng.remember("rewrite", "别列那么多数字，讲讲为什么", paper: "p_wf")
+            weng.remember("dig", "位置编码为什么用正弦函数", paper: "p_wf")
+            wstore.logUsage("rewrite", "仅另一个画像的改写", scope: mediaProfile.id, paper: "p_wf2")
+            let question = "没有发送的图表建议？"
+            var reply = ChatMsg(role: "assistant", content: "模型的正文回答")
+            reply.suggestions = [question]
+            let history = [ChatMsg(role: "user", content: "样本怎么选的？"), reply]
+            wstore.saveChat("p_wf", history)
+            let legacyNotes = "研究者读完方法后认为取样过程需要解释。\n\n研究者疑问\n1. \(question)\n2. 样本怎么选的？\n"
+            wstore.writeString("p_wf", "notes.md", legacyNotes)
+            let gm = weng.guideMaterial(scope: archProfile.id)
+            check("学习材料只读所选画像和允许的论文，略过 AI 建议", gm.contains("建筑三维重建") && gm.contains("样本怎么选的") && gm.contains("别列那么多数字") && !gm.contains(question) && !gm.contains("仅传播画像材料") && !gm.contains("仅另一个画像的改写"))
+            check("AI 建议只在问答展示，笔记保留发过的问题", reply.displayContent.contains(question) && !reply.answerBody.contains(question) && !ChatMsg.notesForOrganizing(legacyNotes, history: history).contains(question) && ChatMsg.notesForOrganizing(legacyNotes, history: history).contains("样本怎么选的"))
+            await weng.updateGuide(scope: archProfile.id) { memory = $0 }.wait()
+            gcfg.readingMemories[archProfile.id] = memory
             weng.config = gcfg
-            check("AI 写带读指引，之后每次带读和问答都带上", guide.contains("读者背景") && weng.system("p_wf").contains("<带读指引>") && weng.system("p_wf").contains("多举例子"))
-            check("更新指引时把现在的指引也交给模型（保留研究者改过的内容）", weng.guideMaterial().contains("现在的带读指引：") && weng.guideMaterial().contains("多举例子"))
+            wstore.saveConfig(gcfg)
+            check("AI 偏好与手写要求一起跨重启保留", wstore.loadConfig().memory(for: archProfile.id).instructions == "讲清条件与边界" && weng.guideMaterial(scope: archProfile.id).contains("多举例子"))
+            check("只为当前画像使用其学习到的偏好", !weng.guideMaterial(scope: mediaProfile.id).contains("多举例子"))
             // 解释概念、在本文中的应用、介绍相关论文：结果存下来并自动记进笔记
             wstore.writeString("p_wf", "notes.md", "我的想法：位置编码很关键\n")
             await weng.explain("p_wf", kind: "concept", name: "Self-Attention").wait()
@@ -475,7 +547,7 @@ extension Checks {
             await tr2.wait()
             MockLLM.tidyShort = false
             check("整理结果比原来短很多（可能丢了内容）时不采用", tr2.status == .error && wstore.readString("p_wf", "notes.md") == nt)
-            // 旧步骤留下的分析：清掉
+            // 旧步骤移到历史记录。
             wstore.saveModule("p_wf", "core", text: "旧的核心思想", meta: ModuleMeta())
             wstore.saveModule("p_wf", "review", text: "## 主要问题\n旧的", meta: ModuleMeta())
             wstore.saveModule("p_wf", "insight", text: "旧的启发", meta: ModuleMeta())
@@ -484,7 +556,7 @@ extension Checks {
             wstore.saveModule("p_wf", "deep", text: "## 核心思想\n旧的\n\n## 结论靠什么支撑\n旧的", meta: ModuleMeta())
             let cleanedOldDeep = wstore.cleanRetiredAnalyses()
             wstore.saveModule("p_wf", "deep", text: keepDeep, meta: ModuleMeta())
-            check("清理旧步骤的分析：核心思想、启发、审稿评价删掉，现在的精读不动；以前的「思想与方法」按内容认出来删掉", cleanedN == 3 && wstore.moduleResult("p_wf", "core") == nil && wstore.moduleResult("p_wf", "review") == nil && wstore.moduleResult("p_wf", "insight") == nil && !keepDeep.isEmpty && cleanedOldDeep == 1, "\(cleanedN) \(cleanedOldDeep)")
+            check("旧步骤归档到历史，现在的精读保留", cleanedN == 3 && wstore.moduleResult("p_wf", "core") == nil && wstore.moduleResult("p_wf", "review") == nil && wstore.moduleResult("p_wf", "insight") == nil && !keepDeep.isEmpty && cleanedOldDeep == 1 && wstore.readString("p_wf", "history/旧版带读/core/core.md") == "旧的核心思想", "\(cleanedN) \(cleanedOldDeep)")
             var nl = PDFNote(kind: "highlight", page: 1, rects: [[1, 1, 10, 10]], text: "译文上的批注")
             nl.layer = "tr"
             weng.addNote("p_wf", nl)
@@ -585,7 +657,7 @@ extension Checks {
 
         let tq = Engine(store: Store(root: dir.appendingPathComponent("tp")), secrets: MemorySecrets())
         let bm = tq.modules().first { $0.id == "brief" }!
-        check("详略由步骤决定：速读凝练、精读详细，不再有按阅读目的的写法", tq.taskPrompt(bm, title: "T").contains("篇幅：凝练") && tq.taskPrompt(tq.modules().first { $0.id == "deep" }!, title: "T").contains("篇幅：详细") && !tq.taskPrompt(bm, title: "T").contains("<写法"))
+        check("速读给出入口，精读按证据类型深入，目的作为本次资料", tq.taskPrompt(bm, title: "T").contains("可直接跳回原文") && tq.taskPrompt(tq.modules().first { $0.id == "deep" }!, title: "T").contains("按实际研究类型") && tq.readingContext("p_test").contains("本次阅读目的"))
 
         section("API Key 存在本机配置文件")
         do {

@@ -84,7 +84,7 @@ extension CiteParser {
     }
 }
 
-/// 只保留字母和数字的归一化文本，并记录每个字符在原文里的位置。
+/// 归一化文字时保留数字中有意义的符号，并记录字符在原文里的位置。
 /// 这样比对时不受空格、换行、连字符断词、引号和连字（ﬁ）的影响。
 struct NormText {
     var scalars: [UInt32] = []
@@ -94,9 +94,18 @@ struct NormText {
     init(_ s: String) {
         scalars.reserveCapacity(s.utf16.count)
         var offset = 0
-        for ch in s {
+        let characters = Array(s)
+        for (i, ch) in characters.enumerated() {
             let len = ch.utf16.count
-            if let a = ch.asciiValue {
+            let numericBefore = i > 0 && characters[i - 1].wholeNumberValue != nil
+            let numericAfter = i + 1 < characters.count && characters[i + 1].wholeNumberValue != nil
+            if ["-", "−", "－", "–"].contains(ch), numericBefore || numericAfter {
+                append(45, offset, len)
+            } else if [".", "．", ",", "，"].contains(ch), numericBefore && numericAfter {
+                append(ch == "." || ch == "．" ? 46 : 44, offset, len)
+            } else if ["+", "＋", "%", "％", "<", ">", "=", "±", "≤", "≥", "≠", "×", "÷"].contains(ch) {
+                for scalar in String(ch).precomposedStringWithCompatibilityMapping.unicodeScalars { append(scalar.value, offset, len) }
+            } else if let a = ch.asciiValue {
                 let lower = (a >= 65 && a <= 90) ? a + 32 : a
                 if (lower >= 97 && lower <= 122) || (lower >= 48 && lower <= 57) { append(UInt32(lower), offset, len) }
             } else {

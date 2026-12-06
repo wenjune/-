@@ -15,6 +15,7 @@ public struct PaperMeta: Codable, Identifiable, Hashable, Sendable {
     public var added: Double = Date().timeIntervalSince1970
     /// 论文文件夹名（"标题 [id]"）。创建后保持不变，改标题不会移动文件夹。
     public var folder: String?
+    public var folderSyncLocked: Bool?
     /// PDF 的状态：nil 或 local = 在本地；archived = 已归档到云端；released = 已释放，可按来源重新下载
     public var pdfState: String?
     public var pdfBytes: Int?
@@ -22,6 +23,7 @@ public struct PaperMeta: Codable, Identifiable, Hashable, Sendable {
     public var pdfSource: String?
     /// 归档后的文件名
     public var archiveName: String?
+    public var archiveTarget: String?
     /// 在 PDF 里做过高亮等修改：这时不能靠重新下载恢复，只能归档
     public var pdfEdited: Bool?
     public var lastOpened: Double?
@@ -55,6 +57,7 @@ public struct Library: Codable {
     public var papers: [String: PaperMeta] = [:]
     /// 文件夹（像 Zotero 的分类）。一篇论文可以同时放在几个文件夹里
     public var collections: [PaperCollection]?
+    public var deletedCollections: [String: Double]?
     /// AI 整理建议的文件夹改名
     public var renames: [FolderRename]?
     public init() {}
@@ -83,7 +86,8 @@ public struct PaperCollection: Codable, Identifiable, Hashable, Sendable {
     public var name: String
     /// 上级文件夹（nil 是最上层）
     public var parent: String?
-    public init(id: String = "c_" + UUID().uuidString.prefix(8).lowercased(), name: String, parent: String? = nil) { self.id = id; self.name = name; self.parent = parent }
+    public var updated: Double?
+    public init(id: String = "c_" + UUID().uuidString.prefix(8).lowercased(), name: String, parent: String? = nil) { self.id = id; self.name = name; self.parent = parent; self.updated = Date().timeIntervalSince1970 }
 }
 
 /// PDF 上的批注。存在论文文件夹的 annotations.json 里，不写进 PDF 文件（PDF 保持原样，随时可以重新下载；批注随云端同步）
@@ -104,9 +108,15 @@ public struct PDFNote: Codable, Identifiable, Hashable, Sendable {
     public var summary: String = ""
     /// 标在哪个版本上：nil 是原文，"tr" 是译文
     public var layer: String?
+    public var sourceTime: Double?
     public var time: Double = Date().timeIntervalSince1970
     public init(kind: String, color: String = "yellow", page: Int, rects: [[Double]], text: String) {
         self.kind = kind; self.color = color; self.page = page; self.rects = rects; self.text = text
+    }
+
+    public func canLocate(in originalTime: Double?) -> Bool {
+        guard layer != "tr", let originalTime else { return true }
+        return sourceTime.map { $0 == originalTime } ?? (time >= originalTime)
     }
 }
 
@@ -124,6 +134,7 @@ public struct TextInfo: Codable {
     public var isPDF: Bool
     public var time: Double
     public var sections: [Section]
+    public var revision: String? = nil
 }
 
 public struct Progress: Codable, Equatable {
@@ -141,6 +152,8 @@ public struct ChatMsg: Codable, Identifiable, Hashable {
     /// 相对论文目录的图片路径（框选提问时的截图）
     public var image: String?
     public var page: Int?
+    /// AI 提出的可选追问。只有发送后的消息才写成用户消息。
+    public var suggestions: [String]?
 
     public init(role: String, content: String, model: String? = nil, image: String? = nil, page: Int? = nil) {
         self.role = role
@@ -187,10 +200,17 @@ public struct ModuleMeta: Codable, Hashable {
     public var usage: Usage = Usage()
     public var truncated: Bool = false
     public var outputCut: Bool? = nil
+    public var sourceTime: Double?
+    public var reviewState: String?
     public var charsIn: Int = 0
     public var think: String = ""
     public var style: String? = nil
     public init() {}
+
+    public func isFromOlderVersion(than current: Double) -> Bool {
+        if let sourceTime { return sourceTime != current }
+        return time > 0 && time < current
+    }
 }
 
 public struct ModuleResult: Hashable {
@@ -286,7 +306,7 @@ public struct AppConfig: Codable, Equatable {
     /// 从服务商的模型列表接口取到的模型能力（键是 服务商 id|模型名）
     public var modelCaps: [String: ModelCaps] = [:]
     /// 实验审查时附带实验章节的页面截图（需要多模态模型）
-    public var attachPageImages: Bool = false
+    public var attachPageImages: Bool = true
     public var maxPageImages: Int = 8
     /// 订阅额度用尽时自动等待重置后继续
     public var waitForQuota: Bool = true
@@ -297,13 +317,11 @@ public struct AppConfig: Codable, Equatable {
     public var pdfCapMB: Int = 1024
     /// 找论文时不用的来源（见 Finder.sources）；默认都用
     public var sourcesOff: [String] = []
-    /// 带读指引：AI 按研究者的方向和使用痕迹总结的侧重点，每次带读和问答都带上；可以手动改
-    public var readingGuide: String = ""
-    /// 用了一段时间后自动更新带读指引
+    /// 阅读记忆按画像 ID 保存，空键用于通用要求和无画像时的偏好。
+    public var readingMemories: [String: ReadingMemory] = [:]
     public var guideAuto: Bool = true
-    public var guideUpdated: Double = 0
-    /// 上次更新指引之后又有多少次互动（提问、改写、细看、带读）
-    public var guideEvents: Int = 0
+    /// 旧版的自由文本可能含用户手写要求，升级时迁入通用要求。
+    public var readingGuide: String = ""
     /// 研究画像可以有多份（不同的方向或课题），每份有自己的名字；activeProfile 是默认用的那一份
     public var profiles: [ResearchProfile] = []
     public var activeProfile: String = ""
@@ -401,8 +419,10 @@ public struct Purpose: Identifiable, Hashable {
 
     public static let detailed = ""
     public static let all = [
-        Purpose(id: "triage", name: "了解", guide: "研究者想弄明白这篇论文讲了什么、值不值得深入。", style: ""),
+        Purpose(id: "triage", name: "快速了解", guide: "研究者想弄明白这篇论文讲了什么、值不值得深入。", style: ""),
         Purpose(id: "learn", name: "学习", guide: "研究者想真正学会这篇论文：能用自己的话讲给同行听，能借鉴到自己的研究里。超出研究者方向的概念要解释清楚。", style: ""),
+        Purpose(id: "apply", name: "借鉴研究设计", guide: "重点读设计选择、材料与方法、外部复用的前提和局限。"),
+        Purpose(id: "cite", name: "核对是否可引用", guide: "重点核实研究对象、主张原句、结果的适用范围与反例，给出可跳转的证据。"),
     ]
 
     /// 研究者自己写的目的

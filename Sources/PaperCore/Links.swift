@@ -466,7 +466,8 @@ extension Engine {
                 ctx = "它在当前这篇论文里的作用：\(note.isEmpty ? "（未说明）" : note)\n\n<当前论文的速读>\n\(self.store.moduleResult(pid, "brief")?.text.prefix(2500) ?? "")\n</当前论文的速读>"
             }
             let system = (kind == "paper" ? "" : self.system(pid) + "\n\n") + self.prompts.text("_explain.md").replacingOccurrences(of: "{{task}}", with: task).replacingOccurrences(of: "{{length}}", with: length)
-            let c = try await self.call(run, role: role, messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: ctx)])
+            let material = kind == "paper" ? ctx : self.readingContext(pid) + "\n\n" + ctx
+            let c = try await self.call(run, role: role, messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: material)])
             let text = CiteParser.repairBrackets(c.result.text.trimmingCharacters(in: .whitespacesAndNewlines))
             guard !text.isEmpty else { throw LLMError.empty }
             var l = self.store.links(pid) ?? PaperLinks()
@@ -477,7 +478,7 @@ extension Engine {
             if !notes.isEmpty, !notes.hasSuffix("\n") { notes += "\n" }
             notes += "\n### \(heading)\n\(text)\n"
             self.store.writeString(pid, "notes.md", notes)
-            self.store.logUsage("explain", name)
+            self.remember("explain", name, paper: pid)
             self.linksVersion += 1
             self.onPaperChanged?(pid)
         }
@@ -487,10 +488,15 @@ extension Engine {
     @discardableResult
     public func tidyNotes(_ pid: String) -> LiveRun {
         start(kind: "tidy", pid: pid, title: "整理笔记", key: "\(pid):tidy") { [unowned self] run in
-            let raw = self.store.readString(pid, "notes.md"), notes = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let raw = self.store.readString(pid, "notes.md")
+            let notes = ChatMsg.notesForOrganizing(raw, history: self.store.chat(pid)).trimmingCharacters(in: .whitespacesAndNewlines)
             guard notes.count >= 30 else { throw FetchError.failed("笔记还太少，不需要整理") }
             let c = try await self.call(run, role: "strong", messages: [LLMMessage(role: "system", text: self.prompts.text("_tidy.md")),
                                                                         LLMMessage(role: "user", text: "论文题目：\(self.store.meta(pid)?.title ?? "")\n\n<笔记>\n\(notes.prefix(40000))\n</笔记>")])
+            try Task.checkCancellation()
+            guard self.store.readString(pid, "notes.md") == raw else {
+                throw FetchError.failed("整理期间笔记已修改，请重新整理")
+            }
             let out = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
             // 整理后明显变短，说明丢了内容：不采用
             guard out.count >= notes.count / 2 else { throw FetchError.failed("整理的结果比原来的笔记短了很多，可能丢了内容，没有采用。可以再试一次") }

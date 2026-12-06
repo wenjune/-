@@ -130,6 +130,8 @@ extension Checks {
         let c1 = eng.chat(m.id, message: "核心方法是什么？", quote: "self-attention")
         await c1.wait()
         check("问答保存到记录", c1.status == .done && store.chat(m.id).count == 2 && store.chat(m.id)[0].content.contains("> self-attention"))
+        let answer = store.chat(m.id).last
+        check("AI 推荐追问单独保存，用户提问只认发送的消息", answer?.suggestions == ["尚未发送的建议问题是什么？"] && answer?.content.contains("可以接着问") == false && (store.usage().last?.text == "核心方法是什么？"))
         cfg.roles["chat"] = RoleConfig(provider: "po", model: "no-vision")
         eng.config = cfg
         var region: Data?
@@ -156,7 +158,7 @@ extension Checks {
         MockLLM.reset()
         await eng.runModule(m.id, "deep", instruction: "多讲讲位置编码").wait()
         let rev = MockLLM.seen.map { MockLLM.userText($0) }.filter { $0.contains("<任务") }
-        check("按要求改写：带上要求和上一版", !rev.isEmpty && rev.allSatisfy { $0.contains("多讲讲位置编码") && $0.contains("<这一部分的上一版分析>") }, "\(rev.count)")
+        check("按要求改写：带上要求和上一版", !rev.isEmpty && rev.allSatisfy { $0.contains("多讲讲位置编码") && $0.contains("<上一版带读>") }, "\(rev.count)")
 
         // 引文自检与修正
         let withBad = store.moduleResult(m.id, "deep")?.text ?? ""
@@ -271,7 +273,7 @@ extension Checks {
         check("全库搜索命中笔记", hits.contains { $0.place == "notes" && $0.paperID == m.id })
         check("全库搜索命中分析内容和标签", !LibrarySearch.search("模拟输出", store: store, modules: eng.modules()).isEmpty && LibrarySearch.search("测试", store: store, modules: eng.modules()).contains { $0.place == "title" })
         let est = eng.estimate([m2.id], modeID: "deep")
-        check("批量前估算调用次数和 token", est.calls == 2 && est.inputTokens > 20_000, "\(est)")
+        check("批量前估算调用次数和 token", est.calls == 4 && est.inputTokens > 20_000, "\(est)")
 
         // 取消
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "fail500")
@@ -332,7 +334,7 @@ extension Checks {
 
         // 提示词覆盖
         let pl = PromptLibrary(store: s2)
-        check("自带提示词可读", pl.text("_system.md").contains("准确性底线") && pl.modules().count == 2)
+        check("自带提示词可读", pl.text("_system.md").contains("先定位证据") && pl.modules().count == 2)
         let name = "03_deep.md"
         // 旧版本整份覆盖的提示词：移到"旧版改动"保存，不再生效
         try? fm.createDirectory(at: s2.userPromptsDir, withIntermediateDirectories: true)

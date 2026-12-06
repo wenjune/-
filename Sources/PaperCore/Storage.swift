@@ -20,6 +20,25 @@ public protocol ArchiveBackend: Sendable {
     func list(_ prefix: String) async throws -> [String]
 }
 
+private func copyReplacing(_ source: URL, to destination: URL) throws {
+    guard source.standardizedFileURL.resolvingSymlinksInPath().path != destination.standardizedFileURL.resolvingSymlinksInPath().path else {
+        throw FetchError.failed("归档目录与资料库重合，请另选存储位置")
+    }
+    let fm = FileManager.default
+    let parent = destination.deletingLastPathComponent()
+    try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+    let temp = parent.appendingPathComponent(".copy-\(UUID().uuidString)")
+    defer { try? fm.removeItem(at: temp) }
+    try fm.copyItem(at: source, to: temp)
+    let length = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize
+    guard let length, try temp.resourceValues(forKeys: [.fileSizeKey]).fileSize == length else {
+        throw FetchError.failed("归档文件大小不一致，原副本已保留")
+    }
+    if rename(temp.path, destination.path) != 0 {
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+}
+
 /// 归档到一个文件夹。放在 iCloud 云盘里时，上传完成后会让系统把本地副本清掉，只留云端。
 public struct FolderArchive: ArchiveBackend {
     public let dir: URL
@@ -40,14 +59,8 @@ public struct FolderArchive: ArchiveBackend {
     func placeholder(_ name: String) -> URL { dir.appendingPathComponent(".\(name).icloud") }
 
     public func put(_ file: URL, name: String) async throws {
-        let fm = FileManager.default
         let dst = url(name)
-        try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
-        try fm.copyItem(at: file, to: dst)
-        let a = (try fm.attributesOfItem(atPath: file.path)[.size] as? Int) ?? -1
-        let b = (try fm.attributesOfItem(atPath: dst.path)[.size] as? Int) ?? -2
-        guard a == b else { throw FetchError.failed("归档后的文件大小不一致，已保留本地副本") }
+        try copyReplacing(file, to: dst)
     }
 
     public func get(_ name: String, to dest: URL) async throws {
@@ -60,9 +73,7 @@ public struct FolderArchive: ArchiveBackend {
             }
         }
         guard fm.fileExists(atPath: src.path) else { throw FetchError.failed("归档位置里找不到这个文件：\(src.path)") }
-        if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
-        try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try fm.copyItem(at: src, to: dest)
+        try copyReplacing(src, to: dest)
     }
 
     public func delete(_ name: String) async throws {
@@ -150,11 +161,9 @@ public struct WebDAVArchive: ArchiveBackend {
 
     public func get(_ name: String, to dest: URL) async throws {
         let (tmp, resp) = try await session.download(for: request("GET", name))
+        defer { try? FileManager.default.removeItem(at: tmp) }
         try ok(resp)
-        let fm = FileManager.default
-        if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
-        try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try fm.moveItem(at: tmp, to: dest)
+        try copyReplacing(tmp, to: dest)
     }
 
     /// 列出某个目录下的文件和子目录（目录名以 / 结尾），用 PROPFIND Depth: 1
@@ -231,7 +240,12 @@ extension Engine {
     public func archiveBackend() -> ArchiveBackend? {
         let a = config.archive
         switch a.kind {
-        case "folder" where !a.path.isEmpty: return FolderArchive(dir: URL(fileURLWithPath: a.path))
+        case "folder" where !a.path.isEmpty:
+            let dir = URL(fileURLWithPath: a.path).standardizedFileURL.resolvingSymlinksInPath()
+            let local = store.root.standardizedFileURL.resolvingSymlinksInPath()
+            let papers = store.papersDir.standardizedFileURL.resolvingSymlinksInPath().path
+            guard dir.path != local.path, dir.path != papers, !dir.path.hasPrefix(papers + "/") else { return nil }
+            return FolderArchive(dir: dir)
         case "webdav" where !a.url.isEmpty: return WebDAVArchive(base: a.url, user: a.user, password: secrets.key(for: Engine.webdavSecret), session: archiveSession)
         default: return nil
         }
@@ -252,10 +266,12 @@ extension Engine {
         guard let backend = archiveBackend() else { throw FetchError.failed("还没有设置归档位置（设置 → 存储）") }
         guard store.hasPDF(pid), let m = store.meta(pid) else { throw FetchError.failed("本地没有这篇论文的 PDF") }
         let name = m.archiveName ?? "\(m.folder ?? pid).pdf"
+        let target = syncTarget
         try await backend.put(store.pdfURL(pid), name: name)
         guard await backend.exists(name) else { throw FetchError.failed("归档没有成功，已保留本地副本") }
+        try requireSyncTarget(target)
         try FileManager.default.removeItem(at: store.pdfURL(pid))
-        store.updateMeta(pid) { $0.pdfState = "archived"; $0.archiveName = name }
+        store.updateMeta(pid) { $0.pdfState = "archived"; $0.archiveName = name; $0.archiveTarget = target }
         (backend as? FolderArchive)?.evictIfUploaded(name)
         onPaperChanged?(pid)
     }
@@ -279,7 +295,9 @@ extension Engine {
         try? FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
         var errors: [String] = []
         if m.pdfState == "archived", let name = m.archiveName {
-            if let backend = archiveBackend() {
+            if let target = m.archiveTarget, target != syncTarget {
+                errors.append("PDF 仍在原云存储，请切回原位置")
+            } else if let backend = archiveBackend() {
                 log("从归档位置取回 PDF…")
                 do {
                     try await backend.get(name, to: dest)

@@ -6,7 +6,7 @@
 - 内存实测用 `footprint <pid>`（活动监视器的"内存"口径），不要用 RSS；注意 `$!` 拿到的可能是 env 包装进程，用 `pgrep -f` 找 App 的 pid。
 - 逻辑放 `PaperCore`（不依赖 SwiftUI），界面放 `PaperReader`。不引入第三方依赖，不使用 WebView 渲染内容。
 - 自测里不要访问真实钥匙串和真实网络：用 `MemorySecrets` 和 `MockLLM.session()`。
-- 提示词在 `Resources/prompts/`，只有一套，不分学科。每篇论文的评审身份由 `_persona.md` 那一步生成（`Sources/PaperCore/Persona.swift`），模块提示词里不要写死学科。
+- 提示词在 `Resources/prompts/`，保留一套跨学科流程。每篇论文用 `_persona.md` 生成 `reading-plan.json` 和可编辑的 `persona.md`。阅读计划按论证和证据选择查证问题与页码。
 - `devtool --caps`（不读钥匙串）列出各用途的模型支持哪些思考强度、实际发什么；`--caps --keys` 再向服务商的模型列表接口确认；`--probe <用途>` 逐档发极短的请求看服务端接受哪些档位；`--vision` 给读论文和对话的模型各发一张小图，看能不能读图。模型能力的内置摘录在 `Sources/PaperCore/ModelCaps.swift`，新增模型时按官方文档补充。
 - API Key 由 `FileSecrets` 存在 `~/Library/Application Support/com.wenjune.paperreader/secrets.json`（0600）。第一次运行时会从旧的钥匙串条目迁移一次（这一次可能弹授权窗口），之后不再访问钥匙串。`devtool --live / --ask / --dig / --find / --quota / --caps --keys / --probe` 读的也是这个文件。
 - 代码注释和界面文案用中文。
@@ -16,7 +16,7 @@
 - CI：`.github/workflows/ci.yml`，每次推送到 main 都会下载测试 PDF、跑 `swift run devtool` 和 `./build.sh`。
 - 签名：本机钥匙串里有自签名证书"PaperReader Local Signing"时，`build.sh` 默认用它签名（每次构建身份一致）；证书备份在 `~/Library/Application Support/com.wenjune.paperreader/signing/`。App 内更新会核对新版本是同一个证书签的。
 - 模型调用超过 `LLMClient.idleLimit`（180 秒）没有任何数据就当作卡住，只重试一次，之后交给备用模型。
-- 带读只有两步：brief（速读）→ deep（精读），结构一致、精读更细；篇幅写在各自的提示词里（没有按阅读目的的写法了）。复核（`_check.md`、`_fix.md`）只在精读后做，只核对分析和原文是否一致。审稿相关的模块、界面和提示词已经删除。
+- 带读只有速读（brief）和精读（deep）。研究者可为单篇论文指定目的，目的影响例子、证据和篇幅的取舍。精读按设置先找证据、再分组撰写、最后核对。退役模块移到论文目录的 `history/旧版带读`。
 - PDF 相关在 `Sources/PaperCore/Translate.swift`：`PDFLayout`（分段、译文排版、文字层）、选中翻译和翻译笔记（translations.json）、全文翻译（paper.translated.pdf）、扫描件加文字层（原文件留作 paper.orig.pdf）、研究画像。`devtool --layout-demo <in.pdf> <out.pdf>` 不调模型检查译文排版。
 - 选中文字的操作条是 `FloatingBar`（自己的 NSPanel，屏幕坐标定位）。自检：`PAPER_TEST_ANNOT=drag` 用真实的事件流程模拟拖选并打印面板位置（自检不要移动窗口：窗口位置和用户正在用的 App 共用记录）。
 - AI 整理和拖入 PDF 的识别在 `Sources/PaperCore/Organize.swift`：建议记在 `PaperMeta.suggest`，接受时才移动（`Store.acceptSuggestion`）；改名建议在 `Library.renames`。`Engine.classifyAttachment` 判断拖到条目上的 PDF 是原文、译文还是别的论文。
@@ -24,9 +24,9 @@
 - 窗口最小高度：系统按内容的最小宽度计算窗口的最小高度。侧边栏、原文栏里不在滚动区域内的文字不要用 `fixedSize(horizontal: false, vertical: true)`，要给 `lineLimit`，否则文字按极窄的宽度折行，窗口的最小高度会超过屏幕。排查用 `PAPER_TEST_LAYOUT=1`（打印窗口的最小内容尺寸和每一栏想要的高度），配合 `PAPER_TEST_FALLBACK=1`（显示备用模型提示）、`PAPER_TEST_FULLSCREEN=1|exit`、`PAPER_TEST_ZOOM=1`、`PAPER_TEST_OVERSIZE=1`。自检退出时会把窗口位置的偏好设置原样写回（`SelfTest`），不改动研究者自己的窗口。
 - 用真实配置排查：`PAPER_DATA_DIR=<资料库副本> devtool --organize [论文id]` 跑一次 AI 整理并打印模型的原始回复；`devtool --fetch <论文id>` 试一次获取全文并打印每一步。会改动 PAPER_DATA_DIR 指向的资料库，所以要指向副本。
 - 获取全文的顺序（`Engine.ensureText`）：原始链接 → arXiv 同名预印本 → OpenAlex 的其他开放获取位置（`Fetcher.openAlexLocations`）和论文自己的介绍页 → 联网搜索。`Fetcher.resolvePDF` 遇到网页会从里面找 PDF（citation_pdf_url、普通链接、DSpace 接口）。
-- 提示词分层：`_system.md`（给模型的信息、准确性底线、格式）→ 步骤提示词（任务和小节）→ 阅读目的的写法（`Purpose.style`）→ 阅读边界（`_rules.md` 是默认条目，研究者的修改存在 custom.json 的 `rules`，按条目三方合并，见 `PromptLibrary.rules()`）→ 补充要求。写法方面的要求放进 `_rules.md`，不要写进步骤提示词。速读不做复核。改提示词后用 `devtool --live <步骤> [论文id片段]` 在资料库副本上实测。
+- 提示词分层：`_system.md` 定义证据、归属和工具输出约定。阅读计划、研究画像、当次目标、手写要求与 AI 偏好是本次调用的资料。步骤提示词定义任务结构，默认表达偏好在 `_rules.md`。保持可点的原文页码。速读不做复核。
 - 关系图、推荐、思维导图、词云的逻辑在 `Sources/PaperCore/Links.swift`（`PaperLinks` 存在论文文件夹的 links.json，`Relations.graph / readNext / layout`，`Outline` 解析大纲、排版、导出 draw.io，`WordCloud.terms`），界面在 `Sources/PaperReader/RelationViews.swift`（Canvas 原生绘制，不用网页）。思维导图存成 mindmap.md（Markdown 大纲）。界面自检：`PAPER_TAB=links`、`PAPER_LINKS_MODE=1`（关系图）、`PAPER_TAB=notes PAPER_NOTES_MODE=1|2`（思维导图、词云）、`PAPER_SHOW_GRAPH=1`（关系图谱窗口）。`devtool --links [论文id片段]` 用真实配置整理关联并生成思维导图。
-- 带读指引在 `Sources/PaperCore/Guide.swift`：`guideMaterial()` 汇总研究方向、画像、文件夹、最近读的论文、提问、`usage.json` 里的使用痕迹（改写要求、细看的要点、要求解释的概念）、批注和笔记，`updateGuide` 让模型写成 `config.readingGuide`，`Engine.system` 把它作为〈带读指引〉带上。`AppState.noteInteraction` 攒够互动次数后自动更新。`devtool --guide` 用真实配置试一次。
+- 阅读记忆在 `Sources/PaperCore/Guide.swift`。手写要求和四类 AI 偏好按画像 ID 持久化到资料库的 `config.json`。旧指引迁入通用的手写要求。问答和笔记只在用户选择相应资料和论文后纳入总结，助手推荐的追问独立存储。
 - 文件夹嵌套：`PaperCollection.parent`，`Store.collectionPath / collectionTree / collectionOutline / collection(path:) / moveCollection`。AI 分类的建议是完整路径。
 - 解释和整理笔记在 `Links.swift` 末尾：`Engine.explain`（结果存进 links.json 的 explains 并追加到 notes.md）、`tidyNotes / undoTidy`（备份在 notes.bak.md）。
 - 来源清单：`Finder.sources`，`config.sourcesOff` 是关掉的；`Finder.applySources` 筛检索式并补中文来源；`Finder.entryOnly` 判断只有题录的站点。

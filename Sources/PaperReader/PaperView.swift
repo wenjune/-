@@ -115,6 +115,12 @@ struct ProfileMenu: View {
                 Button((active == nil ? "✓ " : "　 ") + "不使用画像") { state.setProfile(pid, "none") }
             }
             Divider()
+            Menu("本篇阅读目的") {
+                ForEach(Purpose.all) { purpose in
+                    let current = state.store.meta(pid)?.purpose ?? state.config.purpose
+                    Button((current == purpose.id ? "✓ " : "") + purpose.name) { state.setReadingPurpose(pid, purpose.id) }
+                }
+            }
             SettingsLink { Text(state.config.profiles.isEmpty ? "新建研究画像…" : "管理研究画像…") }
         }
         .menuStyle(.borderlessButton).fixedSize()
@@ -216,7 +222,7 @@ struct StepBar: View {
         if state.engine.activeRun(pid, mid) != nil { return ("circle.dotted", .orange) }
         guard d.results[mid] != nil else { return ("circle", .secondary.opacity(0.5)) }
         if d.progress.read.contains(mid) { return ("checkmark.circle.fill", .green) }
-        if d.stale.contains(mid) { return ("exclamationmark.circle", .orange) }
+        if d.stale.contains(mid) || d.olderSource.contains(mid) { return ("exclamationmark.circle", .orange) }
         return ("circle.fill", .accentColor)
     }
 
@@ -259,15 +265,18 @@ struct ModuleTab: View {
     }
 
     func resultView(_ pid: String, _ m: ModuleDef, _ r: ModuleResult, stale: Bool) -> some View {
-        VStack(spacing: 0) {
+        let olderSource = state.detail?.olderSource.contains(m.id) == true
+        return VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text(metaLine(r)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                if let st = state.pages?.stats(CiteParser.extract(r.text).cites), st.total > 0 {
+                if !olderSource, let st = state.pages?.stats(CiteParser.extract(r.text).cites), st.total > 0 {
                     Text("引文 \(st.total)：核对到 \(st.exact)" + (st.approx > 0 ? "，相近 \(st.approx)" : "") + (st.missing > 0 ? "，未找到 \(st.missing)" : ""))
                         .font(.caption).foregroundStyle(st.missing > 0 ? .orange : .secondary).lineLimit(1).layoutPriority(1)
                         .help("绿色标签：原文中核对到了这句话。橙色：有相近的句子。红色：没有找到，可能是模型编造或改写的。点击标签跳到原文。")
                 }
-                if stale { Text("前置模块已更新，建议重新生成").font(.caption).foregroundStyle(.orange) }
+                if olderSource {
+                    Text("使用旧版原文，重新生成后可核对出处").font(.caption).foregroundStyle(.orange)
+                } else if stale { Text("前置模块已更新，建议重新生成").font(.caption).foregroundStyle(.orange) }
                 Spacer()
                 Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(r.text, forType: .string); state.show("已复制 Markdown") }
                 Menu("重新生成") {
@@ -277,8 +286,8 @@ struct ModuleTab: View {
                 }.fixedSize()
             }
             .controlSize(.small).padding(.horizontal, 20).padding(.vertical, 5)
-            MarkdownView(source: .doc(r.text, streaming: false), pages: state.pages, identity: "\(pid)/\(m.id)",
-                         onCite: state.jump, onAsk: state.ask, onExcerpt: { state.excerpt($0) }, onExplain: { state.explainSelection($0) }, onDig: { state.dig(m.id, $0) })
+            MarkdownView(source: .doc(r.text, streaming: false), pages: olderSource ? nil : state.pages, identity: "\(pid)/\(m.id)",
+                         onCite: { if !olderSource { state.jump($0) } }, onAsk: state.ask, onExcerpt: { state.excerpt($0) }, onExplain: { state.explainSelection($0) }, onDig: { state.dig(m.id, $0) })
         }
     }
 
@@ -287,6 +296,7 @@ struct ModuleTab: View {
         if r.meta.seconds > 0 { parts.append("\(Int(r.meta.seconds)) 秒") }
         if r.meta.usage.input > 0 { parts.append("\(r.meta.usage.input)+\(r.meta.usage.output) tok") }
         if r.meta.truncated { parts.append("全文按章节截取") }
+        if let review = r.meta.reviewState { parts.append(review) }
         if r.meta.style == "panel" { parts.append("三位审稿人 + 主审") }
         return parts.joined(separator: " · ")
     }
@@ -438,7 +448,7 @@ struct NotesTab: View {
             HStack(spacing: 8) {
                 Button(editing ? "完成" : "编辑") { editing.toggle() }.keyboardShortcut("e")
                     .help(editing ? "回到排好版的样子" : "修改笔记（Markdown）")
-                Button { if state.needModel() { editing = false; state.engine.tidyNotes(pid); state.syncBusy() } } label: { Label("AI 整理", systemImage: "wand.and.stars") }
+                Button { if state.needModel() { editing = false; state.flushNotes(); state.engine.tidyNotes(pid); state.syncBusy() } } label: { Label("AI 整理", systemImage: "wand.and.stars") }
                     .disabled(tidying || text.trimmingCharacters(in: .whitespacesAndNewlines).count < 30)
                     .help("把零散的摘录、解释和想法按主题整理成一份结构清晰的笔记；不删内容，整理前的版本可以撤销")
                 if tidying { ProgressView().controlSize(.small); Text("正在整理…").font(.caption).foregroundStyle(.secondary) }

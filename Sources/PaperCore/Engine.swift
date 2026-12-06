@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Foundation
 import PDFKit
 
@@ -22,7 +23,20 @@ public final class Engine: ObservableObject {
     public var fetcher: Fetcher
     /// WebDAV 归档用的网络会话（自测时替换）
     public var archiveSession: URLSession?
-    public var config: AppConfig { didSet { if config.concurrency != oldValue.concurrency { Task { await limiter.set(config.concurrency) } } } }
+    public var config: AppConfig {
+        didSet {
+            if config.concurrency != oldValue.concurrency { Task { await limiter.set(config.concurrency) } }
+            if config.archive != oldValue.archive {
+                if let oldTarget = Self.archiveIdentifier(oldValue.archive) {
+                    for (id, paper) in store.library().papers where paper.pdfState == "archived" && paper.archiveName != nil && paper.archiveTarget == nil {
+                        store.updateMeta(id) { $0.archiveTarget = oldTarget }
+                    }
+                }
+                let state = syncState()
+                if !state.files.isEmpty || !state.cloud.isEmpty || store.fm.fileExists(atPath: syncURL.path) { saveSync(state) }
+            }
+        }
+    }
 
     @Published public private(set) var runs: [LiveRun] = []
     @Published public private(set) var quota: [String: PlanQuota] = [:]
@@ -76,6 +90,7 @@ public final class Engine: ObservableObject {
         self.fetcher = fetcher
         self.config = store.loadConfig()
         self.limiter = Limiter(config.concurrency)
+        if store.fm.fileExists(atPath: syncURL.path) { saveSync(syncState()) }
     }
 
     // MARK: 任务管理
@@ -165,14 +180,14 @@ public final class Engine: ObservableObject {
     public func promptText(_ name: String) -> String {
         guard PromptCustom.toolFiles.contains(where: { $0.file == name }) else { return prompts.text(name) }
         let c = prompts.custom()
-        return (c.edits[name]?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? prompts.text(name)) + prompts.rulesBlock()
+        return c.edits[name]?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? prompts.text(name)
     }
     /// 正在生成身份设定的论文（见 Persona.swift）
     var personaTasks: [String: Task<Void, Never>] = [:]
 
     /// 导入 PDF 或文本文件作为论文全文
     @discardableResult
-    public func ingest(_ pid: String, data: Data, source: String) async throws -> TextInfo {
+    public func ingest(_ pid: String, data: Data, source: String, inserting newPaper: PaperMeta? = nil) async throws -> TextInfo {
         let isPDF = data.prefix(4) == Data("%PDF".utf8)
         let parsed: PDFText.Extracted = try await Task.detached(priority: .userInitiated) {
             if isPDF {
@@ -198,14 +213,39 @@ public final class Engine: ObservableObject {
         guard parsed.pages.reduce(0, { $0 + $1.count }) >= 500 else {
             throw FetchError.failed("几乎没有提取到文本（可能是扫描版 PDF），请换成可以复制文字的 PDF 或文本文件")
         }
-        let info = PDFText.build(pages: parsed.pages, toc: parsed.toc, source: parsed.ocr ? source + "（扫描件，文字由系统识别）" : source, isPDF: isPDF)
+        try Task.checkCancellation()
+        let previous = store.textInfo(pid)
+        var info = PDFText.build(pages: parsed.pages, toc: parsed.toc, source: parsed.ocr ? source + "（扫描件，文字由系统识别）" : source, isPDF: isPDF)
+        info.revision = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        if let previous, previous.revision == info.revision ||
+            (previous.revision == nil && previous.isPDF == info.isPDF && store.pageStrings(pid) == parsed.raw &&
+             (!isPDF || (try? Data(contentsOf: store.pdfURL(pid), options: .mappedIfSafe)) == data)) {
+            info.time = previous.time
+        }
+        let replacing = previous.map { $0.time != info.time } == true
+        var inserted = false
+        if store.meta(pid) == nil, let newPaper, newPaper.id == pid {
+            inserted = store.upsert([newPaper]).added > 0
+        }
+        guard store.meta(pid) != nil else { throw FetchError.failed("论文条目不存在") }
+        do {
+            let dir = store.paperDir(pid)
+            try store.fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            if isPDF { try data.write(to: store.pdfURL(pid), options: .atomic) }
+            else if store.hasPDF(pid) { try store.fm.removeItem(at: store.pdfURL(pid)) }
+        } catch {
+            if inserted { store.deletePaper(pid) }
+            throw error
+        }
+        if replacing, readingPlan(pid) != nil {
+            try? store.fm.removeItem(at: store.paperDir(pid).appendingPathComponent("reading-plan.json"))
+            try? store.fm.removeItem(at: store.paperDir(pid).appendingPathComponent("persona.md"))
+        }
+        if replacing { pdfVersion += 1 }
         if let t = parsed.title, let m = store.meta(pid), m.title.hasPrefix("http") || m.title.isEmpty || m.title.lowercased().hasSuffix(".pdf") {
             store.updateMeta(pid) { $0.title = t }
         }
         if !isBusyExceptFetch(pid) { store.syncFolderName(pid) }
-        let dir = store.paperDir(pid)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        if isPDF { try data.write(to: store.pdfURL(pid), options: .atomic) } else { try? FileManager.default.removeItem(at: store.pdfURL(pid)) }
         store.saveTextInfo(pid, info)
         // 图片 PDF：稍后自动加上文字层，这样可以选中、标注和翻译
         if isPDF { Task { @MainActor [weak self] in try? await Task.sleep(nanoseconds: 1_200_000_000); self?.autoTextLayer(pid) } }
@@ -219,6 +259,7 @@ public final class Engine: ObservableObject {
             m.pdfSource = isPDF ? src : nil
             m.pdfEdited = nil
             m.archiveName = nil
+            m.archiveTarget = nil
         }
         pagesCache.removeAll { $0.id == pid }
         onPaperChanged?(pid)
@@ -371,6 +412,7 @@ public final class Engine: ObservableObject {
     }
 
     public static func paperContext(_ info: TextInfo, focus: [String], budget: Int, focusOnly: Bool = false) -> (text: String, truncated: Bool) {
+        let budget = max(0, budget)
         let wantRefs = focus.contains("references")
         let use = info.sections.filter { $0.kind != "references" || wantRefs }
         let sizes = use.map { $0.kind == "references" ? min($0.text.count, 8000) : $0.text.count }
@@ -398,7 +440,7 @@ public final class Engine: ObservableObject {
             let body = allow[i] < s.text.count ? String(s.text.prefix(allow[i])) + "\n……[本节已截断，原文约 \(s.text.count) 字符]" : s.text
             parts.append("<<§ \(s.title)（\(s.kind)，第 \(s.page) 页起）>>\n\(body)")
         }
-        return (parts.joined(separator: "\n\n"), total > budget)
+        return (parts.joined(separator: "\n\n"), use.indices.contains { allow[$0] < use[$0].text.count })
     }
 
     static func metaBlock(_ m: PaperMeta) -> String {
@@ -415,7 +457,6 @@ public final class Engine: ObservableObject {
     struct Context {
         var parts: [String]
         var truncated: Bool
-        var images: [Data]
     }
 
     func context(_ pid: String, _ m: ModuleDef, withDeps: Bool = true) throws -> Context {
@@ -425,7 +466,7 @@ public final class Engine: ObservableObject {
         // 只带这些章节的全文，其余章节只留开头。论文短、或者章节认不准时仍然发全文。
         let focused = m.id != "brief" && store.moduleResult(pid, "brief") != nil && Engine.canFocus(info, focus: m.focus)
         let (paper, truncated) = Engine.paperContext(info, focus: m.focus, budget: config.maxChars, focusOnly: focused)
-        var parts = ["<论文信息>\n\(Engine.metaBlock(meta))\n</论文信息>", "<论文全文>\n\(paper)\n</论文全文>"]
+        var parts = [readingContext(pid), "<论文信息>\n\(Engine.metaBlock(meta))\n</论文信息>", "<论文全文>\n\(paper)\n</论文全文>"]
         if focused { parts.append("（为了聚焦，上面只给出了和这一步相关的章节的全文，其余章节只保留了开头。全文的概况见下面的速读。）") }
         if withDeps {
             let all = Dictionary(uniqueKeysWithValues: modules().map { ($0.id, $0) })
@@ -434,23 +475,21 @@ public final class Engine: ObservableObject {
             var depIDs: [String] = []
             for d in (m.id == "brief" ? [] : earlier + m.deps) where !depIDs.contains(d) && d != m.id { depIDs.append(d) }
             let deps = depIDs.compactMap { d -> String? in
-                guard let r = store.moduleResult(pid, d) else { return nil }
+                guard let r = store.moduleResult(pid, d), !r.meta.isFromOlderVersion(than: info.time) else { return nil }
                 return "### 【\(all[d]?.title ?? d)】\n\(r.text.prefix(14000))"
             }
             if !deps.isEmpty { parts.append("<前序带读结果（供参考，需对照原文核实）>\n" + deps.joined(separator: "\n\n") + "\n</前序带读结果>") }
         }
-        var images: [Data] = []
-        if config.attachPageImages, !m.pageImages.isEmpty, info.isPDF, store.hasPDF(pid) { images = pageImages(pid, info, kind: m.pageImages) }
-        if !images.isEmpty { parts.append("（另附了 \(images.count) 张相关章节的页面截图。表格和图里的数字以截图为准。）") }
-        return Context(parts: parts, truncated: truncated, images: images)
+        return Context(parts: parts, truncated: truncated)
     }
 
     /// 正文里某类章节（例如实验）所在的页面截图，不含附录
     func pageImages(_ pid: String, _ info: TextInfo, kind: String) -> [Data] {
         guard let doc = PDFDocument(url: store.pdfURL(pid)) else { return [] }
         let body = Array(info.sections.prefix { $0.kind != "references" })
-        var pages: [Int] = []
-        for (i, s) in body.enumerated() where s.kind == kind {
+        var pages: [Int] = kind == "evidence" ? (readingPlan(pid)?.anchors.filter(\.visual).map(\.page) ?? []) : []
+        let selectedKind = kind == "evidence" ? "experiments" : kind
+        for (i, s) in body.enumerated() where s.kind == selectedKind {
             let end = i + 1 < body.count ? body[i + 1].page : min(info.nPages, s.page + 3)
             for p in s.page...max(s.page, end) where !pages.contains(p) { pages.append(p) }
         }
@@ -459,28 +498,36 @@ public final class Engine: ObservableObject {
         }
     }
 
-    /// 每次调用的系统提示词由三层组成：
-    /// 1. 身份：按这篇论文的题目、摘要和来源生成的（见 Persona.swift），决定站在谁的位置上读、按什么标准评价
-    /// 2. 总原则：读任何论文都要遵守的规则
-    /// 3. 读者：研究者的方向和这次的阅读目的。模型看不到这些，必须明说，否则只能写成面面俱到的通用稿
-    public func system(_ pid: String) -> String {
-        let persona = store.readString(pid, "persona.md").trimmingCharacters(in: .whitespacesAndNewlines)
-        let focus = config.focus.trimmingCharacters(in: .whitespacesAndNewlines)
-        var reader: [String] = []
-        if !focus.isEmpty { reader.append("研究方向：\(focus)") }
-        if let rp = config.profile(for: store.meta(pid)?.profile), !rp.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            reader.append("研究画像「\(rp.name)」（研究者当前具体在做的工作，比研究方向更具体；判断这篇论文对研究者有什么用、有什么启发时以它为准）：\n\(rp.text.prefix(3000))")
-        }
-        let guide = config.readingGuide.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "<身份>\n\(persona.isEmpty ? Engine.fallbackPersona : persona)\n</身份>\n\n" + prompts.text("_system.md") + "\n\n<读者>\n" + (reader.isEmpty ? "（研究者还没有填写研究方向）" : reader.joined(separator: "\n"))
-            + "\n</读者>\n读者熟悉自己的研究方向，这个方向里的常识不用解释；超出这个方向的概念才需要解释。"
-            + (guide.isEmpty ? "" : "\n\n<带读指引>\n\(guide.prefix(1500))\n</带读指引>")
+    /// 固定的流程与工具约定。论文、画像和记忆作为本次任务的资料传入。
+    public func system(_ pid: String) -> String { prompts.text("_system.md") }
+
+    public func readingContext(_ pid: String) -> String {
+        let meta = store.meta(pid)
+        let scope = readingScope(pid)
+        let memory = config.memory(for: scope)
+        let explicit = [config.memory(for: "").instructions] + (scope.isEmpty ? [] : [memory.instructions])
+        let profile = config.profile(for: meta?.profile)
+        let profileText = profile.map { $0.name + "\n" + String($0.text.prefix(2400)) } ?? ""
+        let instructions = explicit.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let persona = persona(pid)
+        let data: [String: String] = [
+            "论文的阅读视角": persona.isEmpty ? Engine.fallbackPersona : String(persona.prefix(3000)),
+            "研究方向": String(config.focus.prefix(1200)),
+            "当前画像": profileText,
+            "本次阅读目的": Purpose.get(meta?.purpose ?? config.purpose).guide,
+            "用户明确要求": String(instructions.prefix(3500)),
+            "AI 学到的偏好": String(memory.preferences.text.prefix(1500))
+        ]
+        let json = (try? JSONSerialization.data(withJSONObject: data, options: [.sortedKeys, .withoutEscapingSlashes]))
+            .map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        return "<阅读资料>\n\(json)\n</阅读资料>" + prompts.rulesBlock()
     }
 
     public func taskPrompt(_ m: ModuleDef, body: String? = nil, title: String, purpose: String? = nil) -> String {
-        let b = (body ?? m.body).replacingOccurrences(of: "{{focus}}", with: config.focus)
-            .replacingOccurrences(of: "{{purpose}}", with: Purpose.get(purpose ?? config.purpose).ask).replacingOccurrences(of: "{{title}}", with: title)
-        return "<任务：\(m.title)>\n\(b)\n</任务>" + prompts.rulesBlock()
+        let text = (body ?? m.body).replacingOccurrences(of: "{{focus}}", with: config.focus)
+            .replacingOccurrences(of: "{{purpose}}", with: Purpose.get(purpose ?? config.purpose).ask)
+            .replacingOccurrences(of: "{{title}}", with: title)
+        return "<任务：\(m.title)>\n\(text)\n</任务>"
     }
 
     // MARK: 模型调用
@@ -629,7 +676,9 @@ public final class Engine: ObservableObject {
             guard case let .http(code, _) = e, [400, 404, 415, 422].contains(code) else { throw e }
             run.addLog("当前模型不接受图像输入，改为只用文字")
             run.resetLive()
-            return try await call(run, role: role, messages: messages.map { LLMMessage(role: $0.role, text: $0.text) })
+            return try await call(run, role: role, messages: messages.map {
+                LLMMessage(role: $0.role, text: $0.text + ($0.images.isEmpty ? "" : "\n\n本次未提供图像。只依据文字回答，并说明无法核对的图中信息。"))
+            })
         }
     }
 
@@ -646,155 +695,228 @@ public final class Engine: ObservableObject {
 
     static let cutNote = "\n\n> 注意：输出达到长度上限被截断了。可以在设置里调大这个模型的 max_tokens，然后重新生成。"
 
+    struct ReadingEvidence: Decodable {
+        struct Claim: Decodable {
+            let claim: String
+            let page: Int
+            let quote: String
+            let label: String
+        }
+        let claims: [Claim]
+        let gaps: [String]
+    }
+
+    /// 通读产出限定范围的证据索引。进入撰写前在原文中重新定位引句。
+    func evidenceMaterial(_ pid: String, _ evidence: ReadingEvidence) -> String {
+        guard let pages = pages(for: pid), pages.pageCount > 0 else { return "" }
+        var items: [String] = []
+        var pageNumbers: [Int] = []
+        for item in evidence.claims.prefix(8) where (1...pages.pageCount).contains(item.page) {
+            let cite = pages.check(Citation(page: item.page, label: item.label, quote: item.quote))
+            if !item.quote.isEmpty, cite.status != .exact { continue }
+            let label = item.label.isEmpty ? "" : "·\(String(item.label.prefix(50)))"
+            let quote = item.quote.isEmpty ? "" : " \"\(String(item.quote.prefix(400)))\""
+            items.append("- \(item.claim.prefix(300)) 【P\(cite.page)\(label)\(quote)】")
+            if !pageNumbers.contains(cite.page) { pageNumbers.append(cite.page) }
+        }
+        // 没有有效的证据就让撰写步骤沿用全文上下文。
+        guard !items.isEmpty else { return "" }
+        let source = pageNumbers.map { page in "[[P\(page)]]\n\(pages.raw[page - 1].prefix(3200))" }.joined(separator: "\n\n")
+        let gaps = evidence.gaps.prefix(3).map { "- \($0.prefix(200))" }.joined(separator: "\n")
+        return """
+        <研究笔记（原文优先）>
+        \(items.joined(separator: "\n"))
+        待查：\(gaps)
+        </研究笔记>
+
+        <已定位页面节选>
+        \(source)
+        </已定位页面节选>
+        这些页是选取的证据。节选没有交代的内容需要继续核查。
+        """
+    }
+
+    struct ReviewReport {
+        let issues: [String]
+        let gaps: [String]
+    }
+
+    nonisolated static func parseReview(_ text: String) -> ReviewReport? {
+        guard let data = jsonObjectData(text),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = object["issues"] as? [Any] else { return nil }
+        var issues: [String] = []
+        for item in items.prefix(5) {
+            if let text = item as? String, !text.isEmpty { issues.append(text) }
+            else if let pair = item as? [String: String], let problem = pair["problem"], let fix = pair["fix"], !problem.isEmpty, !fix.isEmpty {
+                issues.append("\(problem)　建议：\(fix)")
+            } else { return nil }
+        }
+        if object["gaps"] != nil, !(object["gaps"] is [String]) { return nil }
+        return ReviewReport(issues: issues, gaps: Array((object["gaps"] as? [String] ?? []).prefix(5)))
+    }
+
+    public nonisolated static func parseIssues(_ text: String) -> [String]? { parseReview(text)?.issues }
+
     func execModule(_ run: LiveRun, _ pid: String, _ m: ModuleDef, roleOverride: String?, instruction: String = "") async throws {
-        let title = store.meta(pid)?.title ?? ""
+        let meta = store.meta(pid)
+        let title = meta?.title ?? ""
         let role = roleOverride ?? config.moduleRoles[m.id] ?? m.role
         await ensurePersona(run, pid)
         try Task.checkCancellation()
         let t0 = Date()
         let ctx = try context(pid, m)
-        if ctx.truncated { run.addLog("全文超过字符预算，已按本模块关注的章节截取") }
+        if ctx.truncated { run.addLog("论文材料有截取，结论按实际提供的证据核查") }
+        let source = store.textInfo(pid)
+        let sourceTime = source?.time
         let system = self.system(pid)
         var base = ctx.parts.joined(separator: "\n\n")
         var extra = ""
         if !instruction.isEmpty {
-            store.logUsage("rewrite", instruction)
-            // 按要求改写：带上上一版，没被要求改的地方保持原来的判断，不要整篇推倒重来
-            if let old = store.moduleResult(pid, m.id) { base += "\n\n<这一部分的上一版分析>\n\(old.text.prefix(12000))\n</这一部分的上一版分析>" }
-            extra = "\n\n研究者读了上一版之后提出的要求（必须满足）：\(instruction)\n在上一版的基础上修改：要求涉及的地方按要求重写，其余部分保留原来的判断和出处，不要无故改动。"
+            remember("rewrite", instruction, paper: pid)
+            if let old = store.moduleResult(pid, m.id) { base += "\n\n<上一版带读>\n\(old.text.prefix(12000))\n</上一版带读>" }
+            extra = "\n\n<研究者本次改写要求>\n\(instruction)\n</研究者本次改写要求>\n在原稿上改动与本次要求有关的内容，保留其余可核实的判断和原文依据。"
         }
-        let rule = extra + (m.id == "brief" ? "" : "\n\n在前序带读结果的基础上深入，不要复述前面已经说过的结论，不要铺垫和总结套话。")
-        // 只在这一步的最后一次调用里检查前面的分析，放在末尾：读的人先看到正文，更正不抢在前面
-        let correction = m.id == "brief" ? "" : "\n\n写完之后，如果发现前序带读结果里有会让研究者对这篇论文产生错误理解的地方（和原文不符、推理有误或说过头），在最后加一节「## 对前面分析的更正」，最多 3 条，每条一两句：哪一步的哪个说法、原文实际怎么说【出处】。数字和表格上的小出入不算；没有就不要写这一节。"
-        // 速读本身就短，一次写完；深读各步按小节分几次写
-        let groups = m.id == "brief" ? [(intro: m.body, body: "")] : Engine.sectionGroups(m.body, per: 1)
-        // 深读分三段走（像 Claude Code、Codex 那样先摸清情况、再动手、最后自查）：
-        //   1. 通读：先把这一步需要的事实、论断、证据位置和可疑之处记成研究笔记
-        //   2. 撰写：带着笔记逐节写
-        //   3. 复核：对照原文检查写好的稿子，有遗漏或说错的地方补一节"复核补充"
-        let staged = config.deepWorkflow && instruction.isEmpty
-        var stageUsage = Usage()
+        let staged = m.id == "deep" && config.deepWorkflow && instruction.isEmpty
+        let groups = m.id == "brief" ? [(intro: m.body, body: "")] : Engine.sectionGroups(m.body, per: 3)
+        var draftBase = base
+        var usage = Usage()
         if staged {
-            run.addLog("第 1 步：通读相关章节，记研究笔记…")
-            run.replaceLive("_第 1 步：通读相关章节，记研究笔记…_\n\n")
-            if let n = try? await call(run, role: role, messages: [
-                LLMMessage(role: "system", text: system + "\n\n" + prompts.text("_notes.md").replacingOccurrences(of: "{{task}}", with: m.title)),
-                LLMMessage(role: "user", text: base + "\n\n<这一步要写的内容>\n\(m.body.prefix(3000))\n</这一步要写的内容>")], onEvent: { _ in }) {
-                let notes = n.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !notes.isEmpty { base += "\n\n<研究笔记（通读时记下的，写作时以原文为准）>\n\(notes.prefix(6000))\n</研究笔记>" }
-                stageUsage = n.result.usage
+            run.addLog("通读并定位关键证据…")
+            run.replaceLive("_通读并定位关键证据…_\n\n")
+            if let notes = try? await call(run, role: "fast", messages: [
+                LLMMessage(role: "system", text: system + "\n\n" + prompts.text("_notes.md")),
+                LLMMessage(role: "user", text: base + "\n\n" + taskPrompt(m, title: title, purpose: meta?.purpose))
+            ], onEvent: { _ in }) {
+                usage = notes.result.usage
+                if !notes.result.cut, let data = Engine.jsonObjectData(notes.result.text),
+                   let evidence = try? JSONDecoder().decode(ReadingEvidence.self, from: data) {
+                    let material = evidenceMaterial(pid, evidence)
+                    if !material.isEmpty {
+                        let summary = store.moduleResult(pid, "brief")?.text.prefix(2200) ?? ""
+                        draftBase = readingContext(pid) + "\n\n" + (meta.map(Engine.metaBlock) ?? "") + "\n\n" + material
+                        if !summary.isEmpty { draftBase += "\n\n<前序带读结果（需要核实）>\n\(summary)\n</前序带读结果>" }
+                    }
+                }
             }
             try Task.checkCancellation()
             run.resetLive()
         }
-        var user = base + "\n\n" + taskPrompt(m, title: title, purpose: store.meta(pid)?.purpose) + rule + correction
-        var c: Call
-        if groups.count <= 1 {
-            c = try await callStrippingImages(run, role: role, messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user, images: ctx.images)])
-        } else {
-            // 分几次写：每次只写两节，前面写好的部分作为上文带上。这样单次输出很短，不会撞到长度上限。
-            var done = "", last: Call?, usageAll = stageUsage
-            run.total = groups.count
-            if staged { run.addLog("第 2 步：逐节撰写…") }
-            for (i, g) in groups.enumerated() {
-                try Task.checkCancellation()
-                user = base + "\n\n" + taskPrompt(m, body: g.intro + "\n\n本次只写下面这几节，标题保持原样，写完就停，不要写其他节：\n\n" + g.body, title: title, purpose: store.meta(pid)?.purpose) + rule + (i == groups.count - 1 ? correction : "\n\n不要写「对前面分析的更正」。") + (i == 0 ? "" : "\n不要重复前面几节已经写过的内容。")
-                var msgs = [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user, images: i == 0 ? ctx.images : [])]
-                if !done.isEmpty { msgs[1].text += "\n\n<已经写好的部分（不要重复）>\n\(done.suffix(6000))\n</已经写好的部分>" }
-                let part = try await callStrippingImages(run, role: role, messages: msgs)
-                done += (done.isEmpty ? "" : "\n\n") + part.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                usageAll = Usage(input: usageAll.input + part.result.usage.input, output: usageAll.output + part.result.usage.output)
-                run.done = i + 1
-                run.resetLive()
-                run.replaceLive(done + "\n\n")
-                last = part
-            }
-            guard var l = last else { throw LLMError.empty }
-            l.result.text = done
-            l.result.usage = usageAll
-            l.result.cut = false
-            c = l
+
+        let model = config.role(role)
+        let vision = config.caps(provider: model.provider, model: model.model)?.vision == true
+        var images: [Data] = []
+        if config.attachPageImages, vision, !m.pageImages.isEmpty, let source, source.isPDF, store.hasPDF(pid) {
+            images = pageImages(pid, source, kind: m.pageImages)
         }
-        try Task.checkCancellation()
-        var text = CiteParser.repairBrackets(c.result.text.trimmingCharacters(in: .whitespacesAndNewlines))
-        // 正文为空但有思考内容：输出额度被思考过程用完了
-        if text.isEmpty, c.result.cut { throw LLMError.config("模型的思考过程用完了输出额度，正文没有写出来。请在设置里调低思考强度，或者调大最大输出") }
-        guard !text.isEmpty else { throw LLMError.empty }
-        // 输出到上限被截断时自动接着写，最多续两次
-        var cut = c.result.cut, usage = c.result.usage, rounds = 0
-        while cut, rounds < 2 {
-            rounds += 1
-            run.addLog("输出到达长度上限，自动续写（第 \(rounds) 次）")
-            let more = try await call(run, role: role, messages: [
-                LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: user),
-                LLMMessage(role: "assistant", text: text),
-                LLMMessage(role: "user", text: "你的回答因为长度上限中断了。请从中断的地方接着写完，不要重复已经写过的内容，不要加任何开场白。"),
-            ]) { _ in }
+        var text = ""
+        var outputCut = false
+        var lastCall: Call?
+        var charsIn = 0
+        run.total = groups.count
+        for (i, group) in groups.enumerated() {
             try Task.checkCancellation()
-            let part = more.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if part.isEmpty { break }
-            text += (text.hasSuffix("|") || part.hasPrefix("|") ? "\n" : "") + part
-            usage = Usage(input: usage.input + more.result.usage.input, output: usage.output + more.result.usage.output)
-            cut = more.result.cut
+            let body = group.body.isEmpty ? group.intro : group.intro + "\n\n本次只写下面这几节，写完即停。\n\n" + group.body
+            var user = draftBase + "\n\n" + taskPrompt(m, body: body, title: title, purpose: meta?.purpose) + extra
+            if !text.isEmpty { user += "\n\n<已写部分>\n\(text.suffix(3500))\n</已写部分>" }
+            if !images.isEmpty, i == 0 { user += "\n\n附带了相关原文页面。以实际可见的图、表和公式为准。" }
+            charsIn += user.count
+            let messages = [LLMMessage(role: "system", text: system),
+                            LLMMessage(role: "user", text: user, images: i == 0 ? images : [])]
+            let draft = try await callStrippingImages(run, role: role, messages: messages)
+            lastCall = draft
+            var part = draft.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            var cut = draft.result.cut
+            usage = Usage(input: usage.input + draft.result.usage.input, output: usage.output + draft.result.usage.output)
+            guard !part.isEmpty else { throw cut ? LLMError.config("输出额度在正文前用完。请降低思考强度或改用可输出更多正文的模型") : LLMError.empty }
+            for _ in 0..<2 where cut {
+                run.addLog("本节输出到达上限，续写本节…")
+                let next = try await callStrippingImages(run, role: role, messages: messages + [
+                    LLMMessage(role: "assistant", text: part),
+                    LLMMessage(role: "user", text: "从本节的中断处接着写。只完成当前小节，不重复已写内容。")
+                ])
+                try Task.checkCancellation()
+                usage = Usage(input: usage.input + next.result.usage.input, output: usage.output + next.result.usage.output)
+                let more = next.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !more.isEmpty else { break }
+                part += (part.hasSuffix("|") || more.hasPrefix("|") ? "\n" : "") + more
+                cut = next.result.cut
+            }
+            text += (text.isEmpty ? "" : "\n\n") + CiteParser.repairBrackets(part)
+            outputCut = outputCut || cut
+            run.done = i + 1
+            run.resetLive()
             run.replaceLive(text)
         }
-        // 引文自检：没有核对到的引句交给模型对照原文修正一次。只有修正后真的能在原文里找到才采用
-        if config.repairCitations, !cut {
+        guard let lastCall else { throw LLMError.empty }
+        try Task.checkCancellation()
+        if config.repairCitations, !outputCut {
             do {
                 let fixed = try await repairCitations(run, pid, text)
                 text = fixed.text
                 usage = Usage(input: usage.input + fixed.usage.input, output: usage.output + fixed.usage.output)
-            } catch is CancellationError { throw CancellationError() } catch { run.addLog("引文修正没有完成：\(error.localizedDescription)") }
+            } catch is CancellationError { throw CancellationError() }
+            catch { run.addLog("引文修正没有完成：\(error.localizedDescription)") }
         }
-        // 第 3 步：复核。对照原文检查稿子和原文是否一致，不一致的地方写"复核更正"。速读求快，不做这一步
-        if staged, !cut, m.id != "brief" {
-            run.addLog("第 3 步：对照原文复核…")
+
+        var reviewState: String?
+        if staged, !outputCut {
+            run.addLog("对照原文复核证据…")
+            let draft = "\n\n<写好的稿子>\n\(text.prefix(14000))\n</写好的稿子>"
             if let check = try? await call(run, role: role, messages: [
                 LLMMessage(role: "system", text: system + "\n\n" + prompts.text("_check.md").replacingOccurrences(of: "{{task}}", with: m.title)),
-                LLMMessage(role: "user", text: base + "\n\n<写好的稿子>\n\(text.prefix(14000))\n</写好的稿子>")], onEvent: { _ in }) {
+                LLMMessage(role: "user", text: base + draft)
+            ], onEvent: { _ in }) {
                 usage = Usage(input: usage.input + check.result.usage.input, output: usage.output + check.result.usage.output)
-                let issues = Engine.parseIssues(check.result.text)
-                if !issues.isEmpty {
-                    run.addLog("复核发现 \(issues.count) 处可能和原文不一致，核实并更正…")
-                    let list = issues.enumerated().map { "\($0 + 1). \($1)" }.joined(separator: "\n")
-                    if let fix = try? await call(run, role: role, messages: [
-                        LLMMessage(role: "system", text: system),
-                        LLMMessage(role: "user", text: base + "\n\n<写好的稿子>\n\(text.prefix(14000))\n</写好的稿子>\n\n<复核发现的问题>\n\(list)\n</复核发现的问题>\n\n" + prompts.text("_fix.md"))]) {
-                        let add = CiteParser.repairBrackets(fix.result.text.trimmingCharacters(in: .whitespacesAndNewlines))
-                        usage = Usage(input: usage.input + fix.result.usage.input, output: usage.output + fix.result.usage.output)
-                        if !add.isEmpty, !add.contains("无需更正") { text += "\n\n## 复核更正\n\n" + add.replacingOccurrences(of: "## 复核更正", with: "").trimmingCharacters(in: .whitespacesAndNewlines) }
+                if !check.result.cut, let report = Engine.parseReview(check.result.text) {
+                    reviewState = ctx.truncated || text.count > 14000 || !report.gaps.isEmpty ? "部分证据待查" : "已复核"
+                    if !report.gaps.isEmpty {
+                        text += "\n\n## 待查证据\n\n" + report.gaps.map { "- \($0.prefix(300))" }.joined(separator: "\n")
                     }
-                } else {
-                    run.addLog("复核通过：分析和原文一致")
+                    if !report.issues.isEmpty {
+                        reviewState = "有问题待核实"
+                        let list = report.issues.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+                        if let fix = try? await call(run, role: role, messages: [
+                            LLMMessage(role: "system", text: system + "\n\n" + prompts.text("_fix.md")),
+                            LLMMessage(role: "user", text: base + draft + "\n\n<复核发现的问题>\n\(list)\n</复核发现的问题>")
+                        ], onEvent: { _ in }) {
+                            usage = Usage(input: usage.input + fix.result.usage.input, output: usage.output + fix.result.usage.output)
+                            let add = CiteParser.repairBrackets(fix.result.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                            if !fix.result.cut, !add.isEmpty, add != "无需更正" {
+                                text += "\n\n## 复核更正\n\n" + add.replacingOccurrences(of: "## 复核更正", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                reviewState = "附有复核更正"
+                            }
+                        }
+                    }
                 }
             }
-            try Task.checkCancellation()
+            if reviewState == nil {
+                reviewState = "复核未完成"
+                run.addLog("没有收到可用的复核结果")
+            }
         }
-        if cut { text += Engine.cutNote }
-        var meta = ModuleMeta()
-        meta.model = c.role.model
-        meta.provider = c.provider.name
-        meta.role = role
-        meta.time = Date().timeIntervalSince1970
-        meta.seconds = (Date().timeIntervalSince(t0) * 10).rounded() / 10
-        meta.usage = usage
-        meta.truncated = ctx.truncated
-        meta.outputCut = cut
-        meta.charsIn = user.count
-        meta.think = String(c.result.thinking.suffix(20000))
-        store.saveModule(pid, m.id, text: text, meta: meta)
+        try Task.checkCancellation()
+        guard store.textInfo(pid)?.time == sourceTime else { throw FetchError.failed("写作期间论文原文已更新，请重新生成") }
+        if outputCut, let old = store.moduleResult(pid, m.id), old.meta.outputCut != true {
+            throw FetchError.failed("小节仍有截断，已保留之前的完整带读稿")
+        }
+        if outputCut { text += Engine.cutNote }
+        var result = ModuleMeta()
+        result.model = lastCall.role.model
+        result.provider = lastCall.provider.name
+        result.role = role
+        result.time = Date().timeIntervalSince1970
+        result.sourceTime = sourceTime
+        result.reviewState = reviewState
+        result.seconds = (Date().timeIntervalSince(t0) * 10).rounded() / 10
+        result.usage = usage
+        result.truncated = ctx.truncated
+        result.outputCut = outputCut
+        result.charsIn = charsIn
+        result.think = String(lastCall.result.thinking.suffix(20000))
+        store.saveModule(pid, m.id, text: text, meta: result)
         if m.id == "brief" { saveSummary(pid, text) }
-    }
-
-    /// 复核的结果是 JSON：{"issues": ["……", …]}；容忍多余文字
-    public nonisolated static func parseIssues(_ text: String) -> [String] {
-        guard let a = text.firstIndex(of: "{"), let b = text.lastIndex(of: "}"), a < b,
-              let d = try? JSONSerialization.jsonObject(with: Data(text[a...b].utf8)) as? [String: Any] else { return [] }
-        return ((d["issues"] as? [Any]) ?? []).compactMap { x in
-            if let s = x as? String { return s }
-            if let o = x as? [String: Any] { return [o["problem"], o["fix"]].compactMap { $0 as? String }.joined(separator: "　建议：") }
-            return nil
-        }.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.prefix(5).map { $0 }
+        if outputCut { throw FetchError.failed("带读稿仍有截断。草稿已保存，可以重新生成") }
     }
 
     /// 把模块提示词按二级标题分组：标题之前的说明作为每次调用的共同前言
@@ -847,7 +969,7 @@ public final class Engine: ObservableObject {
     public func pendingModules(_ pid: String, modeID: String?, force: Bool = false, only: [String]? = nil) -> [String] {
         let mods = modules()
         let wanted = Set(only ?? config.mode(modeID ?? config.defaultMode).modules)
-        let done = force ? [] : store.doneModules(pid)
+        let done = force ? [] : store.doneModules(pid).filter { store.moduleResult(pid, $0)?.meta.outputCut != true }
         return mods.filter { wanted.contains($0.id) && !done.contains($0.id) }.map(\.id)
     }
 
@@ -908,13 +1030,19 @@ public final class Engine: ObservableObject {
 
     /// 批量带读前的粗略估算：要调用多少次模型、大约多少输入 token
     public func estimate(_ pids: [String], modeID: String?) -> (calls: Int, inputTokens: Int) {
+        let definitions = modules()
         var calls = 0, chars = 0
         for pid in pids {
-            let n = pendingModules(pid, modeID: modeID).count
-            let mult = 0
+            let pending = Set(pendingModules(pid, modeID: modeID))
+            guard !pending.isEmpty else { continue }
             let size = min(store.textInfo(pid)?.nChars ?? 90_000, config.maxChars)
-            calls += n + mult
-            chars += (n + mult) * (size + 6000)
+            if persona(pid).isEmpty { calls += 1; chars += 6200 }
+            for module in definitions where pending.contains(module.id) {
+                let drafting = module.id == "brief" ? 1 : Engine.sectionGroups(module.body, per: 3).count
+                let extra = module.id == "deep" && config.deepWorkflow ? 2 : 0
+                calls += drafting + extra
+                chars += (drafting + extra) * (size + 6000)
+            }
         }
         return (calls, chars * 10 / 35)
     }
@@ -928,9 +1056,10 @@ public final class Engine: ObservableObject {
             guard let meta = self.store.meta(pid), let info = self.store.textInfo(pid) else { throw FetchError.failed("还没有全文") }
             await self.ensurePersona(run, pid)
             let (paper, _) = Engine.paperContext(info, focus: ["all"], budget: self.config.maxChars)
-            var ctx = ["<论文信息>\n\(Engine.metaBlock(meta))\n</论文信息>", "<论文全文>\n\(paper)\n</论文全文>"]
+            var ctx = [self.readingContext(pid), "<论文信息>\n\(Engine.metaBlock(meta))\n</论文信息>", "<论文全文>\n\(paper)\n</论文全文>"]
             let notes = self.modules().compactMap { m -> String? in
-                self.store.moduleResult(pid, m.id).map { "### 【\(m.title)】\n\($0.text.prefix(6000))" }
+                guard let result = self.store.moduleResult(pid, m.id), !result.meta.isFromOlderVersion(than: info.time) else { return nil }
+                return "### 【\(m.title)】\n\(result.text.prefix(6000))"
             }
             if !notes.isEmpty { ctx.append("<已有带读分析>\n" + notes.joined(separator: "\n\n") + "\n</已有带读分析>") }
 
@@ -943,8 +1072,8 @@ public final class Engine: ObservableObject {
             }
             var msgs = [LLMMessage(role: "system", text: self.system(pid) + "\n\n" + self.promptText("_chat.md")),
                         LLMMessage(role: "user", text: ctx.joined(separator: "\n\n") + "\n\n以上是本次答疑的背景材料。"),
-                        LLMMessage(role: "assistant", text: "好的，我已读完全文和已有分析，请提问。")]
-            for h in recent { msgs.append(LLMMessage(role: h.role, text: h.content)) }
+                        LLMMessage(role: "assistant", text: "我会依据提供的材料回答。")]
+            for h in recent { msgs.append(LLMMessage(role: h.role, text: h.answerBody)) }
 
             var q = message
             if !quote.isEmpty { q = "引用：\n> " + quote.replacingOccurrences(of: "\n", with: "\n> ") + "\n\n" + message }
@@ -967,8 +1096,12 @@ public final class Engine: ObservableObject {
             guard !answer.isEmpty else { throw LLMError.empty }
             if c.result.cut { answer += Engine.cutNote }
             hist.append(ChatMsg(role: "user", content: q, image: imagePath, page: page))
-            hist.append(ChatMsg(role: "assistant", content: answer, model: c.role.model))
+            let split = ChatMsg.splitAnswer(answer)
+            var reply = ChatMsg(role: "assistant", content: split.body, model: c.role.model)
+            if !split.suggestions.isEmpty { reply.suggestions = split.suggestions }
+            hist.append(reply)
             self.store.saveChat(pid, hist)
+            if !message.isEmpty { self.remember("question", message, paper: pid) }
         }
     }
 
@@ -1001,7 +1134,7 @@ public final class Engine: ObservableObject {
                       let q = (d["quote"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), q.count >= 6 else { continue }
                 let page = (d["page"] as? Int) ?? ex.cites[i].page
                 let check = pp.check(Citation(page: page, label: "", quote: q))
-                if [.exact, .approx].contains(check.status) { fixes[i] = (check.page, q.replacingOccurrences(of: "】", with: "").replacingOccurrences(of: "\n", with: " ")) }
+                if check.status == .exact { fixes[i] = (check.page, q.replacingOccurrences(of: "】", with: "").replacingOccurrences(of: "\n", with: " ")) }
             }
         }
         run.addLog("引文自检：修正了 \(fixes.count) 条" + (fixes.count < bad.count ? "，\(bad.count - fixes.count) 条在原文里找不到依据，保持标红" : ""))
@@ -1013,9 +1146,10 @@ public final class Engine: ObservableObject {
     /// 针对带读稿里的一条，只带相关的几页原文去查证，把结果写在这一条下面。shown 是界面上这一条显示出来的文字
     @discardableResult
     public func dig(_ pid: String, _ mid: String, shown: String) -> LiveRun {
-        store.logUsage("dig", shown)
+        remember("dig", shown, paper: pid)
         return start(kind: "dig", pid: pid, module: mid, title: "逐点深挖", key: "\(pid):dig") { [unowned self] run in
             guard let meta = self.store.meta(pid), let info = self.store.textInfo(pid), let r = self.store.moduleResult(pid, mid) else { throw FetchError.failed("还没有可以深挖的分析") }
+            guard !r.meta.isFromOlderVersion(than: info.time) else { throw FetchError.failed("这段分析来自旧版原文，请先重新生成") }
             await self.ensurePersona(run, pid)
             let m = self.modules().first { $0.id == mid }
             let point = Dig.find(r.text, shown: shown)?.text ?? shown
@@ -1027,7 +1161,7 @@ public final class Engine: ObservableObject {
                 paper = want.prefix(9).map { "[[P\($0)]]\n\(pp.raw[$0 - 1].prefix(9000))" }.joined(separator: "\n\n")
             }
             if paper.isEmpty { paper = Engine.paperContext(info, focus: m?.focus ?? ["all"], budget: min(self.config.maxChars, 36000)).text }
-            let user = ["<论文信息>\n\(Engine.metaBlock(meta))\n</论文信息>", "<相关原文（只是全文的一部分）>\n\(paper)\n</相关原文>",
+            let user = [self.readingContext(pid), "<论文信息>\n\(Engine.metaBlock(meta))\n</论文信息>", "<相关原文（只是全文的一部分）>\n\(paper)\n</相关原文>",
                         "<带读稿：\(m?.title ?? mid)>\n\(r.text.prefix(9000))\n</带读稿>", "研究者点的这一条：\n> \(point)"].joined(separator: "\n\n")
             let c = try await self.callStrippingImages(run, role: "chat", messages: [
                 LLMMessage(role: "system", text: self.system(pid) + "\n\n" + self.promptText("_dig.md")), LLMMessage(role: "user", text: user)])

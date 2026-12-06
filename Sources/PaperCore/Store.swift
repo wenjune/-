@@ -86,6 +86,8 @@ public final class Store: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         var lib = library()
         guard var m = lib.papers[id] else { return }
+        let sync = readJSON(SyncState.self, from: root.appendingPathComponent(".sync/state.json"))
+        if m.archiveName != nil || m.folderSyncLocked == true || sync?.cloud.contains(id) == true || sync?.files[id]?.isEmpty == false { return }
         let want = Store.folderName(title: m.title, id: id), old = m.folder ?? id
         guard want != old else { return }
         let from = papersDir.appendingPathComponent(old), to = papersDir.appendingPathComponent(want)
@@ -144,25 +146,42 @@ public final class Store: @unchecked Sendable {
 
     public func meta(_ id: String) -> PaperMeta? { library().papers[id] }
 
-    /// 带读步骤调整之后，旧步骤留下的分析不再使用：直接删掉。旧的"评价与启发"和现在的"审稿评价"同名，按内容识别后删除
+    /// 收起退役的带读稿。历史稿可在论文文件夹中查看，保留用户追加的问答与深挖。
     @discardableResult
     public func cleanRetiredAnalyses() -> Int {
+        lock.lock(); defer { lock.unlock() }
         let retired = ["core", "method", "experiments", "motivation", "profile", "overview", "novelty", "weaknesses", "insights", "quiz", "insight", "review", "realreview"]
-        var n = 0
+        var archived = 0
         for pid in library().order {
-            let dir = paperDir(pid).appendingPathComponent("analysis")
-            guard fm.fileExists(atPath: dir.path) else { continue }
-            var drop = retired
-            // 以前的"思想与方法"和现在的"精读"同名（deep），按内容识别后删除
-            if let t = try? String(contentsOf: dir.appendingPathComponent("deep.md"), encoding: .utf8), ["## 结论靠什么支撑", "## 做法拆解", "## 问题与核心思想"].contains(where: t.contains) { drop.append("deep") }
-            for id in drop {
-                for ext in ["md", "json"] {
-                    let f = dir.appendingPathComponent("\(id).\(ext)")
-                    if fm.fileExists(atPath: f.path) { try? fm.removeItem(at: f); if ext == "md" { n += 1 } }
+            let paper = paperDir(pid)
+            let analyses = paper.appendingPathComponent("analysis")
+            guard fm.fileExists(atPath: analyses.path) else { continue }
+            var candidates = retired
+            if let text = try? String(contentsOf: analyses.appendingPathComponent("deep.md"), encoding: .utf8),
+               ["## 结论靠什么支撑", "## 做法拆解", "## 问题与核心思想"].contains(where: text.contains) {
+                candidates.append("deep")
+            }
+            for module in candidates {
+                let sources = ["md", "json"].map { analyses.appendingPathComponent("\(module).\($0)") }.filter { fm.fileExists(atPath: $0.path) }
+                guard !sources.isEmpty else { continue }
+                let history = paper.appendingPathComponent("history/旧版带读")
+                let preferred = history.appendingPathComponent(module)
+                let folder = fm.fileExists(atPath: preferred.path) ? history.appendingPathComponent("\(module)-\(UUID().uuidString)") : preferred
+                var moved: [(source: URL, destination: URL)] = []
+                do {
+                    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                    for source in sources {
+                        let destination = folder.appendingPathComponent(source.lastPathComponent)
+                        try fm.moveItem(at: source, to: destination)
+                        moved.append((source, destination))
+                    }
+                    if sources.contains(where: { $0.pathExtension == "md" }) { archived += 1 }
+                } catch {
+                    for item in moved.reversed() { try? fm.moveItem(at: item.destination, to: item.source) }
                 }
             }
         }
-        return n
+        return archived
     }
 
     // MARK: 文件夹
@@ -226,14 +245,24 @@ public final class Store: @unchecked Sendable {
         if let p = parent, collectionTree(id).contains(p) { return }
         lock.lock(); defer { lock.unlock() }
         var lib = library()
-        lib.collections = lib.collections?.map { c in var c = c; if c.id == id { c.parent = parent }; return c }
+        let now = Date().timeIntervalSince1970
+        lib.collections = lib.collections?.map {
+            var collection = $0
+            if collection.id == id, collection.parent != parent { collection.parent = parent; collection.updated = now }
+            return collection
+        }
         saveLibrary(lib)
     }
 
     public func renameCollection(_ id: String, _ name: String) {
         lock.lock(); defer { lock.unlock() }
         var lib = library()
-        lib.collections = lib.collections?.map { c in var c = c; if c.id == id { c.name = name }; return c }
+        let now = Date().timeIntervalSince1970
+        lib.collections = lib.collections?.map {
+            var collection = $0
+            if collection.id == id, collection.name != name { collection.name = name; collection.updated = now }
+            return collection
+        }
         saveLibrary(lib)
     }
 
@@ -242,9 +271,22 @@ public final class Store: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         var lib = library()
         let parent = lib.collections?.first { $0.id == id }?.parent
+        let now = Date().timeIntervalSince1970
+        var deleted = lib.deletedCollections ?? [:]
+        deleted[id] = now
+        lib.deletedCollections = deleted
         lib.collections?.removeAll { $0.id == id }
-        lib.collections = lib.collections?.map { c in var c = c; if c.parent == id { c.parent = parent }; return c }
-        for (pid, m) in lib.papers where m.collections?.contains(id) == true { lib.papers[pid]?.collections = parent.map { [$0] } ?? [] }
+        lib.collections = lib.collections?.map {
+            var collection = $0
+            if collection.parent == id { collection.parent = parent; collection.updated = now }
+            return collection
+        }
+        for (pid, m) in lib.papers where m.collections?.contains(id) == true {
+            var memberships = (m.collections ?? []).filter { $0 != id }
+            if let parent, !memberships.contains(parent) { memberships.append(parent) }
+            lib.papers[pid]?.collections = memberships
+            lib.papers[pid]?.updated = now
+        }
         saveLibrary(lib)
     }
 
@@ -255,7 +297,10 @@ public final class Store: @unchecked Sendable {
         for pid in ids where lib.papers[pid] != nil {
             var c = lib.papers[pid]?.collections ?? []
             if member { if !c.contains(cid) { c.append(cid) } } else { c.removeAll { $0 == cid } }
-            lib.papers[pid]?.collections = c
+            if lib.papers[pid]?.collections != c {
+                lib.papers[pid]?.collections = c
+                lib.papers[pid]?.updated = Date().timeIntervalSince1970
+            }
         }
         saveLibrary(lib)
     }
@@ -269,7 +314,10 @@ public final class Store: @unchecked Sendable {
         for pid in ids where lib.papers[pid] != nil {
             var tags = lib.papers[pid]?.tags ?? []
             if on { if !tags.contains(t) { tags.append(t) } } else { tags.removeAll { $0 == t } }
-            lib.papers[pid]?.tags = tags
+            if lib.papers[pid]?.tags != tags {
+                lib.papers[pid]?.tags = tags
+                lib.papers[pid]?.updated = Date().timeIntervalSince1970
+            }
         }
         saveLibrary(lib)
     }
@@ -294,7 +342,7 @@ public final class Store: @unchecked Sendable {
         change(&m)
         // 只有内容变了才更新时间（PDF 状态、最近打开这类本机状态不算）
         var a = before, b = m
-        a.pdfState = nil; b.pdfState = nil; a.archiveName = nil; b.archiveName = nil; a.lastOpened = nil; b.lastOpened = nil; a.updated = nil; b.updated = nil; a.localFile = nil; b.localFile = nil; a.pdfEdited = nil; b.pdfEdited = nil
+        a.pdfState = nil; b.pdfState = nil; a.archiveName = nil; b.archiveName = nil; a.archiveTarget = nil; b.archiveTarget = nil; a.lastOpened = nil; b.lastOpened = nil; a.updated = nil; b.updated = nil; a.localFile = nil; b.localFile = nil; a.pdfEdited = nil; b.pdfEdited = nil
         if a != b { m.updated = Date().timeIntervalSince1970 }
         lib.papers[id] = m
         saveLibrary(lib)
@@ -309,6 +357,7 @@ public final class Store: @unchecked Sendable {
         for r in rows {
             ids.append(r.id)
             if var old = lib.papers[r.id] {
+                let before = old
                 if !r.title.isEmpty, !r.title.hasPrefix("http") { old.title = r.title }
                 if !r.url.isEmpty { old.url = r.url }
                 if !r.pdfURL.isEmpty { old.pdfURL = r.pdfURL }
@@ -318,6 +367,7 @@ public final class Store: @unchecked Sendable {
                 if !r.score.isEmpty { old.score = r.score }
                 if let f = r.localFile { old.localFile = f }
                 for (k, v) in r.extra { old.extra[k] = v }
+                if old != before { old.updated = Date().timeIntervalSince1970 }
                 lib.papers[r.id] = old
                 updated += 1
             } else {
@@ -514,6 +564,16 @@ public final class Store: @unchecked Sendable {
             cfg.activeProfile = p.id
             cfg.researchProfile = ""
             cfg.profileFolder = ""
+        }
+        let legacyGuide = cfg.readingGuide.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !legacyGuide.isEmpty {
+            var memory = cfg.memory(for: "")
+            if !memory.instructions.contains(legacyGuide) {
+                memory.instructions = [memory.instructions, legacyGuide].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            }
+            cfg.readingMemories[""] = memory
+            cfg.readingGuide = ""
+            saveConfig(cfg)
         }
         return cfg
     }

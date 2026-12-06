@@ -4,6 +4,8 @@ import Foundation
 extension Engine {
     public func addNote(_ pid: String, _ n: PDFNote) {
         var all = store.annotations(pid)
+        var n = n
+        if n.layer != "tr" { n.sourceTime = store.textInfo(pid)?.time }
         all.append(n)
         store.saveAnnotations(pid, all)
         onPaperChanged?(pid)
@@ -30,7 +32,7 @@ extension Engine {
             let page = self.pages(for: pid)?.raw[safe: n.page - 1] ?? ""
             let user = "<第 \(n.page) 页原文>\n[[P\(n.page)]]\n\(page.prefix(9000))\n</第 \(n.page) 页原文>\n\n研究者标注的这段：\n> \(n.text)"
                 + (n.note.isEmpty ? "" : "\n\n研究者写的批注：\(n.note)") + "\n\n" + self.promptText("_annot.md")
-            let c = try await self.call(run, role: "chat", messages: [LLMMessage(role: "system", text: self.system(pid)), LLMMessage(role: "user", text: user)])
+            let c = try await self.call(run, role: "chat", messages: [LLMMessage(role: "system", text: self.system(pid)), LLMMessage(role: "user", text: self.readingContext(pid) + "\n\n" + user)])
             let text = CiteParser.repairBrackets(c.result.text.trimmingCharacters(in: .whitespacesAndNewlines))
             guard !text.isEmpty else { throw LLMError.empty }
             self.updateNote(pid, id) { $0.summary = text }
@@ -69,7 +71,7 @@ extension Engine {
                 + (focus.isEmpty ? "" : "\n研究者正在看：\(focus)") + (self.config.focus.isEmpty ? "" : "\n研究者的方向：\(self.config.focus)") + self.profileLine(pid)
                 + (recent.isEmpty ? "" : "\n研究者之前问过：\n" + recent.suffix(4).map { "- " + $0.prefix(80) }.joined(separator: "\n"))
                 + "\n\n研究者选中的这段：\n> \(quote.prefix(1200))\n\n" + self.prompts.text("_suggest.md")
-            let c = try await self.call(run, role: "util", messages: [LLMMessage(role: "user", text: user)])
+            let c = try await self.call(run, role: "util", messages: [LLMMessage(role: "user", text: self.readingContext(pid) + "\n\n" + user)])
             onDone(Engine.parseSuggestions(c.result.text))
         }
     }
@@ -105,7 +107,7 @@ extension Engine {
                 + (focus.isEmpty ? "" : "\n\n研究者正在看：\(focus)") + (self.config.focus.isEmpty ? "" : "\n研究者的方向：\(self.config.focus)") + self.profileLine(pid)
                 + (asked.isEmpty ? "" : "\n\n研究者问过的问题：\n\(asked)") + (notes.isEmpty ? "" : "\n\n研究者的批注：\n\(notes)")
                 + "\n\n" + self.prompts.text("_paper_q.md")
-            let c = try await self.call(run, role: "util", messages: [LLMMessage(role: "system", text: self.system(pid)), LLMMessage(role: "user", text: user)])
+            let c = try await self.call(run, role: "util", messages: [LLMMessage(role: "system", text: self.system(pid)), LLMMessage(role: "user", text: self.readingContext(pid) + "\n\n" + user)])
             let list = Array(Engine.parseLines(c.result.text).prefix(6))
             guard !list.isEmpty else { throw LLMError.empty }
             self.store.writeJSON(list, to: self.store.paperDir(pid).appendingPathComponent("questions.json"))

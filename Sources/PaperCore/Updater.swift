@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// 检查 GitHub 上有没有新版本，并在用户同意后下载、替换、重启。
 ///
@@ -56,7 +57,7 @@ public enum Updater {
             guard isNewer(version, than: current) else { continue }
             if let b = best, !isNewer(version, than: b.version) { continue }
             let assets = r["assets"] as? [[String: Any]] ?? []
-            let zip = assets.first { ($0["name"] as? String ?? "").hasSuffix(".zip") }
+            let zip = assets.first { ($0["name"] as? String) == "PaperReader-\(version)-arm64.zip" }
             best = Release(version: version, tag: tag, name: r["name"] as? String ?? tag, notes: r["body"] as? String ?? "", prerelease: pre,
                            page: URL(string: r["html_url"] as? String ?? "") ?? releasesPage,
                            asset: (zip?["browser_download_url"] as? String).flatMap(URL.init(string:)), assetSize: zip?["size"] as? Int ?? 0)
@@ -97,26 +98,34 @@ public enum Updater {
         guard let app = apps.first, let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) else { throw FetchError.failed("安装包里没有找到 App") }
         guard info["CFBundleIdentifier"] as? String == Bundle.main.bundleIdentifier ?? "com.wenjune.paperreader" else { throw FetchError.failed("安装包不是这个 App，已停止更新") }
         guard info["CFBundleShortVersionString"] as? String == r.version else { throw FetchError.failed("安装包的版本号和发布说明对不上，已停止更新") }
-        // 当前 App 用固定证书签名时，新版本必须是同一个证书签的，防止被替换成别人的程序
-        if let mine = signer(Bundle.main.bundleURL), mine != "adhoc", signer(app) != mine {
-            throw FetchError.failed("安装包的签名和当前 App 不一致，已停止更新")
-        }
+        try validateSigningIdentity(current: Bundle.main.bundleURL, update: app)
         progress(1)
         return app
     }
 
-    /// 签名证书的名称；ad-hoc 签名返回 "adhoc"，没有签名返回 nil
-    public static func signer(_ app: URL) -> String? {
-        let p = Process(), pipe = Pipe()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        p.arguments = ["-dvv", app.path]
-        p.standardError = pipe
-        p.standardOutput = pipe
-        guard (try? p.run()) != nil else { return nil }
-        p.waitUntilExit()
-        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        if let line = out.split(separator: "\n").first(where: { $0.hasPrefix("Authority=") }) { return String(line.dropFirst("Authority=".count)) }
-        return out.contains("Signature=adhoc") ? "adhoc" : nil
+    /// 核实待安装内容，并比较已安装 App 与更新包的签名证书。
+    static func validateSigningIdentity(current: URL, update: URL) throws {
+        func certificate(_ url: URL, verify: Bool) -> Data? {
+            var code: SecStaticCode?
+            guard SecStaticCodeCreateWithPath(url as CFURL, SecCSFlags(), &code) == errSecSuccess, let code else { return nil }
+            if verify {
+                let flags = SecCSFlags(rawValue: UInt32(kSecCSStrictValidate | kSecCSCheckAllArchitectures | kSecCSCheckNestedCode))
+                guard SecStaticCodeCheckValidity(code, flags, nil) == errSecSuccess else { return nil }
+            }
+            var info: CFDictionary?
+            let flags = SecCSFlags(rawValue: UInt32(kSecCSSigningInformation))
+            guard SecCodeCopySigningInformation(code, flags, &info) == errSecSuccess,
+                  let values = info as? [String: Any],
+                  let chain = values[kSecCodeInfoCertificates as String] as? [SecCertificate],
+                  let leaf = chain.first else { return nil }
+            return SecCertificateCopyData(leaf) as Data
+        }
+        guard let trusted = certificate(current, verify: true) else {
+            throw FetchError.failed("当前 App 没有可固定的签名证书，请到发布页手动更新")
+        }
+        guard certificate(update, verify: true) == trusted else {
+            throw FetchError.failed("安装包的签名无法验证或与当前 App 的证书不一致")
+        }
     }
 
     /// 生成替换脚本：等当前 App 退出后，用新版本替换原位置的 App 并重新打开。

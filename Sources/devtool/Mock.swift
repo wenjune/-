@@ -174,7 +174,7 @@ final class MockLLM: URLProtocol {
             text = MockLLM.repairFix ? "[" + idx.map { "{\"i\": \($0), \"page\": 2, \"quote\": \"The Transformer allows for significantly more parallelization\"}" }.joined(separator: ",") + "]" : "[]"
         }
         if sys0.contains("身份设定") {
-            text = MockLLM.personaFail ? "不知道" : "**身份**：你是序列建模方向的审稿人，长期评审机器翻译和神经网络结构的会议论文。\n\n**论文类型**：机器学习，新方法。\n\n**来源**：顶级会议论文，按会议审稿的标准。\n\n**评价标准**：\n- 消融是否覆盖每个核心设计\n- 对比是否公平\n\n**读这篇要特别留意**：\n- 提升来自结构还是算力\n\n**语言**：英文，引句保持原文。"
+            text = MockLLM.personaFail ? "不知道" : #"{"lens":"序列建模方向的研究者","types":["方法与实验"],"criteria":["消融是否覆盖每个核心设计","对比是否公平"],"anchors":[{"page":2,"question":"并行化的依据是什么？","visual":true}],"uncertainty":""}"#
         }
         if sys0.contains("中英互译") || sys0.contains("原文是中文就译成英文") { text = "这是译文" }
         if sys0.contains("逐段翻译"), let arr = try? JSONSerialization.jsonObject(with: Data(user.utf8)) as? [[String: Any]] {
@@ -186,8 +186,8 @@ final class MockLLM: URLProtocol {
             text = "好的 {\"concepts\": [{\"name\": \"Self-Attention\", \"kind\": \"方法\", \"note\": \"核心机制\"}, {\"name\": \"序列转换\", \"kind\": \"概念\", \"note\": \"任务\"}], \"related\": [{\"title\": \"Neural Machine Translation by Jointly Learning to Align and Translate\", \"authors\": \"Bahdanau\", \"year\": 2015, \"relation\": \"继承\", \"why\": \"注意力的来源\"}, {\"title\": \"abc\"}]}"
         }
         if sys0.contains("整理成一张思维导图") { text = "- Transformer\n  - 问题\n    - 循环网络难并行\n  - 思路\n    - 只用注意力\n    - ★我的笔记要点" }
-        if sys0.contains("为一位研究者写一份\"带读指引\"") || sys0.contains("为一位研究者写一份“带读指引”") || sys0.contains("带读指引\"。之后 AI 带") {
-            text = "- 读者背景：熟悉三维重建，不熟悉传播学理论\n- 重点讲什么：方法的直觉和适用边界\n- 怎么讲：多举例子\n- 联系 TA 的研究：读到纹理时联系建筑贴图"
+        if sys0.contains("更新阅读偏好") {
+            text = #"{"background":"熟悉三维重建","focus":"方法的直觉和适用边界","style":"多举例子","transfer":"读到纹理时联系建筑贴图"}"#
         }
         if sys0.contains("把研究者零散的读书笔记整理成") { text = MockLLM.tidyShort ? "太短" : "## 概念\n" + (user.components(separatedBy: "<笔记>").last ?? "").replacingOccurrences(of: "</笔记>", with: "") }
         if sys0.contains("像给聪明的外行同事解释；能用例子或类比就用") && sys0.contains("任务：") {
@@ -199,9 +199,14 @@ final class MockLLM: URLProtocol {
             text = String(decoding: (try? JSONSerialization.data(withJSONObject: ["papers": ps, "renames": [["folder": "杂项", "to": "注意力机制", "reason": "名字太宽"]]])) ?? Data(), as: UTF8.self)
         }
         if sys0.contains("拖到了资料库里的一个条目上") { text = (user.components(separatedBy: "拖进来的 PDF").last ?? "").contains("注意力机制") ? "{\"relation\": \"translation\", \"reason\": \"内容对应\"}" : "{\"relation\": \"original\"}" }
-        if sys0.contains("通读阶段") { text = "- 作者称并行化更好【P2 \"The Transformer allows for significantly more parallelization\"】\n- 存疑：长序列代价" }
-        if sys0.contains("复核阶段") { text = MockLLM.noIssues ? "{\"issues\": []}" : "{\"issues\": [\"漏了作者承认的局限（第 9 页）\"]}" }
+        if sys0.contains("通读阶段") {
+            text = #"{"claims":[{"claim":"作者称并行化更好","page":2,"quote":"The Transformer allows for significantly more parallelization","label":""}],"gaps":["长序列代价"]}"#
+        }
+        if sys0.contains("复核阶段") { text = MockLLM.noIssues ? #"{"issues":[],"gaps":[]}"# : #"{"issues":[{"problem":"漏了作者承认的局限","fix":"第 9 页讨论长序列代价"}],"gaps":[]}"# }
         if user.contains("<复核发现的问题>") { text = "- 稿子漏了局限：作者承认长序列代价【P2 \"The Transformer allows for significantly more parallelization\"】" }
+        if sys0.contains("回答研究者本次实际发送的问题") {
+            text += "\n\n可以接着问：\n\n1. 尚未发送的建议问题是什么？\n"
+        }
         if sys0.contains("检索报告") {
             text = "## 概况\n找到的论文覆盖了主要方面。\n\n## 建议先读\n- [1] 最对题"
         }

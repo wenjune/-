@@ -246,20 +246,22 @@ struct PromptSettings: View {
     @State private var showDefault = false
     @State private var version = 0
 
+    @State private var memoryScope = ""
+    @State private var memoryField = 0
+
     var pl: PromptLibrary { state.engine.prompts }
     var items: [PromptItem] { _ = version; return pl.editableItems() }
     static let names = ["_persona.md": "阅读身份", "_system.md": "总原则", "_notes.md": "第 1 步：通读记笔记", "_check.md": "第 3 步：复核", "_fix.md": "第 3 步：复核更正",
                         "_repair.md": "引文修正", "_find_plan.md": "找论文：拟检索式", "_find_more.md": "找论文：补搜", "_find_report.md": "找论文：检索报告", "_screen.md": "筛选打分", "_venue.md": "识别来源和等级",
-                        "_suggest.md": "追问建议", "_paper_q.md": "快捷问题", "_links.md": "整理关联", "_mindmap.md": "思维导图", "_organize.md": "AI 分类", "_guide.md": "生成带读指引", "_tidy.md": "整理笔记", "_explain.md": "解释概念和介绍论文", "_fulltext.md": "联网找全文", "_attach.md": "识别拖入的 PDF", "_profile.md": "总结研究画像", "_translate.md": "翻译选中的文字", "_translate_page.md": "翻译全文", "_translate_terms.md": "翻译术语表"]
+                        "_suggest.md": "追问建议", "_paper_q.md": "快捷问题", "_links.md": "整理关联", "_mindmap.md": "思维导图", "_organize.md": "AI 分类", "_guide.md": "更新阅读记忆", "_tidy.md": "整理笔记", "_explain.md": "解释概念和介绍论文", "_fulltext.md": "联网找全文", "_attach.md": "识别拖入的 PDF", "_profile.md": "总结研究画像", "_translate.md": "翻译选中的文字", "_translate_page.md": "翻译全文", "_translate_terms.md": "翻译术语表"]
 
     var body: some View {
         HSplitView {
             List(selection: Binding(get: { sel }, set: { if let v = $0 { sel = v } })) {
-                Section("AI 带读指引") {
+                Section("阅读记忆") {
                     HStack(spacing: 4) {
-                        Text("按你的方向和习惯").lineLimit(1)
+                        Text("按画像查看或修改").lineLimit(1)
                         Spacer()
-                        if state.config.readingGuide.isEmpty { Text("未生成").font(.caption2).foregroundStyle(.secondary) }
                     }.tag("guide")
                 }
                 Section("阅读边界") {
@@ -341,25 +343,70 @@ struct PromptSettings: View {
     }
 
     /// AI 带读指引：AI 写、研究者可以改
+    func memoryBinding<Value>(_ path: WritableKeyPath<ReadingMemory, Value>) -> Binding<Value> {
+        let scope = memoryScope
+        return Binding(get: { state.config.memory(for: scope)[keyPath: path] }, set: { value in
+            var memory = state.config.memory(for: scope)
+            memory[keyPath: path] = value
+            state.config.readingMemories[scope] = memory
+        })
+    }
+
     var guideDetail: some View {
         let run = state.engine.runs.first { $0.kind == "guide" && $0.isActive }
-        return VStack(alignment: .leading, spacing: 10) {
-            Text("AI 带读指引").font(.headline)
-            Text("AI 根据你的研究方向、研究画像，以及你平时的提问、要求改写时说的话、点开细看的要点、批注和笔记，总结出「带你读论文时该重点讲什么、怎么讲」。每次带读和问答都会带上它，用得越多越贴合你。你可以直接改，改过的内容 AI 更新时会保留。")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            TextEditor(text: $state.config.readingGuide).font(.system(size: 13)).frame(minHeight: 180, maxHeight: .infinity)
-                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(0.3)))
-                .overlay(alignment: .topLeading) {
-                    if state.config.readingGuide.isEmpty { Text("还没有指引。点下面的「让 AI 现在写」，或者先用一段时间，AI 会自动生成。").font(.callout).foregroundStyle(.tertiary).padding(8).allowsHitTesting(false) }
+        let memory = state.config.memory(for: memoryScope)
+        let fields: [(String, WritableKeyPath<ReadingMemory, String>)] = [
+            ("读者背景", \.preferences.background), ("关注重点", \.preferences.focus),
+            ("讲解方式", \.preferences.style), ("研究联系", \.preferences.transfer)
+        ]
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("阅读记忆").font(.headline)
+                Picker("阅读范围", selection: $memoryScope) {
+                    Text("通用／无画像").tag("")
+                    ForEach(state.config.profiles) { Text($0.name.isEmpty ? "未命名画像" : $0.name).tag($0.id) }
                 }
-            Toggle("用一段时间后自动更新（大约每 12 次提问、细看或带读更新一次）", isOn: $state.config.guideAuto)
-            Divider()
-            HStack {
-                Button(state.config.readingGuide.isEmpty ? "让 AI 现在写" : "让 AI 现在更新") { state.updateGuide(manual: true) }.disabled(run != nil)
-                if run != nil { ProgressView().controlSize(.small) }
-                if !state.config.readingGuide.isEmpty { Button("清空") { state.config.readingGuide = "" } }
-                Spacer()
-                if state.config.guideUpdated > 0 { Text("上次更新：" + Date(timeIntervalSince1970: state.config.guideUpdated).formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary) }
+                Text(memoryScope.isEmpty ? "你的通用要求适用于所有论文。这里的 AI 偏好只用于没有画像的论文。" : "此处的要求和偏好用于选了这份画像的论文。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("我的阅读要求").font(.subheadline.weight(.semibold))
+                TextEditor(text: memoryBinding(\.instructions)).font(.system(size: 13)).frame(minHeight: 70)
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.secondary.opacity(0.25)))
+                    .help("可直接修改。AI 更新偏好时会保留这些要求。")
+                Picker("AI 学到的偏好", selection: $memoryField) {
+                    ForEach(fields.indices, id: \.self) { Text(fields[$0].0).tag($0) }
+                }.pickerStyle(.segmented)
+                TextEditor(text: memoryBinding(fields[memoryField].1)).font(.system(size: 13)).frame(minHeight: 75)
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(0.3)))
+                DisclosureGroup("选择可纳入总结的资料") {
+                    Toggle("已发送的问答", isOn: memoryBinding(\.includeQuestions))
+                    Toggle("笔记和批注", isOn: memoryBinding(\.includeNotes))
+                    Text("只会把下方选中的论文资料交给配置的模型，AI 推荐的追问不会计入。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if memory.includeQuestions || memory.includeNotes {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 4) {
+                                ForEach(state.engine.memoryPapers(memoryScope)) { paper in
+                                    let selected = memoryBinding(\.selectedPapers)
+                                    Toggle(paper.title, isOn: Binding(get: { selected.wrappedValue.contains(paper.id) }, set: { on in
+                                        var ids = selected.wrappedValue
+                                        if on { ids.insert(paper.id) } else { ids.remove(paper.id) }
+                                        selected.wrappedValue = ids
+                                    })).lineLimit(2)
+                                }
+                            }
+                        }.frame(maxHeight: 145)
+                    }
+                }
+                Toggle("根据新的阅读互动自动更新 AI 偏好", isOn: $state.config.guideAuto)
+                HStack {
+                    Button("让 AI 更新偏好") { state.updateGuide(scope: memoryScope, manual: true) }.disabled(run != nil)
+                    if run != nil { ProgressView().controlSize(.small) }
+                    Spacer()
+                    if memory.updated > 0 {
+                        Text("上次更新 " + Date(timeIntervalSince1970: memory.updated).formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
     }
@@ -730,11 +777,12 @@ struct PersonalSettings: View {
             Section("偏好") {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("我的研究方向")
-                    Text("一两句话写大方向即可，可以写多个，对所有论文都生效；具体的课题写在上面的研究画像里。AI 会根据它们和你的使用习惯生成「带读指引」（在「提示词」页最上面）。").font(.caption).foregroundStyle(.secondary)
+                    Text("一两句话写大方向即可，可以写多个，对所有论文都生效；具体的课题写在上面的研究画像里。AI 会按画像总结阅读偏好（在「提示词 → 阅读记忆」中查看）。").font(.caption).foregroundStyle(.secondary)
                     TextEditor(text: $state.config.focus).font(.system(size: 12)).frame(height: 56)
                         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.12)))
                 }
                 Toggle("引文自检：没有在原文里找到的引句，自动对照原文修正一次", isOn: $state.config.repairCitations)
+                Toggle("精读时附上关键页截图（模型支持图像时）", isOn: $state.config.attachPageImages)
                 TextField("每次送入的全文字符上限", value: $state.config.maxChars, format: .number.grouping(.never))
                 Text("超出时按模块关注的章节截取。1M 上下文的模型（如 MiniMax-M3.1）可以设到 400000；32k 上下文的模型建议 50000。").font(.caption).foregroundStyle(.secondary)
                 Stepper("同时进行的模型调用：\(state.config.concurrency)", value: $state.config.concurrency, in: 1...8)

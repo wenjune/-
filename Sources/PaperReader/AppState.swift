@@ -42,8 +42,10 @@ struct PaperDetail {
     var isPDF = false
     var hasText = false
     var source = ""
+    var sourceTime: Double?
     var results: [String: ModuleResult] = [:]
     var stale = Set<String>()
+    var olderSource = Set<String>()
     var progress = Progress()
     var notes = ""
     var chat: [ChatMsg] = []
@@ -117,6 +119,7 @@ final class AppState: ObservableObject {
     var pages: PaperPages?
     private var bag = Set<AnyCancellable>()
     private var noteTimer: Timer?
+    private var unsavedNote: (paper: String, text: String)?
     private var toastTimer: Timer?
 
     static let extraTabs = [("links", "关联"), ("notes", "笔记")]
@@ -128,8 +131,8 @@ final class AppState: ObservableObject {
         PromptLibrary(store: store).retireOverrides()
         PromptLibrary(store: store).migrateAdditions()
         PromptLibrary(store: store).mergeAdds()
-        // 带读步骤调整后，旧步骤留下的分析清掉一次（每个资料库只做一次）
-        let cleaned = store.root.appendingPathComponent(".cleaned-retired-v2")
+        // 给仍使用旧版分析的资料库归档历史带读稿。
+        let cleaned = store.root.appendingPathComponent(".archived-retired-v3")
         if !FileManager.default.fileExists(atPath: cleaned.path) { store.cleanRetiredAnalyses(); try? Data().write(to: cleaned) }
         self.store = store
         self.secrets = secrets
@@ -258,6 +261,7 @@ final class AppState: ObservableObject {
             openTabs = t
         }
         if currentID != pid {
+            flushNotes()
             currentID = pid
             pages = nil
             quote = ""
@@ -285,10 +289,12 @@ final class AppState: ObservableObject {
             d.nChars = t.nChars
             d.isPDF = t.isPDF
             d.source = t.source
+            d.sourceTime = t.time
         }
         for m in modules { if let r = store.moduleResult(pid, m.id) { d.results[m.id] = r } }
         for m in modules {
             guard let r = d.results[m.id] else { continue }
+            if let time = d.sourceTime, r.meta.isFromOlderVersion(than: time) { d.olderSource.insert(m.id) }
             let depTimes = m.deps.compactMap { d.results[$0]?.meta.time }
             if let newest = depTimes.max(), newest > r.meta.time + 1 { d.stale.insert(m.id) }
         }
@@ -303,6 +309,7 @@ final class AppState: ObservableObject {
         d.summary = store.readString(pid, "summary.txt").trimmingCharacters(in: .whitespacesAndNewlines)
         d.pdfState = engine.pdfState(pid)
         d.usage = d.results.values.reduce(Usage()) { Usage(input: $0.input + $1.meta.usage.input, output: $0.output + $1.meta.usage.output) }
+        if detail?.sourceTime != d.sourceTime { pages = nil; citeTarget = nil }
         detail = d
         if pages == nil, d.hasText { pages = engine.pages(for: pid) }
     }
@@ -315,7 +322,10 @@ final class AppState: ObservableObject {
 
     func runFinished(_ run: LiveRun) {
         syncBusy()
-        if run.status == .done, ["chat", "dig", "pipeline", "module", "explain"].contains(run.kind) { noteInteraction() }
+        if run.status == .done, let pid = run.paperID, ["chat", "dig", "explain", "module"].contains(run.kind) {
+            let scope = engine.readingScope(pid)
+            if config.guideAuto, engine.shouldUpdateGuide(scope) { updateGuide(scope: scope, manual: false) }
+        }
         if run.status == .error, run.kind != "module" || run.paperID == currentID { show(run.title + "失败：" + run.error) }
         if run.kind == "chat", run.paperID == currentID {
             // 没答出来的问题放回输入框，不用重新打一遍
@@ -408,31 +418,20 @@ final class AppState: ObservableObject {
 
     func importFile(_ url: URL, into pid: String? = nil) {
         guard let data = try? Data(contentsOf: url) else { show("读不了这个文件"); return }
-        var id = pid
-        var created = false
         let name = url.deletingPathExtension().lastPathComponent
-        if id == nil {
-            // 知网下载的文件名是"标题_作者"。先看能不能对上已经导入、还没有全文的题录
-            let stem = name.split(separator: "_").first.map(String.init) ?? name
-            id = store.findWithoutText(matching: [name, stem])
-        }
-        if id == nil {
-            let m = PaperMeta(id: CSVImport.paperID(title: name, url: ""), title: url.lastPathComponent)
-            store.upsert([m])
-            id = m.id
-            created = true
-        }
-        guard let id else { return }
+        let stem = name.split(separator: "_").first.map(String.init) ?? name
+        let existing = pid ?? store.findWithoutText(matching: [name, stem])
+        let new = existing == nil ? PaperMeta(id: CSVImport.paperID(title: name, url: ""), title: url.lastPathComponent) : nil
+        guard let id = existing ?? new?.id else { return }
         Task {
             do {
-                let info = try await engine.ingest(id, data: data, source: "手动导入：\(url.lastPathComponent)")
+                let info = try await engine.ingest(id, data: data, source: "手动导入：\(url.lastPathComponent)", inserting: new)
                 show("全文就绪：\(info.nPages) 页，识别到 \(info.sections.count) 个章节")
                 refreshRow(id)
                 if pid == nil { selection = [id]; open(id) }
                 await refreshStorage(enforce: true)
             } catch {
                 show(error.localizedDescription)
-                if created { store.deletePaper(id); reloadRows() }
             }
         }
     }
@@ -465,6 +464,7 @@ final class AppState: ObservableObject {
 
     func delete(_ ids: [String]) {
         let ids = ids.filter { !engine.isBusy($0) }
+        flushNotes()
         let remote = engine.deleteRemote(ids)
         for id in ids { store.deletePaper(id); engine.forgetSync(id) }
         Task { await remote() }
@@ -491,12 +491,25 @@ final class AppState: ObservableObject {
     func saveNotes(_ text: String) {
         guard let pid = currentID else { return }
         detail?.notes = text
+        unsavedNote = (pid, text)
         noteTimer?.invalidate()
-        noteTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [store] _ in store.writeString(pid, "notes.md", text) }
+        noteTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.flushNotes() }
+        }
+    }
+
+    func flushNotes() {
+        noteTimer?.invalidate()
+        noteTimer = nil
+        guard let pending = unsavedNote else { return }
+        unsavedNote = nil
+        store.writeString(pending.paper, "notes.md", pending.text)
+        engine.scheduleSync(pending.paper)
     }
 
     func excerpt(_ text: String, page: Int? = nil) {
         guard let pid = currentID else { return }
+        flushNotes()
         var notes = store.readString(pid, "notes.md")
         if !notes.isEmpty, !notes.hasSuffix("\n") { notes += "\n" }
         notes += "\n> " + text.replacingOccurrences(of: "\n", with: "\n> ") + (page.map { "【P\($0)】" } ?? "") + "\n"
@@ -549,12 +562,13 @@ final class AppState: ObservableObject {
     /// 最近一轮问答
     var lastExchange: (q: String, a: String)? {
         guard let c = detail?.chat, c.count >= 2, c[c.count - 1].role == "assistant" else { return nil }
-        return (c[c.count - 2].content, c[c.count - 1].content)
+        return (c[c.count - 2].content, c[c.count - 1].answerBody)
     }
 
     /// 把最近一条回答存进笔记
     func saveAnswerToNotes() {
         guard let pid = currentID, let x = lastExchange else { return }
+        flushNotes()
         var notes = store.readString(pid, "notes.md")
         if !notes.isEmpty, !notes.hasSuffix("\n") { notes += "\n" }
         notes += "\n**问：**\(x.q.replacingOccurrences(of: "\n", with: " "))\n\n\(x.a)\n"
@@ -663,25 +677,21 @@ final class AppState: ObservableObject {
         reloadDetail()
     }
 
-    // MARK: 带读指引
-
-    /// 让 AI 根据研究方向、画像和最近的使用痕迹写（或更新）带读指引
-    func updateGuide(manual: Bool) {
-        if manual { guard needModel() else { return } } else { guard config.isConfigured, engine.canWriteGuide else { return } }
-        guard !engine.runs.contains(where: { $0.kind == "guide" && $0.isActive }) else { return }
-        config.guideEvents = 0
-        engine.updateGuide { [weak self] t in
-            guard let self else { return }
-            self.config.readingGuide = t
-            self.config.guideUpdated = Date().timeIntervalSince1970
-            if manual { self.show("带读指引已更新，之后的带读和问答会按它来") }
-        }
+    func setReadingPurpose(_ pid: String, _ purpose: String) {
+        store.updateMeta(pid) { $0.purpose = purpose }
+        paperChanged(pid)
     }
 
-    /// 每次互动（提问、细看、改写、带读）记一次；攒够了就让 AI 更新一次带读指引，越用越贴合
-    func noteInteraction() {
-        config.guideEvents += 1
-        if config.guideAuto, config.guideEvents >= (config.readingGuide.isEmpty ? 4 : 12) { updateGuide(manual: false) }
+    // MARK: 阅读记忆
+
+    func updateGuide(scope: String, manual: Bool) {
+        if manual { guard needModel() else { return } } else { guard config.isConfigured else { return } }
+        guard !engine.runs.contains(where: { $0.kind == "guide" && $0.isActive }) else { return }
+        engine.updateGuide(scope: scope) { [weak self] memory in
+            guard let self else { return }
+            self.config.readingMemories[scope] = memory
+            if manual { self.show("阅读记忆已更新") }
+        }
     }
 
     // MARK: 关联

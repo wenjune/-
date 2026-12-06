@@ -293,7 +293,7 @@ enum MarkdownRenderer {
             } else {
                 head("导师" + (m.model.map { " · \($0)" } ?? ""), .secondaryLabelColor)
             }
-            out.append(render(m.content, pages: pages, Options(size: size)))
+            out.append(render(m.displayContent, pages: pages, Options(size: size)))
         }
         if let live {
             head("导师" + (liveNote.isEmpty ? "" : " · \(liveNote)"), .secondaryLabelColor)

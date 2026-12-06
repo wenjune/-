@@ -469,7 +469,7 @@ struct PDFPane: View {
                    regionMode: state.regionMode, findText: find, findToken: findToken,
                    onAction: handle, onRegion: { data, page in region = (data, page); question = ""; state.regionMode = false },
                    onEdited: { state.store.updateMeta(pid) { $0.pdfEdited = true } }, onFound: { found = $0 },
-                   notes: d.notesList.filter { ($0.layer == "tr") == translated },
+                   notes: d.notesList.filter { ($0.layer == "tr") == translated && $0.canLocate(in: d.sourceTime) },
                    onMark: { n, edit in var n = n; n.layer = translated ? "tr" : nil; state.engine.addNote(pid, n); if edit { editing = n.id; showNotes = true } },
                    onNoteClick: { id in editing = id; showNotes = true }, tool: tool,
                    translationFor: { state.engine.savedTranslation(pid, $0) },
@@ -686,6 +686,8 @@ struct NoteCard: View {
                     Text("第 \(note.page) 页 · " + (["highlight": "高亮", "underline": "下划线", "strike": "删除线"][note.kind] ?? note.kind) + (note.layer == "tr" ? " · 译文" : "")).font(.caption2).foregroundStyle(.secondary)
                     Spacer()
                     Button { state.jump(CiteTarget(page: note.page, range: nil, found: false)) } label: { Image(systemName: "arrow.right.doc.on.clipboard") }.help("跳到原文")
+                        .disabled(!note.canLocate(in: state.detail?.sourceTime))
+                    if !note.canLocate(in: state.detail?.sourceTime) { Text("旧版原文").font(.caption2).foregroundStyle(.secondary) }
                     Button { state.excerpt(note.text + (note.note.isEmpty ? "" : "\n\n批注：" + note.note), page: note.page) } label: { Image(systemName: "note.text.badge.plus") }.help("存入笔记")
                     Button { state.engine.summarizeNote(pid, note.id) } label: { if running { ProgressView().controlSize(.mini) } else { Image(systemName: "sparkles") } }.help("让 AI 总结这段").disabled(running)
                     Button(role: .destructive) { state.engine.deleteNote(pid, note.id) } label: { Image(systemName: "trash") }.help("删除批注")
