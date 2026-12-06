@@ -68,6 +68,11 @@ if args.first == "--links" {
     await Checks.liveLinks(args.count > 1 ? args[1] : "")
     exit(0)
 }
+if args.first == "--guide" {
+    // 用真实配置生成一次带读指引，打印给模型的材料和结果（不保存）
+    await Checks.liveGuide()
+    exit(0)
+}
 if args.first == "--fetch", args.count >= 2 {
     // 用真实配置试一次获取全文（PAPER_DATA_DIR 建议指向副本）
     await Checks.liveFetch(args[1])

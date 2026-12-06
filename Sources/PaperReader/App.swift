@@ -176,6 +176,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if env["PAPER_SHEET"] == "discover" { state?.sheet = .discover }
         // 自检：模拟"主模型额度用尽、暂用备用模型"时侧边栏底部的提示
         if env["PAPER_TEST_FALLBACK"] != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak state] in state?.fallbackLine = "MiniMax-M4 额度用尽，暂用 deepseek-flash，12 月 12 日 02:27 后自动切回" } }
+        // 自检：在带读内容里选中一段文字，看操作条是不是贴着选区
+        if env["PAPER_TEST_ACTION"] == "textsel" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                func find(_ v: NSView) -> ReaderTextView? { (v as? ReaderTextView) ?? v.subviews.lazy.compactMap(find).first }
+                guard let tv = NSApp.windows.compactMap({ $0.contentView.flatMap(find) }).first else { FileHandle.standardError.write(Data("TEXTSEL 没找到文字视图\n".utf8)); return }
+                let r = NSRange(location: 20, length: 30)
+                tv.setSelectedRange(r)
+                tv.showSelectionBar()
+                let sel = tv.firstRect(forCharacterRange: NSRange(location: NSMaxRange(r) - 1, length: 1), actualRange: nil)
+                FileHandle.standardError.write(Data("TEXTSEL selLastLine=\(sel) bar=\(FloatingBar.shared.frame) text=\(tv.selectedText.prefix(20))\n".utf8))
+            }
+        }
         // 自检：启动后相当于点一次"AI 整理"
         if env["PAPER_TEST_ACTION"] == "organize" { DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak state] in state?.organize() } }
         if env["PAPER_SHOW_SETTINGS"] != nil {

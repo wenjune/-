@@ -497,6 +497,7 @@ extension Checks {
             check("按标题找：强制按标题查；中文标题到勾选的中文来源里找，关掉的（万方）不查", tp?.direct == true && cp.queries.contains { $0.q.contains("site:cnki.net") } && cp.queries.contains { $0.q.contains("cqvip.com") } && !cp.queries.contains { $0.q.contains("wanfangdata") })
             check("来源清单：关掉的接口、站点和不限站点的搜索都不查，其余保留；英文要求不加中文站点", ep.queries.map(\.q) == ["x", "x site:openreview.net"], "\(ep.queries.map(\.q))")
             check("来源清单写进给模型的说明：只列出勾选的", Finder.sourceLine(off: ["arxiv", "cnki"]).contains("openalex") && !Finder.sourceLine(off: ["arxiv", "cnki"]).contains("arxiv") && !Finder.sourceLine(off: ["arxiv", "cnki"]).contains("cnki.net") && Finder.sourceLine(off: []).contains("cnki.net（知网）"))
+            check("网络搜索结果的来源用清单里的站点名", Finder.siteName("https://d.wanfangdata.com.cn/periodical/x") == "万方" && Finder.siteName("https://xueshu.baidu.com/usercenter/paper/show?paperid=1") == "百度学术" && Finder.siteName("https://example.org/a") == nil)
             check("只有题录的中文站点能认出来", Finder.entryOnly("https://kns.cnki.net/kcms/detail/x.html") && Finder.entryOnly("https://d.wanfangdata.com.cn/periodical/x") && !Finder.entryOnly("https://arxiv.org/abs/1"))
             // 自动整理正在进行时，手动点的也要真正执行并给出结果
             let autoRun = weng.organize(["p_wf"])
@@ -799,7 +800,7 @@ extension Checks {
         // 网络搜索（DeepSeek 搜索接口）和第二轮补搜
         let ws = Finder.WebSearch(endpoint: URL(string: "https://ds.mock.test/v1/tools/search")!, apiKey: "k")
         let wi = try? await Finder.run(FindQuery(source: "web", q: "算法可见性", yearFrom: 2020), apiKey: "", web: ws, question: "找论文", session: MockLLM.session())
-        check("网络搜索结果解析：摘要、站点、年份，arXiv 链接换成编号，早于起始年份的去掉", wi?.count == 2 && wi?[0].abstract == "本文通过访谈研究创作者如何应对算法可见性。" && wi?[0].venue == "中国知网 2024" && wi?[0].source == "网络"
+        check("网络搜索结果解析：摘要、站点、年份，arXiv 链接换成编号，早于起始年份的去掉", wi?.count == 2 && wi?[0].abstract == "本文通过访谈研究创作者如何应对算法可见性。" && wi?[0].venue == "知网 2024" && wi?[0].source == "网络"
               && wi?[1].id == "ax_2401.01234" && wi?[1].pdfURL == "https://arxiv.org/pdf/2401.01234" && MockLLM.seen.last?.body["ori_question"] as? String == "找论文", "\(String(describing: wi))")
         var noWeb = ""
         do { _ = try await Finder.run(FindQuery(source: "web", q: "x"), apiKey: "", web: nil, session: MockLLM.session()) } catch { noWeb = error.localizedDescription }

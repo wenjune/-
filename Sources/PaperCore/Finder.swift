@@ -133,6 +133,12 @@ public enum Finder {
         Source(id: "cssci", name: "国家哲学社会科学文献中心", site: "ncpssd.cn", chinese: true),
     ]
 
+    /// 链接属于来源清单里的哪个站点（用清单里的名字，比网页自己报的站名干净）
+    public static func siteName(_ url: String) -> String? {
+        guard let host = URL(string: url)?.host else { return nil }
+        return sources.first { !$0.site.isEmpty && (host == $0.site || host.hasSuffix("." + $0.site) || host.hasSuffix($0.site)) }?.name
+    }
+
     /// 只能看到题录、全文要研究者自己登录下载的站点
     public static func entryOnly(_ url: String) -> Bool {
         ["cnki.net", "cnki.com.cn", "wanfangdata", "cqvip.com", "xueshu.baidu.com", "ncpssd.cn"].contains(where: url.contains)
@@ -251,7 +257,7 @@ public enum Finder {
             if let y = yearFrom, date.count >= 4, let year = Int(date.prefix(4)), year < y { return nil }
             let text = (r["summary"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (r["snippet"] as? String ?? "")
             var it = FeedItem(id: "web_" + String(titleKey(url).suffix(40)), title: title, authors: "", abstract: Discover.clean(text), url: url, pdfURL: url.lowercased().hasSuffix(".pdf") ? url : "",
-                              venue: [r["site_name"] as? String ?? URL(string: url)?.host ?? "", String(date.prefix(4))].filter { !$0.isEmpty }.joined(separator: " "), date: date)
+                              venue: [Finder.siteName(url) ?? r["site_name"] as? String ?? URL(string: url)?.host ?? "", String(date.prefix(4))].filter { !$0.isEmpty }.joined(separator: " "), date: date)
             if let g = arxivIDRx.groups(url), let ax = g[1] ?? g[2] {
                 it.id = "ax_\(ax)"
                 it.pdfURL = "https://arxiv.org/pdf/\(ax)"

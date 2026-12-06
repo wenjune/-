@@ -114,6 +114,15 @@ extension Checks {
         print("思维导图：\(r2.status == .done ? "完成" : "失败 " + r2.error)\n\(store.mindmap(pid))")
     }
 
+    @MainActor static func liveGuide() async {
+        let eng = Engine(store: Store(), secrets: FileSecrets())
+        print("—— 给模型的材料 ——\n\(eng.guideMaterial())\n——")
+        var out = ""
+        let r = eng.updateGuide { out = $0 }
+        await r.wait()
+        print(r.status == .done ? "—— 带读指引 ——\n\(out)" : "失败：\(r.error)")
+    }
+
     @MainActor static func liveFetch(_ pid: String) async {
         let store = Store()
         let eng = Engine(store: store, secrets: FileSecrets())
