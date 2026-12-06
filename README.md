@@ -8,7 +8,7 @@
 
 ## 安装
 
-1. 到 [Releases](https://github.com/wenjune/-/releases) 下载最新的 `PaperReader-<版本>-arm64.zip`（需要 Apple 芯片的 Mac，macOS 14 或更新）。
+1. 到 [Releases](https://github.com/wenjune/PaperReadAssistant/releases) 下载最新的 `PaperReader-<版本>-arm64.zip`（需要 Apple 芯片的 Mac，macOS 14 或更新）。
 2. 解压，把「论文带读助手」拖到「应用程序」文件夹。
 3. 第一次打开：这个 App 没有 Apple 开发者签名，系统会拦下来。在「应用程序」里右键点它 →「打开」→「打开」；如果没有这个选项，到「系统设置 → 隐私与安全性」底部点「仍要打开」。只需要做一次。
 4. 打开后在设置里粘贴大模型的 API Key。
