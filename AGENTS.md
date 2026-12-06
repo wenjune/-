@@ -31,3 +31,5 @@
 - 解释和整理笔记在 `Links.swift` 末尾：`Engine.explain`（结果存进 links.json 的 explains 并追加到 notes.md）、`tidyNotes / undoTidy`（备份在 notes.bak.md）。
 - 来源清单：`Finder.sources`，`config.sourcesOff` 是关掉的；`Finder.applySources` 筛检索式并补中文来源；`Finder.entryOnly` 判断只有题录的站点。
 - 图片 PDF 加文字层：`Engine.autoTextLayer`（原文和译文都检查，`needsTextLayer` 判断一半以上的页没有文字才处理）。
+- 提示词只有"修改"一种操作（`custom.json` 的 edits）；以前的 adds 在启动时由 `PromptLibrary.mergeAdds()` 合并进提示词和阅读边界。多篇对比已删除。
+- GitHub 仓库是 `wenjune/PaperReadAssistant`（以前叫 `wenjune/-`，GitHub 会重定向旧地址），`Updater.repo` 和 `release.sh` 的 `REPO` 要一致。

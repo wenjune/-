@@ -7,7 +7,7 @@ import Foundation
 /// - 附件里有一个 PaperReader-<版本号>-arm64.zip，里面是 论文带读助手.app
 /// - 测试版勾选 GitHub 的 prerelease；设置里可以选择是否接收测试版
 public enum Updater {
-    public static let repo = "wenjune/-"
+    public static let repo = "wenjune/PaperReadAssistant"
     public static var releasesPage: URL { URL(string: "https://github.com/\(repo)/releases")! }
     nonisolated(unsafe) public static var apiBase = "https://api.github.com"
 

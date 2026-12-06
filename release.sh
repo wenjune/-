@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-REPO="wenjune/-"
+REPO="wenjune/PaperReadAssistant"
 VERSION=$(tr -d '[:space:]' < VERSION)
 TAG="v$VERSION"
 PRE=true; [ "${1:-}" = "--stable" ] && PRE=false
