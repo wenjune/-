@@ -148,13 +148,14 @@ public final class Store: @unchecked Sendable {
     /// 带读步骤调整之后，旧步骤留下的分析不再使用：直接删掉。旧的"评价与启发"和现在的"审稿评价"同名，按内容识别后删除
     @discardableResult
     public func cleanRetiredAnalyses() -> Int {
-        let retired = ["core", "method", "experiments", "motivation", "profile", "overview", "novelty", "weaknesses", "insights", "quiz"]
+        let retired = ["core", "method", "experiments", "motivation", "profile", "overview", "novelty", "weaknesses", "insights", "quiz", "insight", "review", "realreview"]
         var n = 0
         for pid in library().order {
             let dir = paperDir(pid).appendingPathComponent("analysis")
             guard fm.fileExists(atPath: dir.path) else { continue }
             var drop = retired
-            if let t = try? String(contentsOf: dir.appendingPathComponent("review.md"), encoding: .utf8), t.contains("## 对研究者的启发") { drop.append("review") }
+            // 以前的"思想与方法"和现在的"精读"同名（deep），按内容识别后删除
+            if let t = try? String(contentsOf: dir.appendingPathComponent("deep.md"), encoding: .utf8), ["## 结论靠什么支撑", "## 做法拆解", "## 问题与核心思想"].contains(where: t.contains) { drop.append("deep") }
             for id in drop {
                 for ext in ["md", "json"] {
                     let f = dir.appendingPathComponent("\(id).\(ext)")
@@ -170,28 +171,81 @@ public final class Store: @unchecked Sendable {
     public func collections() -> [PaperCollection] { library().collections ?? [] }
 
     @discardableResult
-    public func addCollection(_ name: String) -> PaperCollection {
+    public func addCollection(_ name: String, parent: String? = nil) -> PaperCollection {
         lock.lock(); defer { lock.unlock() }
         var lib = library()
-        let c = PaperCollection(name: name)
+        let c = PaperCollection(name: name, parent: parent)
         lib.collections = (lib.collections ?? []) + [c]
         saveLibrary(lib)
         return c
     }
 
-    public func renameCollection(_ id: String, _ name: String) {
+    /// 文件夹的完整路径，例如"三维重建 / 建筑立面"
+    public func collectionPath(_ id: String) -> String {
+        let cols = collections()
+        var names: [String] = [], cur: String? = id, guardN = 0
+        while let c = cur, let col = cols.first(where: { $0.id == c }), guardN < 8 { names.insert(col.name, at: 0); cur = col.parent; guardN += 1 }
+        return names.joined(separator: " / ")
+    }
+
+    /// 这个文件夹和它下面所有层级的子文件夹
+    public func collectionTree(_ id: String) -> Set<String> {
+        let cols = collections()
+        var out: Set<String> = [id], grew = true
+        while grew { grew = false; for c in cols where c.parent.map(out.contains) == true && !out.contains(c.id) { out.insert(c.id); grew = true } }
+        return out
+    }
+
+    /// 按层级排好的文件夹（上级在前，子文件夹紧跟在后面），带深度
+    public func collectionOutline() -> [(col: PaperCollection, depth: Int)] {
+        let cols = collections()
+        var out: [(PaperCollection, Int)] = []
+        func walk(_ parent: String?, _ depth: Int) {
+            for c in cols where c.parent == parent || (parent == nil && c.parent != nil && !cols.contains(where: { $0.id == c.parent })) {
+                out.append((c, depth))
+                if depth < 8 { walk(c.id, depth + 1) }
+            }
+        }
+        walk(nil, 0)
+        return out
+    }
+
+    /// 按路径找文件夹，没有的层级就新建（路径用" / "分开）
+    @discardableResult
+    public func collection(path: String) -> PaperCollection? {
+        let names = path.components(separatedBy: "/").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        var parent: String?, last: PaperCollection?
+        for n in names.prefix(4) {
+            let c = collections().first { $0.name == n && $0.parent == parent } ?? addCollection(n, parent: parent)
+            parent = c.id; last = c
+        }
+        return last
+    }
+
+    /// 把文件夹挪到另一个文件夹下面（nil 是挪到最上层）。不能挪到自己或自己的子文件夹里
+    public func moveCollection(_ id: String, under parent: String?) {
+        if let p = parent, collectionTree(id).contains(p) { return }
         lock.lock(); defer { lock.unlock() }
         var lib = library()
-        lib.collections = lib.collections?.map { $0.id == id ? PaperCollection(id: id, name: name) : $0 }
+        lib.collections = lib.collections?.map { c in var c = c; if c.id == id { c.parent = parent }; return c }
         saveLibrary(lib)
     }
 
-    /// 删除文件夹只是取消分类，论文本身不动
+    public func renameCollection(_ id: String, _ name: String) {
+        lock.lock(); defer { lock.unlock() }
+        var lib = library()
+        lib.collections = lib.collections?.map { c in var c = c; if c.id == id { c.name = name }; return c }
+        saveLibrary(lib)
+    }
+
+    /// 删除文件夹不会删论文：里面的论文和子文件夹都归到它的上级（没有上级时论文变成未分类）
     public func deleteCollection(_ id: String) {
         lock.lock(); defer { lock.unlock() }
         var lib = library()
+        let parent = lib.collections?.first { $0.id == id }?.parent
         lib.collections?.removeAll { $0.id == id }
-        for (pid, m) in lib.papers where m.collections?.contains(id) == true { lib.papers[pid]?.collections?.removeAll { $0 == id } }
+        lib.collections = lib.collections?.map { c in var c = c; if c.parent == id { c.parent = parent }; return c }
+        for (pid, m) in lib.papers where m.collections?.contains(id) == true { lib.papers[pid]?.collections = parent.map { [$0] } ?? [] }
         saveLibrary(lib)
     }
 
@@ -422,6 +476,13 @@ public final class Store: @unchecked Sendable {
             cfg.modes = AppConfig.defaultModes
             cfg.moduleRoles = cfg.moduleRoles.filter { ["brief", "method", "experiments", "review", "realreview"].contains($0.key) }
             cfg.configVersion = 6
+        }
+        if cfg.configVersion < 13 {
+            // 带读只留速读和精读
+            cfg.modes = AppConfig.defaultModes
+            if !cfg.modes.contains(where: { $0.id == cfg.defaultMode }) { cfg.defaultMode = "quick" }
+            cfg.moduleRoles = [:]
+            cfg.configVersion = 13
         }
         if cfg.configVersion < 12 {
             // 带读改为：速读 · 思想与方法 · 启发；审稿评价单独放在真实审稿之后

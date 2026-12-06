@@ -93,12 +93,81 @@ public enum Finder {
         p.understanding = "按标题查找（也会列出标题相近的论文）"
         p.queries = [FindQuery(source: "openalex", q: String(t.prefix(200))), FindQuery(source: "web", q: "\"" + String(t.prefix(110)) + "\"")]
         if ascii { p.queries.append(FindQuery(source: "arxiv", q: "ti:\"" + t.replacingOccurrences(of: "\"", with: "") + "\"")) }
-        // 中文标题：再到知网、万方里找
-        else { for site in chineseSites { p.queries.append(FindQuery(source: "web", q: String(t.prefix(90)) + " site:" + site)) } }
-        return p
+        return p   // 中文标题会在 applySources 里补上勾选的中文来源
     }
 
     static let chineseSites = ["cnki.net", "wanfangdata.com.cn"]
+
+    /// 检索来源清单。接口类（arXiv、OpenAlex）直接查它们的接口；站点类用网络搜索加 site: 限定到这个站点。
+    /// 研究者在设置里勾选用哪些：关掉的来源不会去查，也不会让模型为它拟检索式，省时间和额度
+    public struct Source: Identifiable, Hashable, Sendable {
+        public var id: String
+        public var name: String
+        /// 站点域名（接口类和"不限站点"为空）
+        public var site: String
+        public var chinese = false
+        public var hint = ""
+    }
+    public static let sources: [Source] = [
+        Source(id: "openalex", name: "OpenAlex", site: "", hint: "各学科的期刊和会议论文（接口）"),
+        Source(id: "arxiv", name: "arXiv", site: "", hint: "预印本（接口）"),
+        Source(id: "web", name: "网络搜索（不限站点）", site: "", hint: "覆盖面最广，也最杂"),
+        Source(id: "openreview", name: "OpenReview", site: "openreview.net"),
+        Source(id: "acm", name: "ACM Digital Library", site: "dl.acm.org"),
+        Source(id: "cvf", name: "CVF Open Access", site: "openaccess.thecvf.com"),
+        Source(id: "ieee", name: "IEEE Xplore", site: "ieeexplore.ieee.org"),
+        Source(id: "springer", name: "Springer", site: "link.springer.com"),
+        Source(id: "sciencedirect", name: "ScienceDirect", site: "sciencedirect.com"),
+        Source(id: "wiley", name: "Wiley", site: "onlinelibrary.wiley.com"),
+        Source(id: "tandf", name: "Taylor & Francis", site: "tandfonline.com"),
+        Source(id: "sage", name: "SAGE", site: "journals.sagepub.com"),
+        Source(id: "pubmed", name: "PubMed", site: "pubmed.ncbi.nlm.nih.gov"),
+        Source(id: "ssrn", name: "SSRN", site: "ssrn.com"),
+        Source(id: "semantic", name: "Semantic Scholar", site: "semanticscholar.org"),
+        Source(id: "dblp", name: "DBLP", site: "dblp.org"),
+        Source(id: "gscholar", name: "Google 学术", site: "scholar.google.com", hint: "网络搜索不一定收录它的结果页"),
+        Source(id: "cnki", name: "知网", site: "cnki.net", chinese: true),
+        Source(id: "wanfang", name: "万方", site: "wanfangdata.com.cn", chinese: true),
+        Source(id: "cqvip", name: "维普", site: "cqvip.com", chinese: true),
+        Source(id: "baidu", name: "百度学术", site: "xueshu.baidu.com", chinese: true),
+        Source(id: "cssci", name: "国家哲学社会科学文献中心", site: "ncpssd.cn", chinese: true),
+    ]
+
+    /// 只能看到题录、全文要研究者自己登录下载的站点
+    public static func entryOnly(_ url: String) -> Bool {
+        ["cnki.net", "cnki.com.cn", "wanfangdata", "cqvip.com", "xueshu.baidu.com", "ncpssd.cn"].contains(where: url.contains)
+    }
+
+    /// 给模型看的"可以用哪些来源"
+    public static func sourceLine(off: Set<String>) -> String {
+        let on = sources.filter { !off.contains($0.id) }
+        let apis = on.filter { ["openalex", "arxiv"].contains($0.id) }.map(\.id)
+        let sites = on.filter { !$0.site.isEmpty }.map { "\($0.site)（\($0.name)）" }
+        return "这次可以用的来源（没有列出的不要用）：" + (apis + (on.contains { $0.id == "web" } ? ["web（不限站点）"] : [])).joined(separator: "、")
+            + (sites.isEmpty ? "" : "；web 加 site: 可以限定到：" + sites.joined(separator: "、"))
+    }
+
+    /// 按来源清单筛掉不该查的检索式，并保证用中文找时到勾选的中文来源各查一次
+    public static func applySources(_ plan: inout FindPlan, off: Set<String>, requirement: String, hasWeb: Bool) {
+        func site(_ q: String) -> String? { Rx(#"site:\s*([A-Za-z0-9.\-]+)"#).groups(q)?[1] }
+        plan.queries.removeAll { q in
+            switch q.source {
+            case "openalex", "arxiv": return off.contains(q.source)
+            case "web":
+                guard hasWeb else { return true }
+                guard let d = site(q.q) else { return off.contains("web") }
+                // 限定到某个站点：这个站点在清单里而且被关掉了，就不查
+                if let s = sources.first(where: { !$0.site.isEmpty && (d.hasSuffix($0.site) || $0.site.hasSuffix(d)) }) { return off.contains(s.id) }
+                return off.contains("web")
+            default: return false
+            }
+        }
+        guard hasWeb, hasChinese(requirement) else { return }
+        let kw = String(requirement.replacingOccurrences(of: "\n", with: " ").prefix(plan.direct ? 90 : 40))
+        for s in sources where s.chinese && !off.contains(s.id) && !plan.queries.contains(where: { $0.q.contains(s.site) }) {
+            plan.queries.append(FindQuery(source: "web", q: "\(kw) site:\(s.site)"))
+        }
+    }
     static func hasChinese(_ s: String) -> Bool { s.unicodeScalars.contains { $0.value >= 0x4E00 && $0.value <= 0x9FFF } }
 
     /// 标题和输入有多像（0–1），按词重合
@@ -343,7 +412,7 @@ extension Engine {
                 let system = self.prompts.text("_find_plan.md")
                     .replacingOccurrences(of: "{{today}}", with: f.string(from: Date())).replacingOccurrences(of: "{{focus}}", with: focus.isEmpty ? "未填写" : focus)
                 do {
-                    let c = try await self.call(run, role: "util", messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: requirement)], onEvent: { _ in })
+                    let c = try await self.call(run, role: "util", messages: [LLMMessage(role: "system", text: system + "\n\n" + Finder.sourceLine(off: Set(self.config.sourcesOff))), LLMMessage(role: "user", text: requirement)], onEvent: { _ in })
                     if let p = Finder.parsePlan(c.result.text) { plan = p } else { run.addLog("模型没有给出可用的检索计划，改用原话直接检索") }
                 } catch let e as LLMError where e.isAuth {
                     // Key 不对时不要悄悄退回到原话检索，那样结果很差又看不出原因
@@ -354,12 +423,10 @@ extension Engine {
                 try Task.checkCancellation()
             }
             let web = Finder.webSearch(self.config, secrets: self.secrets)
-            if web == nil { plan.queries.removeAll { $0.source == "web" } }
-            // 用中文找：保证到知网、万方里各查一次
-            if given == nil, web != nil, !plan.direct, Finder.hasChinese(requirement) {
-                let kw = String(requirement.replacingOccurrences(of: "\n", with: " ").prefix(40))
-                for site in Finder.chineseSites where !plan.queries.contains(where: { $0.q.contains(site) }) { plan.queries.append(FindQuery(source: "web", q: "\(kw) site:\(site)")) }
-            }
+            // 按设置里的来源清单筛选；用中文找时，保证到勾选的中文来源各查一次
+            if given == nil { Finder.applySources(&plan, off: Set(self.config.sourcesOff), requirement: requirement, hasWeb: web != nil) }
+            else if web == nil { plan.queries.removeAll { $0.source == "web" } }
+            guard !plan.queries.isEmpty else { throw FetchError.failed("没有可用的检索来源：请在「设置 → 来源」里至少勾选一个" + (web == nil ? "（站点类来源需要配置 DeepSeek 的 Key 才能用网络搜索）" : "")) }
             plan.queries.removeAll { $0.round == 2 }
             for i in plan.queries.indices { plan.queries[i].hits = nil; plan.queries[i].error = nil }
             plan.report = ""

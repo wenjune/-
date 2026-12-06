@@ -45,7 +45,6 @@ struct PaperDetail {
     var results: [String: ModuleResult] = [:]
     var stale = Set<String>()
     var progress = Progress()
-    var reviews = ""
     var notes = ""
     var chat: [ChatMsg] = []
     /// 这篇论文的阅读身份（见 PaperCore/Persona.swift）
@@ -88,7 +87,9 @@ final class AppState: ObservableObject {
     @Published var statusFilter = ""
     @Published var tagFilter = ""
     /// 左侧文件夹："" 全部论文，"_none" 未分类，其余是文件夹 id
-    @Published var collectionFilter = ""
+    @Published var collectionFilter = "" { didSet { filterTree = collectionFilter.isEmpty || collectionFilter == "_none" ? [] : store.collectionTree(collectionFilter) } }
+    /// 选中的文件夹和它的所有子文件夹（选中上级时，子文件夹里的论文也列出来）
+    private(set) var filterTree: Set<String> = []
     /// 打开的论文标签页（像 Zotero 一样可以同时打开几篇，点标签切换）。只有当前这篇的 PDF 加载在内存里
     @Published var openTabs: [String] = UserDefaults.standard.stringArray(forKey: "openTabs") ?? [] { didSet { UserDefaults.standard.set(openTabs, forKey: "openTabs") } }
     /// 只看重要程度不低于这个分数的（0 表示不筛）
@@ -118,9 +119,7 @@ final class AppState: ObservableObject {
     private var noteTimer: Timer?
     private var toastTimer: Timer?
 
-    static let extraTabs = [("reviews", "真实审稿"), ("links", "关联"), ("notes", "笔记")]
-    /// 审稿相关的步骤：放在真实审稿之后，一般带读用不到
-    static let reviewSteps: Set<String> = ["review", "realreview"]
+    static let extraTabs = [("links", "关联"), ("notes", "笔记")]
 
     init(store: Store = .shared, secrets: SecretStore = FileSecrets()) {
         // 更新后第一次启动：先备份设置、论文列表和 API Key，再做任何配置升级
@@ -129,7 +128,7 @@ final class AppState: ObservableObject {
         PromptLibrary(store: store).retireOverrides()
         PromptLibrary(store: store).migrateAdditions()
         // 带读步骤调整后，旧步骤留下的分析清掉一次（每个资料库只做一次）
-        let cleaned = store.root.appendingPathComponent(".cleaned-retired-v1")
+        let cleaned = store.root.appendingPathComponent(".cleaned-retired-v2")
         if !FileManager.default.fileExists(atPath: cleaned.path) { store.cleanRetiredAnalyses(); try? Data().write(to: cleaned) }
         self.store = store
         self.secrets = secrets
@@ -182,9 +181,8 @@ final class AppState: ObservableObject {
         r.inCloud = (cloud ?? engine.syncState().cloud).contains(m.id)
         r.hasText = store.hasText(m.id)
         let done = store.doneModules(m.id)
-        let hasReviews = !store.readString(m.id, "reviews.md").isEmpty
         let inMode = Set(config.mode(config.defaultMode).modules)
-        let want = modules.filter { inMode.contains($0.id) && (hasReviews || !$0.needsReviews) }
+        let want = modules.filter { inMode.contains($0.id) }
         r.total = want.count
         r.done = want.filter { done.contains($0.id) }.count
         r.finished = store.progress(m.id).finished
@@ -230,7 +228,7 @@ final class AppState: ObservableObject {
             if !tagFilter.isEmpty, !r.meta.tags.contains(tagFilter) { return false }
             if importanceFilter > 0, (r.meta.importance ?? 0) < importanceFilter { return false }
             if collectionFilter == "_none", !(r.meta.collections ?? []).isEmpty { return false }
-            if !collectionFilter.isEmpty, collectionFilter != "_none", !(r.meta.collections ?? []).contains(collectionFilter) { return false }
+            if !collectionFilter.isEmpty, collectionFilter != "_none", (r.meta.collections ?? []).allSatisfy({ !filterTree.contains($0) }) { return false }
             return q.isEmpty || r.meta.title.lowercased().contains(q) || r.meta.tags.joined(separator: " ").lowercased().contains(q)
         }
         switch sortKey {
@@ -271,8 +269,8 @@ final class AppState: ObservableObject {
         }
         reloadDetail()
         if let tab { self.tab = tab } else if let d = detail {
-            let saved = UserDefaults.standard.string(forKey: "tab:\(pid)").flatMap { t in t == "reviews" || t == "notes" || modules.contains { $0.id == t } ? t : nil }
-            self.tab = saved ?? modules.first { !d.progress.read.contains($0.id) && !$0.needsReviews }?.id ?? modules.first?.id ?? "brief"
+            let saved = UserDefaults.standard.string(forKey: "tab:\(pid)").flatMap { t in t == "links" || t == "notes" || modules.contains { $0.id == t } ? t : nil }
+            self.tab = saved ?? modules.first { !d.progress.read.contains($0.id) }?.id ?? modules.first?.id ?? "brief"
         }
         if showPDF, !store.hasPDF(pid) { ensurePDFForViewing() }
     }
@@ -294,7 +292,6 @@ final class AppState: ObservableObject {
             if let newest = depTimes.max(), newest > r.meta.time + 1 { d.stale.insert(m.id) }
         }
         d.progress = store.progress(pid)
-        d.reviews = store.readString(pid, "reviews.md")
         d.notes = store.readString(pid, "notes.md")
         d.chat = store.chat(pid)
         d.persona = engine.persona(pid)
@@ -317,6 +314,7 @@ final class AppState: ObservableObject {
 
     func runFinished(_ run: LiveRun) {
         syncBusy()
+        if run.status == .done, ["chat", "dig", "pipeline", "module", "explain"].contains(run.kind) { noteInteraction() }
         if run.status == .error, run.kind != "module" || run.paperID == currentID { show(run.title + "失败：" + run.error) }
         if run.kind == "chat", run.paperID == currentID {
             // 没答出来的问题放回输入框，不用重新打一遍
@@ -506,18 +504,18 @@ final class AppState: ObservableObject {
         show("已摘录到笔记")
     }
 
-    func saveReviews(_ text: String) {
-        guard let pid = currentID else { return }
-        store.writeString(pid, "reviews.md", text)
-        detail?.reviews = text
-        refreshRow(pid)
-    }
-
     /// 针对一段选中的文字提问：把它作为引用放进问答栏，等研究者输入问题
     func ask(_ text: String) {
         quote = text
         chatOpen = true
         chatFocus += 1
+    }
+
+    /// 选中一段带读内容，直接让 AI 解释
+    func explainSelection(_ text: String) {
+        quote = text
+        chatOpen = true
+        if !sendChat("用通俗的话解释这段内容：它在说什么、为什么这么说。") { chatFocus += 1 }
     }
 
     /// 正在看的带读部分的标题（不在带读模块上时为空）
@@ -662,6 +660,27 @@ final class AppState: ObservableObject {
         store.updateMeta(pid) { $0.profile = id }
         refreshRow(pid)
         reloadDetail()
+    }
+
+    // MARK: 带读指引
+
+    /// 让 AI 根据研究方向、画像和最近的使用痕迹写（或更新）带读指引
+    func updateGuide(manual: Bool) {
+        if manual { guard needModel() else { return } } else { guard config.isConfigured, engine.canWriteGuide else { return } }
+        guard !engine.runs.contains(where: { $0.kind == "guide" && $0.isActive }) else { return }
+        config.guideEvents = 0
+        engine.updateGuide { [weak self] t in
+            guard let self else { return }
+            self.config.readingGuide = t
+            self.config.guideUpdated = Date().timeIntervalSince1970
+            if manual { self.show("带读指引已更新，之后的带读和问答会按它来") }
+        }
+    }
+
+    /// 每次互动（提问、细看、改写、带读）记一次；攒够了就让 AI 更新一次带读指引，越用越贴合
+    func noteInteraction() {
+        config.guideEvents += 1
+        if config.guideAuto, config.guideEvents >= (config.readingGuide.isEmpty ? 4 : 12) { updateGuide(manual: false) }
     }
 
     // MARK: 关联
@@ -851,7 +870,23 @@ final class AppState: ObservableObject {
     }
 
     func count(in cid: String) -> Int {
-        cid == "" ? rows.count : cid == "_none" ? rows.filter { ($0.meta.collections ?? []).isEmpty }.count : rows.filter { ($0.meta.collections ?? []).contains(cid) }.count
+        if cid == "" { return rows.count }
+        if cid == "_none" { return rows.filter { ($0.meta.collections ?? []).isEmpty }.count }
+        let tree = store.collectionTree(cid)
+        return rows.filter { ($0.meta.collections ?? []).contains(where: tree.contains) }.count
+    }
+
+    func newCollection(_ name: String, under parent: String?) {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !n.isEmpty else { return }
+        store.addCollection(n, parent: parent)
+        reloadRows()
+    }
+
+    func moveCollection(_ id: String, under parent: String?) {
+        store.moveCollection(id, under: parent)
+        filterTree = collectionFilter.isEmpty || collectionFilter == "_none" ? [] : store.collectionTree(collectionFilter)
+        reloadRows()
     }
 
     // MARK: 阅读身份
@@ -867,18 +902,6 @@ final class AppState: ObservableObject {
         guard detail?.hasText == true else { show("请先获取全文"); return }
         engine.regeneratePersona(pid)
         syncBusy()
-    }
-
-    func setPurpose(_ pid: String, _ purpose: String) {
-        let text = purpose.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        // 自己写的目的存下来，下次直接选
-        if !Purpose.all.contains(where: { $0.id == text }), !config.customPurposes.contains(text) {
-            config.customPurposes = Array(([text] + config.customPurposes).prefix(10))
-        }
-        store.updateMeta(pid) { $0.purpose = text }
-        paperChanged(pid)
-        if detail?.results["brief"] != nil { show("阅读目的已改为「\(Purpose.get(purpose).name)」，重新生成速读后生效") }
     }
 
     /// 有模型额度用尽、暂用备用模型时，在侧边栏底部提示
@@ -1069,7 +1092,12 @@ final class AppState: ObservableObject {
         let ids = engine.addFeedItems(items)
         reloadRows()
         show("已加入 \(ids.count) 篇" + (read ? "，开始在后台速读" : ""))
-        if read, needModel() { engine.runBatch(ids, modeID: "quick") } else { engine.runBatch(ids.filter { !store.hasText($0) }, fetchOnly: true) }   // 加进来就自动取全文，取完自动识别来源
+        if read, needModel() { engine.runBatch(ids, modeID: "quick") } else {
+            // 加进来就自动取全文；只有题录的中文文献（知网、万方等）不去试，留给研究者自己下载后拖进来
+            let fetchable = ids.filter { !store.hasText($0) && !Finder.entryOnly(store.meta($0)?.url ?? "") }
+            if !fetchable.isEmpty { engine.runBatch(fetchable, fetchOnly: true) }
+            if fetchable.count < ids.count, config.isConfigured { engine.identifyVenues(); engine.organize(onlyNew: true) }
+        }
         syncBusy()
     }
 

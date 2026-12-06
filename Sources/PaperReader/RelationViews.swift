@@ -43,6 +43,8 @@ struct GraphCanvas: View {
     var graph: RelationGraph
     var positions: [String: CGPoint]
     @Binding var selected: String?
+    /// 节点的右键菜单
+    var menu: (GraphNode) -> AnyView = { _ in AnyView(EmptyView()) }
     @State private var pz = PanZoom()
 
     func point(_ id: String, _ size: CGSize) -> CGPoint {
@@ -84,11 +86,18 @@ struct GraphCanvas: View {
                 }
             }
             .contentShape(Rectangle())
-            .gesture(SpatialTapGesture().onEnded { v in
-                let hit = graph.nodes.min { a, b in dist(point(a.id, geo.size), v.location) < dist(point(b.id, geo.size), v.location) }
-                if let h = hit, dist(point(h.id, geo.size), v.location) < 24 { selected = selected == h.id ? nil : h.id } else { selected = nil }
-            })
+            .onTapGesture { selected = nil }
             .panZoom($pz)
+            .overlay {
+                // 每个节点一个热区：点一下选中并显示信息，右键弹出菜单
+                ForEach(graph.nodes) { n in
+                    Color.clear.frame(width: 34, height: 34).contentShape(Rectangle())
+                        .onTapGesture { selected = selected == n.id ? nil : n.id }
+                        .contextMenu { menu(n) }
+                        .help(n.label)
+                        .position(point(n.id, geo.size))
+                }
+            }
             .overlay(alignment: .bottomTrailing) { ZoomButtons(pz: $pz).padding(10) }
             .overlay {
                 if graph.nodes.isEmpty { Text("还没有可以画的关系。先让 AI 整理论文的关联。").foregroundStyle(.secondary) }
@@ -136,6 +145,186 @@ struct RelatedRow: View {
     }
 }
 
+/// 一块 AI 解释：没解释过时是一个按钮，解释过就显示内容（已经自动记进笔记）
+struct ExplainBlock: View {
+    @EnvironmentObject var state: AppState
+    /// 记在哪篇论文的关联和笔记里
+    var pid: String
+    var kind: String
+    var name: String
+    var label: String
+    var related: PaperLinks.Related? = nil
+
+    var body: some View {
+        let _ = state.engine.linksVersion
+        let key = Engine.explainKey(kind, name)
+        let text = state.store.links(pid)?.explains?[key]
+        let running = state.engine.runs.contains { $0.isActive && $0.kind == "explain" && $0.paperID == pid && $0.moduleID == key }
+        VStack(alignment: .leading, spacing: 3) {
+            if let text {
+                Text(label).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(text).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Text("已记进笔记").font(.caption2).foregroundStyle(.tertiary)
+                    Button("重新解释") { run() }.buttonStyle(.link).font(.caption2).disabled(running)
+                }
+            } else if running {
+                HStack(spacing: 6) { ProgressView().controlSize(.small); Text("\(label)…").font(.caption).foregroundStyle(.secondary) }
+            } else {
+                Button(label) { run() }.controlSize(.small)
+            }
+        }
+    }
+
+    func run() { if state.needModel() { state.engine.explain(pid, kind: kind, name: name, related: related); state.syncBusy() } }
+}
+
+/// 点开一个节点或一行之后看到的信息：是什么、和谁有关，以及可以让 AI 做的事
+struct NodeInfo: View {
+    @EnvironmentObject var state: AppState
+    var node: GraphNode
+    /// 解释记在哪篇论文的笔记里
+    var pid: String
+    var all: (papers: [(id: String, title: String)], links: [String: PaperLinks])
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Chip(text: node.kind == "concept" ? (node.sub.isEmpty ? "概念" : node.sub) : node.kind == "paper" ? "资料库里的论文" : "未收录的论文", color: node.kind == "concept" ? .orange : node.kind == "paper" ? .blue : .secondary)
+                Text(node.label).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            switch node.kind {
+            case "concept":
+                let users = all.links.filter { $0.value.concepts.contains { "c:" + Relations.key($0.name) == node.id } }.map(\.key).sorted()
+                if let note = all.links[pid]?.concepts.first(where: { "c:" + Relations.key($0.name) == node.id })?.note, !note.isEmpty {
+                    Text("在这篇论文里：" + note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                ExplainBlock(pid: pid, kind: "concept", name: node.label, label: "解释这个概念")
+                ExplainBlock(pid: pid, kind: "usage", name: node.label, label: "它在这篇论文里怎么用")
+                if users.count > 1 || users.first != pid {
+                    Text("用到它的论文").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(users, id: \.self) { u in Button(state.store.meta(u)?.title ?? u) { state.openFromAnywhere(u) }.buttonStyle(.link).font(.callout).lineLimit(2) }
+                }
+            case "paper":
+                let sum = state.store.readString(node.id, "summary.txt")
+                let note = state.store.meta(node.id)?.note ?? ""
+                Text(sum.isEmpty ? (note.isEmpty ? "还没有速读过这篇论文。" : note) : sum).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if let v = state.store.meta(node.id)?.venueInfo?.name, !v.isEmpty { Text(v).font(.caption).foregroundStyle(.secondary) }
+                Button("打开这篇论文") { state.openFromAnywhere(node.id) }.controlSize(.small)
+            default:
+                let item = Relations.readNext(papers: all.papers, links: all.links).first { "r:" + $0.key == node.id }
+                if let item {
+                    Text([item.item.authors, item.item.year].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                    if !item.item.why.isEmpty { Text(item.item.why).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                    ExplainBlock(pid: item.citedBy.contains(pid) ? pid : (item.citedBy.first ?? pid), kind: "paper", name: item.item.title, label: "介绍这篇论文", related: item.item)
+                    Button("加入资料库") { state.addRelated(item.item) }.controlSize(.small).help("加进资料库，并自动去找全文")
+                }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 节点的右键菜单
+struct NodeMenu: View {
+    @EnvironmentObject var state: AppState
+    var node: GraphNode
+    var pid: String
+    var all: (papers: [(id: String, title: String)], links: [String: PaperLinks])
+
+    var body: some View {
+        switch node.kind {
+        case "concept":
+            Button("解释这个概念") { run("concept", node.label, nil) }
+            Button("它在这篇论文里怎么用") { run("usage", node.label, nil) }
+        case "paper":
+            Button("打开这篇论文") { state.openFromAnywhere(node.id) }
+        default:
+            if let item = Relations.readNext(papers: all.papers, links: all.links).first(where: { "r:" + $0.key == node.id }) {
+                Button("介绍这篇论文") { run("paper", item.item.title, item.item) }
+                Button("加入资料库") { state.addRelated(item.item) }
+            }
+        }
+        Button("复制名称") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(node.label, forType: .string) }
+    }
+
+    func run(_ kind: String, _ name: String, _ r: PaperLinks.Related?) {
+        if state.needModel() { state.engine.explain(pid, kind: kind, name: name, related: r); state.syncBusy(); state.show("解释完会显示在这里，并自动记进笔记") }
+    }
+}
+
+/// 关联列表里的一个概念：点开看解释和它在这篇论文里的应用
+struct ConceptRow: View {
+    @EnvironmentObject var state: AppState
+    var pid: String
+    var c: PaperLinks.Concept
+    var all: (papers: [(id: String, title: String)], links: [String: PaperLinks])
+    @Binding var expanded: String?
+
+    var others: [String] {
+        let k = Relations.key(c.name)
+        return all.links.filter { $0.key != pid && $0.value.concepts.contains { Relations.key($0.name) == k } }.map(\.key).sorted()
+    }
+
+    var body: some View {
+        let open = expanded == "c:" + c.name
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Chip(text: c.kind.isEmpty ? "概念" : c.kind, color: .orange)
+                Text(c.name).font(.callout.weight(.medium))
+                Spacer(minLength: 0)
+                Image(systemName: open ? "chevron.up" : "chevron.down").font(.caption2).foregroundStyle(.tertiary)
+            }
+            if !c.note.isEmpty { Text(c.note).font(.caption).foregroundStyle(.secondary) }
+            if open { detail }
+        }
+        .padding(8).frame(maxWidth: .infinity, alignment: .leading).background(Color.orange.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        .contentShape(Rectangle())
+        .onTapGesture { expanded = open ? nil : "c:" + c.name }
+        .contextMenu { NodeMenu(node: GraphNode(id: "c:" + Relations.key(c.name), label: c.name, kind: "concept", sub: c.kind, weight: 1), pid: pid, all: all) }
+    }
+
+    @ViewBuilder var detail: some View {
+        ExplainBlock(pid: pid, kind: "concept", name: c.name, label: "解释这个概念")
+        ExplainBlock(pid: pid, kind: "usage", name: c.name, label: "它在这篇论文里怎么用")
+        if !others.isEmpty {
+            FlowLayout(spacing: 4) {
+                Text("资料库里也用到它的：").font(.caption2).foregroundStyle(.secondary)
+                ForEach(others, id: \.self) { o in
+                    Button(String((state.store.meta(o)?.title ?? o).prefix(34))) { state.open(o) }.buttonStyle(.link).font(.caption2)
+                }
+            }
+        }
+    }
+}
+
+/// 关联列表里的一篇相关论文：点开看一段介绍
+struct RelatedDetailRow: View {
+    @EnvironmentObject var state: AppState
+    var pid: String
+    var r: PaperLinks.Related
+    var all: (papers: [(id: String, title: String)], links: [String: PaperLinks])
+    @Binding var expanded: String?
+
+    var body: some View {
+        let open = expanded == "r:" + r.title
+        VStack(alignment: .leading, spacing: 5) {
+            RelatedRow(item: r)
+            if open { detail.padding(.horizontal, 8) }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { expanded = open ? nil : "r:" + r.title }
+    }
+
+    @ViewBuilder var detail: some View {
+        if let hit = Relations.match(r.title, in: all.papers) {
+            let sum = state.store.readString(hit, "summary.txt")
+            Text(sum.isEmpty ? "还没有速读过这篇论文。" : sum).font(.callout)
+        } else {
+            ExplainBlock(pid: pid, kind: "paper", name: r.title, label: "介绍这篇论文", related: r)
+        }
+    }
+}
+
 /// 论文的"关联"页：这篇论文用到的理论和方法、最重要的相关论文，以及它周围的关系图
 struct LinksTab: View {
     @EnvironmentObject var state: AppState
@@ -143,6 +332,8 @@ struct LinksTab: View {
     // 界面自检时可以用环境变量直接切到关系图
     @State private var mode = ProcessInfo.processInfo.environment["PAPER_LINKS_MODE"] == "1" ? 1 : 0
     @State private var selected: String?
+    /// 列表里点开的那一行
+    @State private var expanded: String?
 
     var body: some View {
         if let pid = state.currentID {
@@ -176,25 +367,11 @@ struct LinksTab: View {
             VStack(alignment: .leading, spacing: 10) {
                 if !links.concepts.isEmpty {
                     Text("理论、方法和概念").font(.headline)
-                    ForEach(links.concepts, id: \.self) { c in
-                        let others = all.links.filter { $0.key != pid && $0.value.concepts.contains { Relations.key($0.name) == Relations.key(c.name) } }.map(\.key)
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) { Chip(text: c.kind.isEmpty ? "概念" : c.kind, color: .orange); Text(c.name).font(.callout.weight(.medium)).textSelection(.enabled) }
-                            if !c.note.isEmpty { Text(c.note).font(.caption).foregroundStyle(.secondary) }
-                            if !others.isEmpty {
-                                FlowLayout(spacing: 4) {
-                                    Text("资料库里还有：").font(.caption2).foregroundStyle(.secondary)
-                                    ForEach(others, id: \.self) { o in
-                                        Button(String((state.store.meta(o)?.title ?? o).prefix(34))) { state.open(o) }.buttonStyle(.link).font(.caption2)
-                                    }
-                                }
-                            }
-                        }.padding(8).frame(maxWidth: .infinity, alignment: .leading).background(Color.orange.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                    }
+                    ForEach(links.concepts, id: \.self) { c in ConceptRow(pid: pid, c: c, all: all, expanded: $expanded) }
                 }
                 if !links.related.isEmpty {
                     Text("最重要的相关论文").font(.headline).padding(.top, 4)
-                    ForEach(links.related, id: \.self) { RelatedRow(item: $0) }
+                    ForEach(links.related, id: \.self) { r in RelatedDetailRow(pid: pid, r: r, all: all, expanded: $expanded) }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -205,10 +382,15 @@ struct LinksTab: View {
         let g = Relations.graph(papers: all.papers, links: all.links, focus: pid)
         return VStack(alignment: .leading, spacing: 6) {
             GraphLegend()
-            GraphCanvas(graph: g, positions: Relations.layout(g), selected: $selected)
-                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
-                .onChange(of: selected) { _, s in if let s, s != pid, g.nodes.first(where: { $0.id == s })?.kind == "paper" { state.open(s); selected = nil } }
-            Text("点别的论文可以直接打开；拖动平移，双指捏合缩放。").font(.caption2).foregroundStyle(.tertiary)
+            HStack(alignment: .top, spacing: 8) {
+                GraphCanvas(graph: g, positions: Relations.layout(g), selected: $selected, menu: { n in AnyView(NodeMenu(node: n, pid: pid, all: all).environmentObject(state)) })
+                    .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+                if let n = g.nodes.first(where: { $0.id == selected }) {
+                    ScrollView { NodeInfo(node: n, pid: pid, all: all).padding(10) }
+                        .frame(width: 270).background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+            Text("点一个节点看它的信息，右键可以让 AI 解释；拖动平移，双指捏合缩放。").font(.caption2).foregroundStyle(.tertiary)
         }
     }
 }
@@ -245,49 +427,29 @@ struct GraphPage: View {
             }.padding(.horizontal, 14).padding(.vertical, 8)
             Divider()
             HSplitView {
-                GraphCanvas(graph: g, positions: Relations.layout(g), selected: $selected).frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                GraphCanvas(graph: g, positions: Relations.layout(g), selected: $selected, menu: { n in AnyView(NodeMenu(node: n, pid: contextPaper(n, all), all: all).environmentObject(state)) })
+                    .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
                 inspector(g, all).frame(minWidth: 260, idealWidth: 320, maxWidth: 420, maxHeight: .infinity)
             }
         }
         .frame(minWidth: 760, minHeight: 480)
     }
 
+    /// 在图谱里让 AI 解释时，记到哪篇论文的笔记里：优先正在读的那篇，否则是第一篇用到（或引用）它的
+    func contextPaper(_ n: GraphNode, _ all: (papers: [(id: String, title: String)], links: [String: PaperLinks])) -> String {
+        if n.kind == "paper" { return n.id }
+        let users = all.links.filter { l in
+            n.kind == "concept" ? l.value.concepts.contains { "c:" + Relations.key($0.name) == n.id } : l.value.related.contains { "r:" + Relations.key($0.title) == n.id }
+        }.map(\.key).sorted()
+        if let c = state.currentID, users.contains(c) { return c }
+        return users.first ?? state.currentID ?? ""
+    }
+
     @ViewBuilder func inspector(_ g: RelationGraph, _ all: (papers: [(id: String, title: String)], links: [String: PaperLinks])) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if let n = g.nodes.first(where: { $0.id == selected }) {
-                    Text(n.label).font(.headline).textSelection(.enabled)
-                    let around = g.edges.filter { $0.from == n.id || $0.to == n.id }
-                    switch n.kind {
-                    case "paper":
-                        Button("打开这篇论文") { state.openFromAnywhere(n.id) }
-                        if let l = all.links[n.id] {
-                            if !l.concepts.isEmpty { Text("用到的理论和方法").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
-                            FlowLayout(spacing: 5) { ForEach(l.concepts, id: \.self) { Chip(text: $0.name, color: .orange).help($0.note) } }
-                        }
-                        // 论文和论文之间的边（带"继承、改进、对比"这类关系）
-                        let cited = around.filter { e in g.nodes.first { $0.id == (e.from == n.id ? e.to : e.from) }?.kind != "concept" }
-                        if !cited.isEmpty {
-                            Text("和其他论文的关系").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                            ForEach(cited, id: \.self) { e in
-                                let other = e.from == n.id ? e.to : e.from
-                                if let o = g.nodes.first(where: { $0.id == other }) {
-                                    Button { selected = other } label: { Text("\(e.from == n.id ? "→" : "←") \(e.label.isEmpty ? "引用" : e.label)　\(o.label)").font(.caption).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading) }.buttonStyle(.plain)
-                                }
-                            }
-                        }
-                    case "concept":
-                        Text(n.sub.isEmpty ? "概念" : n.sub).font(.caption).foregroundStyle(.orange)
-                        Text("用到它的论文").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        ForEach(around.map(\.from), id: \.self) { p in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Button(state.store.meta(p)?.title ?? p) { state.openFromAnywhere(p) }.buttonStyle(.link).font(.callout)
-                                if let note = all.links[p]?.concepts.first(where: { "c:" + Relations.key($0.name) == n.id })?.note, !note.isEmpty { Text(note).font(.caption).foregroundStyle(.secondary) }
-                            }
-                        }
-                    default:
-                        if let r = Relations.readNext(papers: all.papers, links: all.links).first(where: { "r:" + $0.key == n.id }) { RelatedRow(item: r.item, citedBy: r.citedBy.count) }
-                    }
+                    NodeInfo(node: n, pid: contextPaper(n, all), all: all)
                     Divider()
                 }
                 let next = Relations.readNext(papers: all.papers, links: all.links)

@@ -9,6 +9,7 @@ final class MockLLM: URLProtocol {
     nonisolated(unsafe) static var failPut = false
     nonisolated(unsafe) static var repairFix = false
     nonisolated(unsafe) static var personaFail = false
+    nonisolated(unsafe) static var tidyShort = false
     nonisolated(unsafe) static var hardQuota = false
     nonisolated(unsafe) static var noIssues = false
     private static let lock = NSLock()
@@ -185,6 +186,13 @@ final class MockLLM: URLProtocol {
             text = "好的 {\"concepts\": [{\"name\": \"Self-Attention\", \"kind\": \"方法\", \"note\": \"核心机制\"}, {\"name\": \"序列转换\", \"kind\": \"概念\", \"note\": \"任务\"}], \"related\": [{\"title\": \"Neural Machine Translation by Jointly Learning to Align and Translate\", \"authors\": \"Bahdanau\", \"year\": 2015, \"relation\": \"继承\", \"why\": \"注意力的来源\"}, {\"title\": \"abc\"}]}"
         }
         if sys0.contains("整理成一张思维导图") { text = "- Transformer\n  - 问题\n    - 循环网络难并行\n  - 思路\n    - 只用注意力\n    - ★我的笔记要点" }
+        if sys0.contains("为一位研究者写一份\"带读指引\"") || sys0.contains("为一位研究者写一份“带读指引”") || sys0.contains("带读指引\"。之后 AI 带") {
+            text = "- 读者背景：熟悉三维重建，不熟悉传播学理论\n- 重点讲什么：方法的直觉和适用边界\n- 怎么讲：多举例子\n- 联系 TA 的研究：读到纹理时联系建筑贴图"
+        }
+        if sys0.contains("把研究者零散的读书笔记整理成") { text = MockLLM.tidyShort ? "太短" : "## 概念\n" + (user.components(separatedBy: "<笔记>").last ?? "").replacingOccurrences(of: "</笔记>", with: "") }
+        if sys0.contains("像给聪明的外行同事解释；能用例子或类比就用") && sys0.contains("任务：") {
+            text = sys0.contains("任务：说明") ? "它用在编码器的每一层【P3 \"The encoder is composed of a stack\"】。" : sys0.contains("任务：用一段话介绍论文") ? "这篇论文提出了注意力对齐。" : "自注意力就是让每个词都去看其他词。"
+        }
         if sys0.contains("帮研究者整理论文资料库") {
             let ids = Rx(#"<论文 id="([^"]+)">"#).all(user).compactMap { m in Range(m.range(at: 1), in: user).map { String(user[$0]) } }
             let ps = ids.map { ["id": $0, "folder": "序列建模", "new": !user.contains("- 序列建模"), "reason": "都在做序列建模"] as [String: Any] }

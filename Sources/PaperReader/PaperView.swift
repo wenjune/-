@@ -37,7 +37,6 @@ struct PaperView: View {
         switch state.tab {
         case "notes": NotesTab()
         case "links": LinksTab()
-        case "reviews": ReviewsTab()
         default: ModuleTab()
         }
     }
@@ -71,7 +70,6 @@ struct HeaderView: View {
                         Chip(text: "全文 \(d.nPages) 页", color: .green)
                         if d.isPDF, d.pdfState != "local" { Chip(text: d.pdfState == "archived" ? "PDF 在云端" : d.pdfState == "released" ? "PDF 已释放" : "无 PDF", color: .blue) }
                     } else { Chip(text: "缺全文", color: .orange) }
-                    PurposeMenu(pid: pid, current: d.meta.purpose ?? state.config.purpose).help("这次为什么读这篇论文。之后生成的分析和问答会按这个目的取舍内容；已经生成的不会变，需要的话重新生成")
                     ProfileMenu(pid: pid, current: d.meta.profile).help("读这篇论文时用哪份研究画像：「对你有什么用」和「启发」会按它来写。在设置 → 带读里新建和修改")
                     if !d.meta.score.isEmpty { Chip(text: "评分 \(d.meta.score)") }
                     if !d.meta.venue.isEmpty { Chip(text: d.meta.venue) }
@@ -120,36 +118,6 @@ struct ProfileMenu: View {
             SettingsLink { Text(state.config.profiles.isEmpty ? "新建研究画像…" : "管理研究画像…") }
         }
         .menuStyle(.borderlessButton).fixedSize()
-    }
-}
-
-struct PurposeMenu: View {
-    @EnvironmentObject var state: AppState
-    var pid: String
-    var current: String
-    @State private var editing = false
-    @State private var draft = ""
-
-    var body: some View {
-        Menu("目的：" + Purpose.get(current).name) {
-            ForEach(Purpose.all) { p in Button(p.name) { state.setPurpose(pid, p.id) } }
-            if !state.config.customPurposes.isEmpty {
-                Divider()
-                ForEach(state.config.customPurposes, id: \.self) { t in Button(t) { state.setPurpose(pid, t) } }
-            }
-            Divider()
-            Button("自定义…") { draft = Purpose.get(current).isCustom ? current : ""; editing = true }
-        }
-        .menuStyle(.borderlessButton).fixedSize().font(.caption)
-        .help("这次为什么读这篇论文。之后生成的分析和问答按这个目的取舍内容；已经生成的不会变，需要的话重新生成")
-        .popover(isPresented: $editing, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("这次读这篇论文是为了什么？").font(.headline)
-                TextField("例如：找可以借鉴的问卷量表；看它的数据集能不能用在我的研究里", text: $draft, axis: .vertical).lineLimit(2...4).textFieldStyle(.roundedBorder)
-                Text("写过的目的会保存在目的菜单里，下次直接选；在设置里可以删除。").font(.caption).foregroundStyle(.secondary)
-                HStack { Spacer(); Button("取消") { editing = false }; Button("使用") { state.setPurpose(pid, draft); editing = false }.keyboardShortcut(.defaultAction).disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty) }
-            }.padding(14).frame(width: 420)
-        }
     }
 }
 
@@ -226,11 +194,8 @@ struct StepBar: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
                     // 对照真实审稿只在有审稿意见时出现
-                    // 带读：速读 · 思想与方法 · 启发；审稿相关的放在后面：真实审稿 · 审稿评价 ·（有审稿意见时）对照真实审稿；最后是笔记
-                    ForEach(state.modules.filter { !AppState.reviewSteps.contains($0.id) }) { m in step(m.id, m.title, icon(m.id)) }
-                    Divider().frame(height: 16).padding(.horizontal, 4)
-                    step("reviews", "真实审稿" + badge("reviews"), nil)
-                    ForEach(state.modules.filter { AppState.reviewSteps.contains($0.id) && (!$0.needsReviews || state.detail?.reviews.isEmpty == false) }) { m in step(m.id, m.title, icon(m.id)) }
+                    // 带读两步：速读、精读；后面是关联和笔记
+                    ForEach(state.modules) { m in step(m.id, m.title, icon(m.id)) }
                     Divider().frame(height: 16).padding(.horizontal, 4)
                     step("links", "关联", nil)
                     step("notes", "笔记" + badge("notes"), nil)
@@ -242,7 +207,6 @@ struct StepBar: View {
 
     func badge(_ id: String) -> String {
         guard let d = state.detail else { return "" }
-        if id == "reviews", !d.reviews.isEmpty { return " ●" }
         if id == "notes", !d.notes.isEmpty { return " ●" }
         return ""
     }
@@ -314,7 +278,7 @@ struct ModuleTab: View {
             }
             .controlSize(.small).padding(.horizontal, 20).padding(.vertical, 5)
             MarkdownView(source: .doc(r.text, streaming: false), pages: state.pages, identity: "\(pid)/\(m.id)",
-                         onCite: state.jump, onAsk: state.ask, onExcerpt: { state.excerpt($0) }, onDig: { state.dig(m.id, $0) })
+                         onCite: state.jump, onAsk: state.ask, onExcerpt: { state.excerpt($0) }, onExplain: { state.explainSelection($0) }, onDig: { state.dig(m.id, $0) })
         }
     }
 
@@ -333,20 +297,25 @@ struct ModuleTab: View {
             if !d.hasText {
                 Image(systemName: "arrow.down.doc").font(.system(size: 34)).foregroundStyle(.secondary)
                 Text("还没有全文").font(.headline)
-                Text("点「获取全文」自动下载（原链接 → OpenReview 内置浏览器 → 按标题检索 arXiv），\n或者把 PDF 拖到这个窗口里。").multilineTextAlignment(.center).foregroundStyle(.secondary)
-                HStack {
-                    Button("获取全文") { state.fetchText() }.disabled(state.engine.activeRun(pid, "fetch") != nil)
-                    Button("选择文件…") { pickFile() }
+                if Finder.entryOnly(d.meta.url) {
+                    // 只有题录的中文文献：全文要自己登录下载
+                    Text("这是一条只有题录的文献。知网、万方、维普这类站点需要登录才能下载全文：\n在来源页面下载 PDF（不要选 CAJ），再拖到这个窗口里。").multilineTextAlignment(.center).foregroundStyle(.secondary)
+                    if !d.meta.note.isEmpty { Text(d.meta.note).font(.callout).frame(maxWidth: 520).padding(10).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8)) }
+                    HStack {
+                        if let u = URL(string: d.meta.url) { Button("打开来源页面") { NSWorkspace.shared.open(u) } }
+                        Button("选择文件…") { pickFile() }
+                    }
+                } else {
+                    Text("点「获取全文」自动查找并下载（原链接、arXiv、开放获取的存放位置、联网搜索），\n或者把 PDF 拖到这个窗口里。").multilineTextAlignment(.center).foregroundStyle(.secondary)
+                    HStack {
+                        Button("获取全文") { state.fetchText() }.disabled(state.engine.activeRun(pid, "fetch") != nil)
+                        Button("选择文件…") { pickFile() }
+                    }
                 }
-            } else if m.needsReviews, d.reviews.isEmpty {
-                Text("需要真实审稿意见").font(.headline)
-                Text("在「真实审稿」里从 OpenReview 获取或粘贴审稿意见，然后回来生成对照分析。").foregroundStyle(.secondary)
-                Button("去获取") { state.setTab("reviews") }
             } else {
                 Text(m.desc).font(.headline).multilineTextAlignment(.center)
                 let missing = m.deps.filter { d.results[$0] == nil }.compactMap { id in state.modules.first { $0.id == id }?.title }
                 if !missing.isEmpty { Text("建议先生成：\(missing.joined(separator: "、"))（会作为参考输入）").foregroundStyle(.secondary) }
-                if m.id == "review" { Text(state.config.reviewStyle == "panel" ? "当前是三位审稿人 + 主审汇总（可在设置里改）" : "当前是单审稿人（可在设置里改成三位审稿人 + 主审汇总）").font(.caption).foregroundStyle(.secondary) }
                 HStack {
                     Button("生成本模块") { state.runModule(m.id) }.keyboardShortcut(.defaultAction)
                     Button("一键带读") { state.runPipeline() }
@@ -357,9 +326,7 @@ struct ModuleTab: View {
     }
 
     func footer(_ d: PaperDetail, _ m: ModuleDef, hasResult: Bool, running: Bool) -> some View {
-        // 带读的几步和审稿的几步各自成一串，"下一步"不会从启发跳到审稿评价
-        let inReview = AppState.reviewSteps.contains(m.id)
-        let seq = state.modules.filter { AppState.reviewSteps.contains($0.id) == inReview && (!$0.needsReviews || !d.reviews.isEmpty) }
+        let seq = state.modules
         let i = seq.firstIndex(of: m) ?? 0
         let prev = i > 0 ? seq[i - 1] : nil, next = i + 1 < seq.count ? seq[i + 1] : nil
         return HStack {
@@ -442,27 +409,55 @@ struct NotesTab: View {
     @State private var text = ""
     /// 0 笔记，1 思维导图，2 词云（界面自检时可以用环境变量指定）
     @State private var mode = Int(ProcessInfo.processInfo.environment["PAPER_NOTES_MODE"] ?? "") ?? 0
+    @State private var editing = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Picker("", selection: $mode) { Text("笔记").tag(0); Text("思维导图").tag(1); Text("词云").tag(2) }.pickerStyle(.segmented).labelsHidden().fixedSize()
-                Text(mode == 0 ? "自动保存为论文文件夹里的 notes.md，支持 Markdown。选中分析或原文里的文字，右键可以摘录到这里。" : mode == 1 ? "存成论文文件夹里的 mindmap.md；拖动平移，双指捏合缩放。" : "带读分析和笔记里出现得最多的词。")
+                Text(mode == 0 ? "自动保存为论文文件夹里的 notes.md。" : mode == 1 ? "存成论文文件夹里的 mindmap.md；拖动平移，双指捏合缩放。" : "带读分析和笔记里出现得最多的词。")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             switch mode {
             case 1: if let pid = state.currentID { MindMapPane(pid: pid) }
             case 2: CloudView(terms: cloudTerms)
-            default:
-                TextEditor(text: $text).font(.system(size: 14)).scrollContentBackground(.hidden)
-                    .padding(8).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                    .onChange(of: text) { _, t in if t != state.detail?.notes { state.saveNotes(t) } }
+            default: notesPane
             }
         }
         .padding(.horizontal, 20).padding(.vertical, 12)
         .onAppear(perform: load)
         .onChange(of: state.currentID) { _, _ in load() }
         .onChange(of: state.detail?.notes) { _, n in if let n, n != text { text = n } }
+    }
+
+    /// 笔记：平时显示排好版的样子，点"编辑"才看到 Markdown 原文；可以让 AI 一键整理
+    @ViewBuilder var notesPane: some View {
+        if let pid = state.currentID {
+            let tidying = state.engine.activeRun(pid, "tidy") != nil
+            let hasBackup = FileManager.default.fileExists(atPath: state.store.paperDir(pid).appendingPathComponent("notes.bak.md").path)
+            HStack(spacing: 8) {
+                Button(editing ? "完成" : "编辑") { editing.toggle() }.keyboardShortcut("e")
+                    .help(editing ? "回到排好版的样子" : "修改笔记（Markdown）")
+                Button { if state.needModel() { editing = false; state.engine.tidyNotes(pid); state.syncBusy() } } label: { Label("AI 整理", systemImage: "wand.and.stars") }
+                    .disabled(tidying || text.trimmingCharacters(in: .whitespacesAndNewlines).count < 30)
+                    .help("把零散的摘录、解释和想法按主题整理成一份结构清晰的笔记；不删内容，整理前的版本可以撤销")
+                if tidying { ProgressView().controlSize(.small); Text("正在整理…").font(.caption).foregroundStyle(.secondary) }
+                if hasBackup, !tidying { Button("撤销整理") { state.engine.undoTidy(pid) }.help("回到 AI 整理之前的笔记") }
+                Spacer()
+            }
+            if editing || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                TextEditor(text: $text).font(.system(size: 14)).scrollContentBackground(.hidden)
+                    .padding(8).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                    .onChange(of: text) { _, t in if t != state.detail?.notes { state.saveNotes(t) } }
+                    .overlay(alignment: .topLeading) {
+                        if text.isEmpty { Text("在这里写笔记。也可以在带读内容或原文里选中文字，点「摘录到笔记」；让 AI 解释过的概念会自动记在这里。").font(.callout).foregroundStyle(.tertiary).padding(14).allowsHitTesting(false) }
+                    }
+            } else {
+                MarkdownView(source: .doc(text, streaming: false), pages: state.pages, identity: "\(pid)/notes", onCite: state.jump, onAsk: state.ask, onExplain: { state.explainSelection($0) })
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                    .padding(.horizontal, -4)
+            }
+        }
     }
 
     var cloudTerms: [(word: String, count: Int)] {
@@ -474,48 +469,6 @@ struct NotesTab: View {
 
     func load() { text = state.detail?.notes ?? "" }
 }
-
-struct ReviewsTab: View {
-    @EnvironmentObject var state: AppState
-    @State private var text = ""
-    @State private var editing = false
-
-    var body: some View {
-        if let pid = state.currentID, let d = state.detail {
-            let isOR = CSVImport.openReviewID(d.meta.url) != nil
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    if isOR {
-                        Button("从 OpenReview 获取审稿意见") { state.engine.fetchReviews(pid); state.syncBusy() }
-                            .disabled(state.engine.activeRun(pid, "openreview") != nil)
-                    }
-                    Button(editing ? "保存" : (d.reviews.isEmpty ? "手动粘贴" : "编辑")) {
-                        if editing { state.saveReviews(text) } else { text = d.reviews }
-                        editing.toggle()
-                    }
-                    Spacer()
-                    Button("生成「对照真实审稿」") { state.setTab("realreview"); state.runModule("realreview") }.disabled(d.reviews.isEmpty || !d.hasText)
-                }
-                if editing {
-                    Text("在浏览器打开论文的 OpenReview 页面，展开全部评论后全选复制，粘贴到下面即可，不用整理格式。").font(.caption).foregroundStyle(.secondary)
-                    TextEditor(text: $text).font(.system(size: 13)).scrollContentBackground(.hidden)
-                        .padding(8).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                } else if d.reviews.isEmpty {
-                    VStack(spacing: 8) {
-                        Spacer()
-                        Text(isOR ? "点上面的按钮，App 会用内置浏览器从 OpenReview 取回评分、审稿意见、作者回复和讨论。\n第一次可能会弹出窗口，需要你完成一次人机验证。" : "这篇论文的链接不是 OpenReview 地址。可以手动粘贴审稿意见。")
-                            .multilineTextAlignment(.center).foregroundStyle(.secondary)
-                        Spacer()
-                    }.frame(maxWidth: .infinity)
-                } else {
-                    MarkdownView(source: .doc(d.reviews, streaming: false), pages: nil, identity: "\(pid)/reviews", onAsk: state.ask, onExcerpt: { state.excerpt($0) })
-                        .padding(.horizontal, -20)
-                }
-            }.padding(.horizontal, 20).padding(.vertical, 10)
-        }
-    }
-}
-
 
 // MARK: - 底部问答栏
 //
@@ -551,7 +504,7 @@ struct ChatDock: View {
                             LiveChat(run: run, msgs: d.chat, pending: state.pendingQuestion, dir: state.store.paperDir(pid), pid: pid)
                         } else {
                             MarkdownView(source: .chat(d.chat, live: nil, note: "", dir: state.store.paperDir(pid)), pages: state.pages, identity: "\(pid)/chat",
-                                         onCite: state.jump, onAsk: state.ask, onExcerpt: { state.excerpt($0) })
+                                         onCite: state.jump, onAsk: state.ask, onExcerpt: { state.excerpt($0) }, onExplain: { state.explainSelection($0) })
                         }
                     }
                     .frame(height: height)

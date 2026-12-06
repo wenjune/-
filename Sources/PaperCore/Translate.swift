@@ -318,59 +318,83 @@ extension Engine {
         }
     }
 
-    /// 纯图片的 PDF（扫描件）：识别每一页的文字，生成带文字层的 PDF 替换原文件，原文件保留为 paper.orig.pdf
+    /// 没有文字层的页占一半以上，就算是图片 PDF（扫描件、导出成图片的译文）
+    public nonisolated static func needsTextLayer(_ url: URL) -> Bool {
+        guard let d = PDFDocument(url: url), d.pageCount > 0 else { return false }
+        let n = min(d.pageCount, 40)
+        let empty = (0..<n).filter { (d.page(at: $0)?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count <= 20 }.count
+        return empty * 2 >= n
+    }
+
+    /// 图片 PDF：识别文字，生成带文字层的 PDF 替换原文件（原文留作 paper.orig.pdf）。translated 为真时处理的是译文 PDF
     @discardableResult
-    public func makeSearchable(_ pid: String) -> LiveRun {
-        start(kind: "ocrpdf", pid: pid, title: "识别扫描件的文字", key: "\(pid):ocrpdf") { [unowned self] run in
-            _ = try await self.buildTextLayer(pid, run)
+    public func makeSearchable(_ pid: String, translated: Bool = false) -> LiveRun {
+        start(kind: "ocrpdf", pid: pid, title: translated ? "识别译文 PDF 的文字" : "识别扫描件的文字", key: "\(pid):ocrpdf\(translated ? ":tr" : "")") { [unowned self] run in
+            _ = try await self.buildTextLayer(pid, run, translated: translated)
         }
     }
 
-    /// 打开论文时调用：PDF 是纯图片、还没有文字层的，自动补上（每次运行每篇只试一次）
+    /// 打开论文、导入或拖入 PDF 之后调用：原文或译文是图片 PDF、还没有文字层的，自动补上，这样才能选中、标注和翻译。
+    /// 每个文件每次运行只检查一次；识别不出文字的文件记下来，以后不再重复尝试
     public func autoTextLayer(_ pid: String) {
-        guard config.autoTextLayer, store.hasPDF(pid), !triedTextLayer.contains(pid), !isBusy(pid) else { return }
-        triedTextLayer.insert(pid)
-        let url = store.pdfURL(pid)
-        Task { @MainActor [weak self] in
-            let scanned = await Task.detached(priority: .utility) { () -> Bool in
-                guard let d = PDFDocument(url: url), d.pageCount > 0 else { return false }
-                return !(0..<min(d.pageCount, 5)).contains { (d.page(at: $0)?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count > 30 }
-            }.value
-            if scanned { self?.makeSearchable(pid) }
+        guard config.autoTextLayer else { return }
+        for tr in [false, true] {
+            let url = tr ? store.translatedPDFURL(pid) : store.pdfURL(pid)
+            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? nil
+            guard let size else { continue }
+            let tag = "\(pid):\(tr):\(size)"
+            guard !triedTextLayer.contains(tag), !store.readString(pid, ".ocr-skip").contains("\(url.lastPathComponent):\(size)") else { continue }
+            triedTextLayer.insert(tag)
+            Task { @MainActor [weak self] in
+                let need = await Task.detached(priority: .utility) { Engine.needsTextLayer(url) }.value
+                if need { self?.makeSearchable(pid, translated: tr) }
+            }
         }
     }
 
-    /// 识别每一页的文字并生成带文字层的 PDF。已经有文字层时返回 false，什么都不做
+    /// 给没有文字的页识别文字并加上文字层（已经有文字的页不动）。不需要处理时返回 false
     @discardableResult
-    func buildTextLayer(_ pid: String, _ run: LiveRun) async throws -> Bool {
-        do {
-            let fm = FileManager.default, url = self.store.pdfURL(pid)
-            guard self.store.hasPDF(pid), let doc = PDFDocument(url: url) else { throw FetchError.failed("本地没有这篇论文的 PDF") }
-            let hasText = (0..<min(doc.pageCount, 5)).contains { (doc.page(at: $0)?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count > 30 }
-            guard !hasText else { return false }
-            run.total = doc.pageCount
-            var lines: [[(CGRect, String)]] = []
-            for i in 0..<doc.pageCount {
-                try Task.checkCancellation()
-                guard let page = doc.page(at: i), let img = PDFLayout.pageImage(page) else { lines.append([]); continue }
-                let box = page.bounds(for: .mediaBox), b = UncheckedBox(img)
-                lines.append(await Task.detached(priority: .utility) { PDFLayout.ocrLines(b.v, box: box) }.value)
-                run.done = i + 1
-            }
-            let tmp = self.store.paperDir(pid).appendingPathComponent(".ocr.pdf")
-            guard PDFLayout.addTextLayer(doc, lines: lines, to: tmp), let check = PDFDocument(url: tmp), check.pageCount == doc.pageCount,
-                  (check.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count > 30 else {
-                try? fm.removeItem(at: tmp)
-                throw FetchError.failed("文字层没有生成成功，原来的 PDF 没有改动")
-            }
-            let orig = self.store.paperDir(pid).appendingPathComponent("paper.orig.pdf")
-            if fm.fileExists(atPath: orig.path) { try fm.removeItem(at: url) } else { try fm.moveItem(at: url, to: orig) }
-            try fm.moveItem(at: tmp, to: url)
-            let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? nil
-            self.store.updateMeta(pid) { $0.pdfBytes = size ?? $0.pdfBytes; $0.pdfEdited = true }
-            self.onPaperChanged?(pid)
-            return true
+    func buildTextLayer(_ pid: String, _ run: LiveRun, translated: Bool = false) async throws -> Bool {
+        let fm = FileManager.default, url = translated ? store.translatedPDFURL(pid) : store.pdfURL(pid)
+        guard fm.fileExists(atPath: url.path), let doc = PDFDocument(url: url) else { throw FetchError.failed("本地没有这个 PDF") }
+        guard Engine.needsTextLayer(url) else { return false }
+        run.total = doc.pageCount
+        var lines: [[(CGRect, String)]] = []
+        for i in 0..<doc.pageCount {
+            try Task.checkCancellation()
+            guard let page = doc.page(at: i), (page.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count <= 20, let img = PDFLayout.pageImage(page) else { lines.append([]); run.done = i + 1; continue }
+            let box = page.bounds(for: .mediaBox), b = UncheckedBox(img)
+            lines.append(await Task.detached(priority: .utility) { PDFLayout.ocrLines(b.v, box: box) }.value)
+            run.done = i + 1
         }
+        let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        guard lines.contains(where: { !$0.isEmpty }) else {
+            // 一个字都没认出来（例如全是图）：记下来，以后不再试
+            store.writeString(pid, ".ocr-skip", store.readString(pid, ".ocr-skip") + "\(url.lastPathComponent):\(size ?? 0)\n")
+            run.addLog("没有识别出文字，保持原样")
+            return false
+        }
+        let tmp = store.paperDir(pid).appendingPathComponent(".ocr.pdf")
+        guard PDFLayout.addTextLayer(doc, lines: lines, to: tmp), let check = PDFDocument(url: tmp), check.pageCount == doc.pageCount,
+              (check.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count > 30 else {
+            try? fm.removeItem(at: tmp)
+            throw FetchError.failed("文字层没有生成成功，原来的 PDF 没有改动")
+        }
+        if translated {
+            try fm.removeItem(at: url)
+        } else {
+            let orig = store.paperDir(pid).appendingPathComponent("paper.orig.pdf")
+            if fm.fileExists(atPath: orig.path) { try fm.removeItem(at: url) } else { try fm.moveItem(at: url, to: orig) }
+        }
+        try fm.moveItem(at: tmp, to: url)
+        if !translated {
+            let newSize = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? nil
+            store.updateMeta(pid) { $0.pdfBytes = newSize ?? $0.pdfBytes; $0.pdfEdited = true }
+        }
+        run.addLog("已加上文字层，可以选中、标注和翻译了")
+        pdfVersion += 1
+        onPaperChanged?(pid)
+        return true
     }
 
     // MARK: 研究画像

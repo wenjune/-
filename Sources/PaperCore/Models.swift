@@ -81,7 +81,9 @@ extension AppConfig {
 public struct PaperCollection: Codable, Identifiable, Hashable, Sendable {
     public var id: String
     public var name: String
-    public init(id: String = "c_" + UUID().uuidString.prefix(8).lowercased(), name: String) { self.id = id; self.name = name }
+    /// 上级文件夹（nil 是最上层）
+    public var parent: String?
+    public init(id: String = "c_" + UUID().uuidString.prefix(8).lowercased(), name: String, parent: String? = nil) { self.id = id; self.name = name; self.parent = parent }
 }
 
 /// PDF 上的批注。存在论文文件夹的 annotations.json 里，不写进 PDF 文件（PDF 保持原样，随时可以重新下载；批注随云端同步）
@@ -280,7 +282,7 @@ public struct AppConfig: Codable, Equatable {
     public var modes: [ReadingMode] = AppConfig.defaultModes
     public var defaultMode: String = "quick"
     /// 配置格式的版本，用于升级旧配置
-    public var configVersion: Int = 12
+    public var configVersion: Int = 13
     /// 从服务商的模型列表接口取到的模型能力（键是 服务商 id|模型名）
     public var modelCaps: [String: ModelCaps] = [:]
     /// 实验审查时附带实验章节的页面截图（需要多模态模型）
@@ -293,6 +295,15 @@ public struct AppConfig: Codable, Equatable {
     public var archive: ArchiveConfig = ArchiveConfig()
     /// 本地缓存上限（MB），0 表示不限制。设置了云存储时指整个本地资料库，超出后把最久没打开的论文整篇移到云端；没有云存储时只管 PDF。
     public var pdfCapMB: Int = 1024
+    /// 找论文时不用的来源（见 Finder.sources）；默认都用
+    public var sourcesOff: [String] = []
+    /// 带读指引：AI 按研究者的方向和使用痕迹总结的侧重点，每次带读和问答都带上；可以手动改
+    public var readingGuide: String = ""
+    /// 用了一段时间后自动更新带读指引
+    public var guideAuto: Bool = true
+    public var guideUpdated: Double = 0
+    /// 上次更新指引之后又有多少次互动（提问、改写、细看、带读）
+    public var guideEvents: Int = 0
     /// 研究画像可以有多份（不同的方向或课题），每份有自己的名字；activeProfile 是默认用的那一份
     public var profiles: [ResearchProfile] = []
     public var activeProfile: String = ""
@@ -321,8 +332,7 @@ public struct AppConfig: Codable, Equatable {
 
     public static let defaultModes: [ReadingMode] = [
         ReadingMode(id: "quick", name: "速读", modules: ["brief"]),
-        ReadingMode(id: "deep", name: "精读", modules: ["brief", "deep", "insight"]),
-        ReadingMode(id: "review", name: "审稿", modules: ["brief", "deep", "review", "realreview"]),
+        ReadingMode(id: "deep", name: "速读 + 精读", modules: ["brief", "deep"]),
     ]
 
     /// 研究者配置三个模型：读论文（roles["strong"]，最好的模型，只用在带读和笔记整理上）、对话（roles["chat"]，不填就用读论文的）、
@@ -389,17 +399,10 @@ public struct Purpose: Identifiable, Hashable {
     public var style: String = Purpose.detailed
     public var isCustom = false
 
-    public static let detailed = "写法：精细。每个要点讲清是什么、为什么、靠什么支撑、局限在哪。每节约 400–800 字，最关键的一节可以更长，各节之间不重复。"
+    public static let detailed = ""
     public static let all = [
-        Purpose(id: "triage", name: "快速阅读", guide: "研究者想用最少的时间弄明白这篇论文讲了什么、值不值得细读。只留理解它必需的内容，细节一律从简。",
-                ask: "值不值得细读的理由；这篇论文最值得带走的一个思路（做法或看问题的角度）；如果细读，最该看哪一两处（带页码）。",
-                style: "写法：凝练。每节 3–4 个要点，每点不超过两句；每节不超过 250 字（不含引句）。只留理解这篇论文必需的内容。"),
-        Purpose(id: "learn", name: "学习论文", guide: "研究者想真正学会这篇论文：读懂核心概念和思路的每一步，能用自己的话讲给同行听，能借鉴到自己的研究里。超出研究者方向的概念要解释清楚。",
-                ask: "读懂它需要先掌握的一两个概念；它的思路里最值得学的一点（怎么想到的、怎么设计的）；最关键的一张图或表该怎么看。",
-                style: "写法：讲解式，像导师带读。先讲是什么、为什么，再讲怎么做；关键的概念、图、表、公式讲清怎么看。每节约 400–800 字，最关键的一节可以更长，各节之间不重复。"),
-        Purpose(id: "review", name: "评审论文", guide: "研究者要对这篇论文写评审或评议。重点看论断和依据是否匹配、缺了什么、需要作者回答什么；优点简要带过。",
-                ask: "最该追问作者的 2–3 个问题，各自指向哪个论断，作者怎样回答会改变判断。",
-                style: "写法：批判式，像严格而公正的审稿人。逐环检查论证：论断靠什么支撑、能支撑到哪一步、有没有别的解释、缺什么检验；问题指向具体的论断并说明严重程度。每节约 400–800 字，最关键的一节可以更长，各节之间不重复。"),
+        Purpose(id: "triage", name: "了解", guide: "研究者想弄明白这篇论文讲了什么、值不值得深入。", style: ""),
+        Purpose(id: "learn", name: "学习", guide: "研究者想真正学会这篇论文：能用自己的话讲给同行听，能借鉴到自己的研究里。超出研究者方向的概念要解释清楚。", style: ""),
     ]
 
     /// 研究者自己写的目的
@@ -413,7 +416,7 @@ public struct Purpose: Identifiable, Hashable {
         if let p = all.first(where: { $0.id == id }) { return p }
         // 旧版本的目的
         switch id {
-        case "use": return all[1]
+        case "use", "review": return all[1]
         default: return custom(id)
         }
     }

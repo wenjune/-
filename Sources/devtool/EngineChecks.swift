@@ -100,9 +100,9 @@ extension Checks {
         check("导入 PDF：页数与章节", info?.nPages == 15 && (info?.sections.count ?? 0) >= 8)
         check("标题是链接时用 PDF 里识别的标题替换", store.meta(m.id)?.title == "Attention Is All You Need", store.meta(m.id)?.title ?? "")
 
-        check("模块定义加载", eng.modules().map(\.id) == ["brief", "deep", "insight", "review", "realreview"], "\(eng.modules().map(\.id))")
+        check("模块定义加载", eng.modules().map(\.id) == ["brief", "deep"], "\(eng.modules().map(\.id))")
         let waves = Engine_waves(eng)
-        check("依赖编排：先速读，再思想与方法，最后启发和审稿评价同一批并行", waves.first == ["brief"] && waves.dropFirst().first == ["deep"] && waves.last?.contains("review") == true && waves.last?.contains("insight") == true && waves.count == 3, "\(waves)")
+        check("依赖编排：先速读，再精读", waves == [["brief"], ["deep"]], "\(waves)")
         check("速读模式只需一次调用", eng.pendingModules(m.id, modeID: "quick") == ["brief"])
 
         MockLLM.reset()
@@ -110,14 +110,12 @@ extension Checks {
         await run.wait()
         check("一键带读完成", run.status == .done, run.error)
         let done = store.doneModules(m.id)
-        check("精读模式：速读、思想与方法、启发", done.sorted() == ["brief", "deep", "insight"], "\(done.sorted())")
+        check("一键带读（速读 + 精读）两步都生成", done.sorted() == ["brief", "deep"], "\(done.sorted())")
         let prof = store.moduleResult(m.id, "brief"), meth = store.moduleResult(m.id, "deep")
         check("速读和方法都用读论文的模型", prof?.meta.model == "mock-strong" && meth?.meta.model == "mock-strong", "\(prof?.meta.model ?? "") \(meth?.meta.model ?? "")")
         check("思考过程单独保存，不混进正文", meth?.meta.think.contains("推理") == true && meth?.text.contains("<think>") == false)
-        MockLLM.reset()
-        await eng.runModule(m.id, "review").wait()
-        let weakReq = MockLLM.seen.first { MockLLM.userText($0).contains("<任务：审稿评价>") }
-        check("评审意见带上了前面的分析", MockLLM.userText(weakReq).contains("前序带读结果") && MockLLM.userText(weakReq).contains("【思想与方法】") && MockLLM.userText(weakReq).contains("【速读】"))
+        let deepReq = MockLLM.seen.first { MockLLM.userText($0).contains("<任务：精读>") }
+        check("精读带上了前面的速读", MockLLM.userText(deepReq).contains("前序带读结果") && MockLLM.userText(deepReq).contains("【速读】"))
         check("一句话总结写入列表摘要", store.readString(m.id, "summary.txt") == "只用注意力机制做序列转换。", store.readString(m.id, "summary.txt"))
         check("再次一键带读不重复生成", eng.pendingModules(m.id, modeID: "deep").isEmpty)
 
@@ -126,21 +124,6 @@ extension Checks {
             check("引文核验：真引句通过、编造的被标出", st.total >= 3 && st.total % 3 == 0 && st.exact == st.missing && st.exact == st.pageOnly, "\(st)")
         } else { check("引文核验", false) }
 
-        // 多审稿人 + AC
-        cfg.reviewStyle = "panel"
-        eng.config = cfg
-        MockLLM.reset()
-        let pr = eng.runModule(m.id, "review")
-        await pr.wait()
-        let panel = store.moduleResult(m.id, "review")
-        check("多审稿人：3 位审稿人 + 主审共 4 次调用", pr.status == .done && MockLLM.seen.count == 4, "\(pr.error) \(MockLLM.seen.count)")
-        check("多审稿人：结果包含三份意见和主审汇总", panel?.text.contains("审稿人 A（问题、理论与贡献）") == true && panel?.text.contains("审稿人 C") == true && panel?.text.contains("# 主审汇总") == true && panel?.meta.style == "panel")
-        check("主审能看到三位审稿人的意见", MockLLM.userText(MockLLM.seen.last).contains("<三位审稿人的意见>") && MockLLM.userText(MockLLM.seen.last).contains("审稿人 B（方法与设计）"))
-        cfg.reviewStyle = "single"
-
-        // 真实审稿对照
-        store.writeString(m.id, "reviews.md", "Reviewer 1: rating 3 ...")
-        check("有真实审稿后，对照模块进入待生成", eng.pendingModules(m.id, modeID: "review").contains("realreview"))
 
         // 问答与图表
         MockLLM.reset()
@@ -285,13 +268,13 @@ extension Checks {
         await cmp.wait()
         check("多篇对比：自动补速读并保存结果", cmp.status == .done && store.compares().count == 1 && store.moduleResult(m2.id, "brief") != nil, cmp.error)
         let md = eng.exportMarkdown(m.id)
-        check("导出 Markdown 含各模块和问答", md.contains("# 思想与方法") && md.contains("# 问答记录") && md.hasPrefix("# Attention Is All You Need"))
+        check("导出 Markdown 含各模块和问答", md.contains("# 精读") && md.contains("# 问答记录") && md.hasPrefix("# Attention Is All You Need"))
         store.writeString(m.id, "notes.md", "这里记一下：位置编码很关键")
         let hits = LibrarySearch.search("位置编码", store: store, modules: eng.modules())
         check("全库搜索命中笔记", hits.contains { $0.place == "notes" && $0.paperID == m.id })
         check("全库搜索命中分析内容和标签", !LibrarySearch.search("模拟输出", store: store, modules: eng.modules()).isEmpty && LibrarySearch.search("测试", store: store, modules: eng.modules()).contains { $0.place == "title" })
         let est = eng.estimate([m2.id], modeID: "deep")
-        check("批量前估算调用次数和 token", est.calls == 2 && est.inputTokens > 20_000, "\(est)")
+        check("批量前估算调用次数和 token", est.calls == 1 && est.inputTokens > 10_000, "\(est)")
 
         // 取消
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "fail500")
@@ -352,18 +335,18 @@ extension Checks {
 
         // 提示词覆盖
         let pl = PromptLibrary(store: s2)
-        check("自带提示词可读", pl.text("_system.md").contains("准确性底线") && pl.modules().count == 5)
+        check("自带提示词可读", pl.text("_system.md").contains("准确性底线") && pl.modules().count == 2)
         let name = "03_deep.md"
         // 旧版本整份覆盖的提示词：移到"旧版改动"保存，不再生效
         try? fm.createDirectory(at: s2.userPromptsDir, withIntermediateDirectories: true)
         try? pl.raw(name).replacingOccurrences(of: "title: 思想与方法", with: "title: 旧改动").write(to: s2.userPromptsDir.appendingPathComponent(name), atomically: true, encoding: .utf8)
         let moved = pl.retireOverrides()
-        check("旧版整份覆盖的提示词移到旧版改动，不再挡住自带的新版本", moved == [name] && pl.modules().first { $0.id == "deep" }?.title == "思想与方法" && fm.fileExists(atPath: s2.userPromptsDir.appendingPathComponent("旧版改动/\(name)").path))
+        check("旧版整份覆盖的提示词移到旧版改动，不再挡住自带的新版本", moved == [name] && pl.modules().first { $0.id == "deep" }?.title == "精读" && fm.fileExists(atPath: s2.userPromptsDir.appendingPathComponent("旧版改动/\(name)").path))
 
         // 配置向后兼容
         let old = Data(#"{"providers":[],"focus":"x","roles":{"strong":{"provider":"a","model":"b"}}}"#.utf8)
         let cfg = lenientDecode(old, default: AppConfig())
-        check("旧版配置缺字段时仍能读取", cfg.focus == "x" && cfg.roles["strong"]?.model == "b" && cfg.maxChars == 160_000 && cfg.modes.count == 3)
+        check("旧版配置缺字段时仍能读取", cfg.focus == "x" && cfg.roles["strong"]?.model == "b" && cfg.maxChars == 160_000 && cfg.modes.count == 2)
     }
 
     @MainActor

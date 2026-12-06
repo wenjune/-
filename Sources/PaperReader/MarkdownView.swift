@@ -13,7 +13,38 @@ struct CiteTarget: Equatable {
 final class ReaderTextView: NSTextView {
     var onAsk: ((String) -> Void)?
     var onExcerpt: ((String) -> Void)?
+    /// 不为空时，选中文字后在旁边弹出操作条（引用提问、解释、摘录、复制）
+    var onExplain: ((String) -> Void)?
     var maxLine: CGFloat = 860
+
+    /// 文字视图在 mouseDown 里跟踪拖选，松开鼠标才返回：这时如果选中了文字，就在选区最后一行下面弹出操作条
+    override func mouseDown(with event: NSEvent) {
+        FloatingBar.shared.close()
+        super.mouseDown(with: event)
+        showSelectionBar()
+    }
+
+    func showSelectionBar() {
+        let text = selectedText
+        guard onExplain != nil, text.count > 1, let w = window else { return }
+        let sel = selectedRange()
+        // firstRect 给的是屏幕坐标：取选区最后一个字所在的那一行
+        let last = firstRect(forCharacterRange: NSRange(location: max(sel.location, NSMaxRange(sel) - 1), length: 1), actualRange: nil)
+        guard last.height > 0, w.screen != nil else { return }
+        let up = NSEvent.mouseLocation
+        let bar = TextSelBar { [weak self] key in
+            FloatingBar.shared.close()
+            switch key {
+            case "ask": self?.onAsk?(String(text.prefix(1500)))
+            case "explain": self?.onExplain?(String(text.prefix(1500)))
+            case "excerpt": self?.onExcerpt?(String(text.prefix(3000)))
+            default:
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+        }
+        FloatingBar.shared.show(bar, at: CGPoint(x: min(max(up.x, last.minX), last.maxX + 40), y: last.minY - 4), below: true, parent: w)
+    }
 
     /// 窗口很宽时把正文收窄到适合阅读的行宽，居中显示
     override func setFrameSize(_ newSize: NSSize) {
@@ -44,6 +75,23 @@ final class ReaderTextView: NSTextView {
     @objc func excerptSelected() { onExcerpt?(String(selectedText.prefix(3000))) }
 }
 
+/// 在带读内容或问答里选中文字后弹出的操作条
+struct TextSelBar: View {
+    var act: (String) -> Void
+    var body: some View {
+        HStack(spacing: 4) {
+            Button { act("ask") } label: { Label("引用提问", systemImage: "quote.bubble") }.help("把这段话引用到下面的问答框，接着输入你的问题")
+            Button("解释") { act("explain") }.help("直接让 AI 用通俗的话解释这段内容")
+            Button("摘录到笔记") { act("excerpt") }
+            Button("复制") { act("copy") }
+        }
+        .controlSize(.small).padding(7)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.15)))
+        .padding(6)
+    }
+}
+
 /// 显示带读内容或问答记录的原生文本视图
 struct MarkdownView: NSViewRepresentable {
     enum Source: Equatable {
@@ -58,6 +106,8 @@ struct MarkdownView: NSViewRepresentable {
     var onCite: (CiteTarget) -> Void = { _ in }
     var onAsk: (String) -> Void = { _ in }
     var onExcerpt: (String) -> Void = { _ in }
+    /// 不为空时，选中文字后弹出操作条，其中"解释"走这里
+    var onExplain: ((String) -> Void)?
     /// 不为空时，每一条列表项后面显示"深挖"入口
     var onDig: ((String) -> Void)?
 
@@ -95,6 +145,7 @@ struct MarkdownView: NSViewRepresentable {
         guard let tv = c.tv else { return }
         tv.onAsk = onAsk
         tv.onExcerpt = onExcerpt
+        tv.onExplain = onExplain
         let fresh = c.identity != identity
         if fresh { c.identity = identity; c.revealed = [] }
         guard fresh || c.source != source || c.hadPages != (pages != nil) else { return }

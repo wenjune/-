@@ -31,7 +31,8 @@ extension Store {
     /// 接受建议：移到建议的文件夹（没有就新建），原来的文件夹里不再有它
     public func acceptSuggestion(_ pid: String) {
         guard let s = meta(pid)?.suggest else { return }
-        let c = collections().first { $0.name == s.folder } ?? addCollection(s.folder)
+        // 建议的是完整路径（例如"三维重建 / 建筑立面"）：有就用，没有的层级新建
+        guard let c = collections().first(where: { collectionPath($0.id) == s.folder }) ?? collection(path: s.folder) else { return }
         updateMeta(pid) { $0.collections = [c.id]; $0.suggest = nil; $0.ignoredSuggest = nil }
     }
 
@@ -49,7 +50,7 @@ extension Store {
     public func acceptRename(_ id: String) {
         guard let r = renames().first(where: { $0.id == id }) else { return }
         renameCollection(id, r.to)
-        for pid in library().order where meta(pid)?.suggest?.folder == r.from { updateMeta(pid) { $0.suggest?.folder = r.to } }
+        for pid in library().order where meta(pid)?.suggest?.folder.contains(r.from) == true { updateMeta(pid) { m in let f = (m.suggest?.folder ?? "").replacingOccurrences(of: r.from, with: r.to); m.suggest?.folder = f } }
         setRenames(renames().filter { $0.id != id })
     }
 }
@@ -85,11 +86,11 @@ extension Engine {
             // 研究者主动要求重新推荐：以前忽略过的不再屏蔽
             if manual { targets.forEach { m in self.store.updateMeta(m.id) { $0.ignoredSuggest = nil; $0.suggest = nil } } }
             let cols = self.store.collections()
-            func names(_ m: PaperMeta) -> String { (m.collections ?? []).compactMap { id in cols.first { $0.id == id }?.name }.joined(separator: "、") }
+            func names(_ m: PaperMeta) -> String { (m.collections ?? []).filter { id in cols.contains { $0.id == id } }.map { self.store.collectionPath($0) }.joined(separator: "、") }
             let folders = cols.map { c in
                 let inside = lib.order.compactMap { lib.papers[$0] }.filter { ($0.collections ?? []).contains(c.id) }
                 // 每个文件夹给几篇代表论文的题目和一句话内容，模型才知道这个文件夹实际装的是什么
-                return "- \(c.name)（\(inside.count) 篇）\n" + inside.prefix(6).map { m in
+                return "- \(self.store.collectionPath(c.id))（\(inside.count) 篇）\n" + inside.prefix(6).map { m in
                     "    · \(m.title.prefix(60))" + { let s = self.store.readString(m.id, "summary.txt"); return s.isEmpty ? "" : "：\(s.prefix(70))" }()
                 }.joined(separator: "\n")
             }.joined(separator: "\n")
@@ -117,14 +118,14 @@ extension Engine {
                         continue
                     }
                     self.organizeNotes[p.id] = nil
-                    let exists = cols.contains { $0.name == p.folder }
+                    let exists = cols.contains { self.store.collectionPath($0.id) == p.folder }
                     if !exists, !proposed.contains(p.folder) { proposed.append(p.folder) }
                     self.store.updateMeta(p.id) { $0.suggest = FolderSuggestion(folder: p.folder, isNew: !exists, reason: p.reason) }
                     self.onPaperChanged?(p.id)
                 }
                 for r in out.renames {
-                    guard let col = cols.first(where: { $0.name == r.from }), !cols.contains(where: { $0.name == r.to }), !renames.contains(where: { $0.id == col.id }) else { continue }
-                    renames.append(FolderRename(id: col.id, from: r.from, to: r.to, reason: r.reason))
+                    guard let col = cols.first(where: { $0.name == r.from || self.store.collectionPath($0.id) == r.from }), !cols.contains(where: { $0.name == r.to }), !r.to.contains("/"), !renames.contains(where: { $0.id == col.id }) else { continue }
+                    renames.append(FolderRename(id: col.id, from: col.name, to: r.to, reason: r.reason))
                 }
                 run.done = n + 1
             }
@@ -141,6 +142,7 @@ extension Engine {
     public func activity(_ pid: String) -> String? {
         if organizing.contains(pid) { return "正在执行 AI 分类" }
         let mine = runs.filter { $0.isActive && $0.paperID == pid }
+        if mine.contains(where: { $0.kind == "explain" }) { return "正在解释" }
         if let m = mine.first(where: { $0.moduleID != nil }) { return "正在执行" + (modules().first { $0.id == m.moduleID }?.title ?? "带读") }
         guard let r = mine.first else { return nil }
         switch r.kind {
@@ -153,6 +155,7 @@ extension Engine {
         case "note": return "正在总结批注"
         case "links": return "正在整理关联"
         case "mindmap": return "正在生成思维导图"
+        case "tidy": return "正在整理笔记"
         case "pipeline", "batch": return store.hasText(pid) ? "正在带读" : "正在获取全文"
         case "questions", "suggest": return nil
         default: return "正在" + r.title
@@ -191,6 +194,7 @@ extension Engine {
         try? FileManager.default.removeItem(at: dest)
         try FileManager.default.copyItem(at: url, to: dest)
         onPaperChanged?(pid)
+        autoTextLayer(pid)   // 外部翻译的 PDF 常常是图片：自动加文字层
     }
 
     public func removeTranslatedPDF(_ pid: String) {

@@ -134,9 +134,10 @@ struct SidebarView: View {
         }
         Button("打标签…（⌘T）") { state.openTags(ids) }
         Menu("移到文件夹") {
-            ForEach(state.collections) { c in
+            ForEach(state.store.collectionOutline(), id: \.col.id) { item in
+                let c = item.col
                 let inside = ids.allSatisfy { id in state.rows.first { $0.id == id }?.meta.collections == [c.id] }
-                Button((inside ? "✓ " : "　 ") + c.name) { state.moveToCollection(ids, c.id) }
+                Button((inside ? "✓ " : "　 ") + String(repeating: "　", count: item.depth) + c.name) { state.moveToCollection(ids, c.id) }
             }
             if !state.collections.isEmpty { Divider(); Button("移到未分类") { state.moveToCollection(ids, nil) } }
             Button("新建文件夹并移进去…") { if let n = askName("新建文件夹", "") { state.newCollection(n); if let c = state.collections.last { state.moveToCollection(ids, c.id) } } }
@@ -325,8 +326,11 @@ struct CollectionsList: View {
             row("", "全部论文", "books.vertical")
             row("_none", "未分类", "tray")
             ScrollView {
-                VStack(spacing: 1) { ForEach(state.collections) { c in row(c.id, c.name, "folder") } }
-            }.frame(height: min(160, CGFloat(state.collections.count) * 27))
+                // 按层级显示：子文件夹缩进排在上级下面；折叠起来的上级不显示子文件夹
+                VStack(spacing: 1) {
+                    ForEach(visibleFolders, id: \.col.id) { item in row(item.col.id, item.col.name, "folder", depth: item.depth, hasKids: state.collections.contains { $0.parent == item.col.id }) }
+                }
+            }.frame(height: min(220, CGFloat(visibleFolders.count) * 27))
             ForEach(state.renames) { r in
                 HStack(spacing: 4) {
                     Image(systemName: "sparkles").font(.system(size: 9)).foregroundStyle(.purple)
@@ -339,10 +343,35 @@ struct CollectionsList: View {
         }.padding(.bottom, 4)
     }
 
-    func row(_ id: String, _ name: String, _ icon: String) -> some View {
+    /// 折叠的文件夹（记住）
+    @AppStorage("collapsedFolders") private var collapsedRaw = ""
+    var collapsed: Set<String> { Set(collapsedRaw.split(separator: ",").map(String.init)) }
+
+    var visibleFolders: [(col: PaperCollection, depth: Int)] {
+        _ = state.collections
+        var hidden: Int?
+        return state.store.collectionOutline().filter { item in
+            if let h = hidden { if item.depth > h { return false } else { hidden = nil } }
+            if collapsed.contains(item.col.id) { hidden = item.depth }
+            return true
+        }
+    }
+
+    func toggle(_ id: String) {
+        var c = collapsed
+        if c.contains(id) { c.remove(id) } else { c.insert(id) }
+        collapsedRaw = c.joined(separator: ",")
+    }
+
+    func row(_ id: String, _ name: String, _ icon: String, depth: Int = 0, hasKids: Bool = false) -> some View {
         let on = state.collectionFilter == id
         return Button { state.collectionFilter = id } label: {
             HStack(spacing: 6) {
+                if depth > 0 { Spacer().frame(width: CGFloat(depth) * 14) }
+                if hasKids {
+                    Image(systemName: collapsed.contains(id) ? "chevron.right" : "chevron.down").font(.system(size: 8, weight: .bold)).frame(width: 10)
+                        .foregroundStyle(on ? Color.white.opacity(0.8) : Color.secondary).contentShape(Rectangle()).onTapGesture { toggle(id) }
+                } else if id.hasPrefix("c_") || depth > 0 { Spacer().frame(width: 10) }
                 Image(systemName: icon).frame(width: 16).foregroundStyle(on ? Color.white : Color.accentColor)
                 Text(name).lineLimit(1)
                 Spacer()
@@ -356,17 +385,40 @@ struct CollectionsList: View {
         .buttonStyle(.plain).padding(.horizontal, 6)
         .dropDestination(for: String.self) { items, _ in
             let ids = items.flatMap { $0.split(separator: "\n").map(String.init) }
+            // 拖过来的是文件夹：放到这个文件夹下面（拖到"全部论文"是挪到最上层）
+            if let f = ids.first, f.hasPrefix("folder:") {
+                guard id != "_none" else { return false }
+                state.moveCollection(String(f.dropFirst(7)), under: id.isEmpty ? nil : id)
+                return true
+            }
             guard !ids.isEmpty, id != "" else { return false }
             // 拖动就是移动：论文只留在拖到的这个文件夹里
             state.moveToCollection(ids, id == "_none" ? nil : id)
             return true
         } isTargeted: { target = $0 ? id : (target == id ? nil : target) }
+        .modifier(FolderDrag(id: id))
         .contextMenu {
             if !id.isEmpty, id != "_none" {
+                Button("新建子文件夹…") { if let n = askName("在「\(name)」下新建文件夹", "") { state.newCollection(n, under: id) } }
                 Button("重命名…") { if let n = askName("重命名文件夹", name) { state.renameCollection(id, n) } }
-                Button("删除文件夹（论文不会被删除）", role: .destructive) { state.deleteCollection(id) }
+                Menu("移到…") {
+                    Button("最上层") { state.moveCollection(id, under: nil) }
+                    let banned = state.store.collectionTree(id)
+                    ForEach(state.store.collectionOutline().filter { !banned.contains($0.col.id) }, id: \.col.id) { item in
+                        Button(String(repeating: "　", count: item.depth) + item.col.name) { state.moveCollection(id, under: item.col.id) }
+                    }
+                }
+                Button("删除文件夹（论文和子文件夹归到上一级）", role: .destructive) { state.deleteCollection(id) }
             }
         }
+    }
+}
+
+/// 文件夹可以拖到另一个文件夹上，变成它的子文件夹
+struct FolderDrag: ViewModifier {
+    var id: String
+    func body(content: Content) -> some View {
+        if id.isEmpty || id == "_none" { content } else { content.draggable("folder:" + id) }
     }
 }
 

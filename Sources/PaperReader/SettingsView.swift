@@ -36,7 +36,7 @@ struct ModelSettings: View {
     @State private var advanced = false
 
     static let roles: [(String, String, String)] = [
-        ("strong", "读论文", "速读、思想与方法、启发、审稿评价、多篇对比，以及笔记整理（整理批注、思维导图）。把最好的模型放在这里"),
+        ("strong", "读论文", "速读、精读、多篇对比，以及笔记整理（AI 整理笔记、整理批注、思维导图）。把最好的模型放在这里"),
         ("chat", "对话", "问答、逐点深挖、框选图表讲解、单条批注的总结。不填就用读论文的模型"),
         ("util", "杂活", "翻译、找论文和筛选、AI 分类、识别来源和等级、整理关联、找全文、追问建议等。选一个又快又便宜的；不填就用对话的模型"),
         ("backup", "备用", "上面的模型额度用尽或被限流时自动切过来，额度恢复后自动切回。不填则不启用"),
@@ -212,29 +212,14 @@ struct ReadingSettings: View {
 
     var body: some View {
         Form {
-            Section("阅读模式") {
-                Picker("一键带读默认使用", selection: $state.config.defaultMode) { ForEach(state.config.modes) { Text($0.name).tag($0.id) } }
-                ForEach($state.config.modes) { $mode in
-                    DisclosureGroup("\(mode.name)：" + mode.modules.compactMap { id in state.modules.first { $0.id == id }?.title }.joined(separator: " → ")) {
-                        ForEach(state.modules) { m in
-                            Toggle("\(m.order). \(m.title)", isOn: Binding(get: { mode.modules.contains(m.id) }, set: { on in
-                                if on { mode.modules.append(m.id) } else { mode.modules.removeAll { $0 == m.id } }
-                            }))
-                        }
-                    }
-                }
+            Section("一键带读") {
+                Picker("默认做到哪一步", selection: $state.config.defaultMode) { ForEach(state.config.modes) { Text($0.name).tag($0.id) } }
+                Text("速读几分钟读懂一篇论文；精读和速读思路一样，但讲得更细、更深。两步都可以单独生成。").font(.caption).foregroundStyle(.secondary)
             }
-            Section("深读流程") {
-                Toggle("分三步深读：先通读记笔记，再逐节撰写，最后对照原文复核", isOn: $state.config.deepWorkflow)
+            Section("流程") {
+                Toggle("先通读记笔记，再撰写；精读写完后核对和原文是否一致", isOn: $state.config.deepWorkflow)
                 Toggle("导入纯图片的 PDF（扫描件）时自动加文字层", isOn: $state.config.autoTextLayer)
-                Text("每一步先通读记笔记，再撰写；思想与方法、启发、审稿评价写完后还会核对和原文是否一致，不一致的地方在末尾写出更正。速读求快，不做复核。关掉后每一步一次写完，更快但更容易出错。").font(.caption).foregroundStyle(.secondary)
-            }
-            Section("审稿评价") {
-                Picker("方式", selection: $state.config.reviewStyle) {
-                    Text("单审稿人").tag("single")
-                    Text("三位审稿人 + 主审汇总").tag("panel")
-                }
-                Text("「审稿评价」这一步可以由一位审稿人写，也可以由三位审稿人分别侧重问题与贡献、方法与设计、证据与结论独立审稿，再由主审对照原文裁决分歧。后者更接近真实审稿，消耗约为 4 倍。").font(.caption).foregroundStyle(.secondary)
+                Text("精读写完后会核对和原文是否一致，不一致的地方在末尾写出更正；速读求快，不做这一步。关掉后每一步一次写完，更快但更容易出错。").font(.caption).foregroundStyle(.secondary)
             }
             Section("追问的快捷问题（每行一个）") {
                 TextEditor(text: $asks).frame(height: 90).font(.system(size: 12))
@@ -251,7 +236,7 @@ struct ReadingSettings: View {
 struct PromptSettings: View {
     @EnvironmentObject var state: AppState
     // 界面自检时可以用环境变量指定选中哪一项、是否展开修改区
-    @State private var sel = ProcessInfo.processInfo.environment["PAPER_PROMPT_SEL"] ?? "m:brief"
+    @State private var sel = ProcessInfo.processInfo.environment["PAPER_PROMPT_SEL"] ?? "guide"
     /// 每一项正在编辑、还没保存的内容（切换到别的项不会丢）
     @State private var drafts: [String: String] = [:]
     @State private var addDrafts: [String: String] = [:]
@@ -265,11 +250,18 @@ struct PromptSettings: View {
     var items: [PromptItem] { _ = version; return pl.editableItems() }
     static let names = ["_persona.md": "阅读身份", "_system.md": "总原则", "_notes.md": "第 1 步：通读记笔记", "_check.md": "第 3 步：复核", "_fix.md": "第 3 步：复核更正",
                         "_repair.md": "引文修正", "_find_plan.md": "找论文：拟检索式", "_find_more.md": "找论文：补搜", "_find_report.md": "找论文：检索报告", "_screen.md": "筛选打分", "_venue.md": "识别来源和等级",
-                        "_suggest.md": "追问建议", "_paper_q.md": "快捷问题", "_panel_r1.md": "审稿人 A", "_panel_r2.md": "审稿人 B", "_panel_r3.md": "审稿人 C", "_panel_ac.md": "主审汇总"]
+                        "_suggest.md": "追问建议", "_paper_q.md": "快捷问题", "_links.md": "整理关联", "_mindmap.md": "思维导图", "_organize.md": "AI 分类", "_guide.md": "生成带读指引", "_tidy.md": "整理笔记", "_explain.md": "解释概念和介绍论文", "_fulltext.md": "联网找全文", "_attach.md": "识别拖入的 PDF", "_profile.md": "总结研究画像", "_translate.md": "翻译选中的文字", "_translate_page.md": "翻译全文", "_translate_terms.md": "翻译术语表"]
 
     var body: some View {
         HSplitView {
             List(selection: Binding(get: { sel }, set: { if let v = $0 { sel = v } })) {
+                Section("AI 带读指引") {
+                    HStack(spacing: 4) {
+                        Text("按你的方向和习惯").lineLimit(1)
+                        Spacer()
+                        if state.config.readingGuide.isEmpty { Text("未生成").font(.caption2).foregroundStyle(.secondary) }
+                    }.tag("guide")
+                }
                 Section("阅读边界") {
                     HStack(spacing: 4) {
                         Text("要这样写 / 不要这样写").lineLimit(1)
@@ -278,7 +270,7 @@ struct PromptSettings: View {
                         if pl.rulesEdited { Text("已修改").font(.caption2).foregroundStyle(.orange) }
                     }.tag("rules")
                 }
-                ForEach(["带读步骤", "阅读目的", "问答与工具"], id: \.self) { g in
+                ForEach(["带读步骤", "问答与工具"], id: \.self) { g in
                     Section(g) {
                         ForEach(items.filter { $0.group == g }) { it in
                             HStack(spacing: 4) {
@@ -353,8 +345,34 @@ struct PromptSettings: View {
         }
     }
 
+    /// AI 带读指引：AI 写、研究者可以改
+    var guideDetail: some View {
+        let run = state.engine.runs.first { $0.kind == "guide" && $0.isActive }
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("AI 带读指引").font(.headline)
+            Text("AI 根据你的研究方向、研究画像，以及你平时的提问、要求改写时说的话、点开细看的要点、批注和笔记，总结出「带你读论文时该重点讲什么、怎么讲」。每次带读和问答都会带上它，用得越多越贴合你。你可以直接改，改过的内容 AI 更新时会保留。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextEditor(text: $state.config.readingGuide).font(.system(size: 13)).frame(minHeight: 180, maxHeight: .infinity)
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(0.3)))
+                .overlay(alignment: .topLeading) {
+                    if state.config.readingGuide.isEmpty { Text("还没有指引。点下面的「让 AI 现在写」，或者先用一段时间，AI 会自动生成。").font(.callout).foregroundStyle(.tertiary).padding(8).allowsHitTesting(false) }
+                }
+            Toggle("用一段时间后自动更新（大约每 12 次提问、细看或带读更新一次）", isOn: $state.config.guideAuto)
+            Divider()
+            HStack {
+                Button(state.config.readingGuide.isEmpty ? "让 AI 现在写" : "让 AI 现在更新") { state.updateGuide(manual: true) }.disabled(run != nil)
+                if run != nil { ProgressView().controlSize(.small) }
+                if !state.config.readingGuide.isEmpty { Button("清空") { state.config.readingGuide = "" } }
+                Spacer()
+                if state.config.guideUpdated > 0 { Text("上次更新：" + Date(timeIntervalSince1970: state.config.guideUpdated).formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+    }
+
     @ViewBuilder var detail: some View {
-        if sel == "rules" {
+        if sel == "guide" {
+            guideDetail
+        } else if sel == "rules" {
             rulesDetail
         } else if sel.hasPrefix("sys:") {
             let f = String(sel.dropFirst(4))
@@ -736,22 +754,10 @@ struct PersonalSettings: View {
             Section("偏好") {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("我的研究方向")
-                    Text("一两句话写大方向即可，可以写多个，对所有论文都生效；具体的课题写在上面的研究画像里。").font(.caption).foregroundStyle(.secondary)
+                    Text("一两句话写大方向即可，可以写多个，对所有论文都生效；具体的课题写在上面的研究画像里。AI 会根据它们和你的使用习惯生成「带读指引」（在「提示词」页最上面）。").font(.caption).foregroundStyle(.secondary)
                     TextEditor(text: $state.config.focus).font(.system(size: 12)).frame(height: 56)
                         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.12)))
                 }
-                Picker("默认的阅读目的", selection: $state.config.purpose) {
-                    ForEach(Purpose.all) { Text($0.name).tag($0.id) }
-                    ForEach(state.config.customPurposes, id: \.self) { Text($0).tag($0) }
-                }
-                ForEach(state.config.customPurposes, id: \.self) { t in
-                    HStack {
-                        Text(t).font(.caption).lineLimit(1)
-                        Spacer()
-                        Button { state.config.customPurposes.removeAll { $0 == t }; if state.config.purpose == t { state.config.purpose = "triage" } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).help("删除这个自定义目的")
-                    }
-                }
-                Text("研究方向和阅读目的会告诉模型：你熟悉什么、这次想从论文里得到什么，分析会据此取舍，而不是面面俱到。每篇论文可以在标题下方单独改目的。").font(.caption).foregroundStyle(.secondary)
                 Toggle("引文自检：没有在原文里找到的引句，自动对照原文修正一次", isOn: $state.config.repairCitations)
                 TextField("每次送入的全文字符上限", value: $state.config.maxChars, format: .number.grouping(.never))
                 Text("超出时按模块关注的章节截取。1M 上下文的模型（如 MiniMax-M3.1）可以设到 400000；32k 上下文的模型建议 50000。").font(.caption).foregroundStyle(.secondary)
@@ -765,12 +771,37 @@ struct PersonalSettings: View {
     }
 }
 
-/// 通用：更新
+/// 来源清单的一行勾选
+struct SourceToggles: View {
+    @EnvironmentObject var state: AppState
+    var items: [Finder.Source]
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), alignment: .leading)], alignment: .leading, spacing: 6) {
+            ForEach(items) { s in
+                Toggle(isOn: Binding(get: { !state.config.sourcesOff.contains(s.id) }, set: { on in
+                    if on { state.config.sourcesOff.removeAll { $0 == s.id } } else if !state.config.sourcesOff.contains(s.id) { state.config.sourcesOff.append(s.id) }
+                })) { Text(s.name) }.toggleStyle(.checkbox).help(s.hint.isEmpty ? s.site : s.hint)
+            }
+        }
+    }
+}
+
+/// 通用：检索来源、更新
 struct GeneralSettings: View {
     @EnvironmentObject var state: AppState
 
     var body: some View {
         Form {
+            Section("找论文的来源") {
+                Text("勾选找论文时去哪里找。关掉的来源不会去查，也不会让模型为它拟检索式，省时间和额度。").font(.caption).foregroundStyle(.secondary)
+                Text("通用").font(.caption.weight(.semibold))
+                SourceToggles(items: Finder.sources.filter { ["openalex", "arxiv", "web"].contains($0.id) })
+                Text("英文站点").font(.caption.weight(.semibold))
+                SourceToggles(items: Finder.sources.filter { !$0.chinese && !$0.site.isEmpty })
+                Text("中文站点").font(.caption.weight(.semibold))
+                SourceToggles(items: Finder.sources.filter { $0.chinese })
+                Text("站点类来源靠网络搜索（需要 DeepSeek 的 Key）。中文站点通常只能拿到题录（标题、链接、摘要片段），全文要你登录后自己下载，再拖到那篇论文上。").font(.caption).foregroundStyle(.secondary)
+            }
             Section("更新") {
                 Toggle("自动检查更新（启动时和每 6 小时）", isOn: $state.config.checkUpdates)
                 Toggle("接收测试版", isOn: $state.config.betaUpdates)

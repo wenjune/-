@@ -21,6 +21,8 @@ public struct PaperLinks: Codable, Equatable, Sendable {
     }
     public var concepts: [Concept] = []
     public var related: [Related] = []
+    /// 研究者让 AI 解释过的内容：概念的解释、在本文中的应用、相关论文的介绍（键见 Engine.explainKey）
+    public var explains: [String: String]?
     public var updated: Double = 0
     public init() {}
 }
@@ -33,6 +35,7 @@ public struct GraphNode: Identifiable, Hashable, Sendable {
     public var sub: String
     /// 连着几篇论文
     public var weight: Int
+    public init(id: String, label: String, kind: String, sub: String, weight: Int) { self.id = id; self.label = label; self.kind = kind; self.sub = sub; self.weight = weight }
 }
 
 public struct GraphEdge: Hashable, Sendable {
@@ -354,6 +357,7 @@ extension Engine {
             let c = try await self.call(run, role: "util", messages: [LLMMessage(role: "system", text: self.prompts.text("_links.md")), LLMMessage(role: "user", text: user)])
             guard var l = Relations.parse(c.result.text) else { throw FetchError.failed("模型没有给出可用的结果，可以再试一次") }
             l.updated = Date().timeIntervalSince1970
+            l.explains = self.store.links(pid)?.explains   // 重新整理时，解释过的内容留着
             self.store.saveLinks(pid, l)
             self.linksVersion += 1
             self.onPaperChanged?(pid)
@@ -419,5 +423,89 @@ extension Engine {
         store.upsert([m])
         linksVersion += 1
         return m.id
+    }
+}
+
+// MARK: - 解释概念、说明在本文中的应用、介绍相关论文（结果自动记进笔记）
+
+extension Engine {
+    public nonisolated static func explainKey(_ kind: String, _ name: String) -> String { kind + ":" + Relations.key(name) }
+
+    /// kind：concept（解释这个概念）/ usage（它在这篇论文里怎么用）/ paper（介绍这篇相关论文）。
+    /// 结果存进这篇论文的 links.json，并自动追加到笔记
+    @discardableResult
+    public func explain(_ pid: String, kind: String, name: String, related: PaperLinks.Related? = nil) -> LiveRun {
+        let key = Engine.explainKey(kind, name)
+        return start(kind: "explain", pid: pid, module: key, title: kind == "paper" ? "介绍论文" : "解释概念", key: "\(pid):explain:\(key)") { [unowned self] run in
+            let title = self.store.meta(pid)?.title ?? ""
+            var task = "", length = "150–250 字", ctx = "", role = "chat", heading = ""
+            switch kind {
+            case "usage":
+                task = "任务：说明「\(name)」在这篇论文里是怎么用的：用在哪一步、起什么作用、和通常的用法有什么不同。"
+                heading = "「\(name)」在这篇论文里的应用"
+                // 只带提到它的那几页
+                let pages = self.pages(for: pid)?.raw ?? []
+                let words = name.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count > 2 }
+                let hit = pages.enumerated().filter { p in let l = p.element.lowercased(); return l.contains(name.lowercased()) || (!words.isEmpty && words.allSatisfy(l.contains)) }.prefix(4)
+                let use = hit.isEmpty ? Array(pages.enumerated().prefix(2)) : Array(hit)
+                ctx = "<论文原文（相关的几页）>\n" + use.map { "[[P \($0.offset + 1)]]\n\($0.element.prefix(6000))" }.joined(separator: "\n\n") + "\n</论文原文>"
+            case "paper":
+                task = "任务：用一段话介绍论文《\(name)》：它要解决什么问题、怎么做、主要结论；最后一句说明它和当前这篇论文《\(title)》的关系。只根据下面给出的摘要和引用说明写；没有摘要时，开头注明「只根据引用处的描述」。"
+                length = "不超过 180 字"
+                role = "util"
+                heading = "相关论文：\(name)"
+                var abstract = ""
+                if let hits = try? await Finder.run(FindQuery(source: "openalex", q: String(name.prefix(180))), apiKey: self.secrets.key(for: "openalex"), session: self.fetcher.session),
+                   let best = hits.first(where: { Relations.match(name, in: [("x", $0.title)]) != nil }) { abstract = best.abstract }
+                ctx = (abstract.isEmpty ? "（没有查到摘要）" : "<摘要>\n\(abstract.prefix(3000))\n</摘要>")
+                    + "\n\n当前论文引用它的说明：\(related.map { "\($0.relation)。\($0.why)" } ?? "（无）")"
+            default:
+                task = "任务：解释「\(name)」：它是什么、要解决什么问题、核心想法是什么；读懂当前这篇论文《\(title)》需要知道它的哪一点。"
+                heading = "概念：\(name)"
+                let note = self.store.links(pid)?.concepts.first { Relations.key($0.name) == Relations.key(name) }?.note ?? ""
+                ctx = "它在当前这篇论文里的作用：\(note.isEmpty ? "（未说明）" : note)\n\n<当前论文的速读>\n\(self.store.moduleResult(pid, "brief")?.text.prefix(2500) ?? "")\n</当前论文的速读>"
+            }
+            let system = (kind == "paper" ? "" : self.system(pid) + "\n\n") + self.prompts.text("_explain.md").replacingOccurrences(of: "{{task}}", with: task).replacingOccurrences(of: "{{length}}", with: length)
+            let c = try await self.call(run, role: role, messages: [LLMMessage(role: "system", text: system), LLMMessage(role: "user", text: ctx)])
+            let text = CiteParser.repairBrackets(c.result.text.trimmingCharacters(in: .whitespacesAndNewlines))
+            guard !text.isEmpty else { throw LLMError.empty }
+            var l = self.store.links(pid) ?? PaperLinks()
+            l.explains = (l.explains ?? [:]).merging([key: text]) { _, new in new }
+            self.store.saveLinks(pid, l)
+            // 自动记进笔记
+            var notes = self.store.readString(pid, "notes.md")
+            if !notes.isEmpty, !notes.hasSuffix("\n") { notes += "\n" }
+            notes += "\n### \(heading)\n\(text)\n"
+            self.store.writeString(pid, "notes.md", notes)
+            self.store.logUsage("explain", name)
+            self.linksVersion += 1
+            self.onPaperChanged?(pid)
+        }
+    }
+
+    /// 让 AI 把笔记整理成结构清晰的一份。整理前的版本留在 notes.bak.md，可以撤销
+    @discardableResult
+    public func tidyNotes(_ pid: String) -> LiveRun {
+        start(kind: "tidy", pid: pid, title: "整理笔记", key: "\(pid):tidy") { [unowned self] run in
+            let raw = self.store.readString(pid, "notes.md"), notes = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard notes.count >= 30 else { throw FetchError.failed("笔记还太少，不需要整理") }
+            let c = try await self.call(run, role: "strong", messages: [LLMMessage(role: "system", text: self.prompts.text("_tidy.md")),
+                                                                        LLMMessage(role: "user", text: "论文题目：\(self.store.meta(pid)?.title ?? "")\n\n<笔记>\n\(notes.prefix(40000))\n</笔记>")])
+            let out = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            // 整理后明显变短，说明丢了内容：不采用
+            guard out.count >= notes.count / 2 else { throw FetchError.failed("整理的结果比原来的笔记短了很多，可能丢了内容，没有采用。可以再试一次") }
+            self.store.writeString(pid, "notes.bak.md", raw)
+            self.store.writeString(pid, "notes.md", out + "\n")
+            self.onPaperChanged?(pid)
+        }
+    }
+
+    /// 撤销上一次 AI 整理
+    public func undoTidy(_ pid: String) {
+        let bak = store.readString(pid, "notes.bak.md")
+        guard !bak.isEmpty else { return }
+        store.writeString(pid, "notes.md", bak)
+        try? FileManager.default.removeItem(at: store.paperDir(pid).appendingPathComponent("notes.bak.md"))
+        onPaperChanged?(pid)
     }
 }

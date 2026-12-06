@@ -95,7 +95,6 @@ extension PromptLibrary {
     public func editableItems() -> [PromptItem] {
         [PromptItem(id: "all", name: "所有带读步骤", group: "带读步骤", hint: "对每一步都生效的补充要求，例如「术语给出中英文对照」")]
             + modules().map { PromptItem(id: "m:" + $0.id, name: $0.title, group: "带读步骤", hint: $0.desc) }
-            + Purpose.all.map { PromptItem(id: "p:" + $0.id, name: $0.name, group: "阅读目的", hint: "这个阅读目的下各步骤的写法和详略") }
             + PromptCustom.toolFiles.map { PromptItem(id: $0.file, name: $0.name, group: "问答与工具", hint: $0.hint) }
     }
 

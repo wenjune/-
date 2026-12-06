@@ -474,7 +474,7 @@ struct PDFPane: View {
                    onNoteClick: { id in editing = id; showNotes = true }, tool: tool,
                    translationFor: { state.engine.savedTranslation(pid, $0) },
                    onTranslate: { text, page, done in state.engine.translateSnippet(pid, text: text, page: page) { done($0) } })
-            .id(pid + (translated ? ":tr" : ""))
+            .id(pid + (translated ? ":tr" : "") + ":\(state.engine.pdfVersion)")
     }
 
     var toolButtons: some View {
